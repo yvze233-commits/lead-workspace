@@ -1,0 +1,6 @@
+import {writeFileSync,mkdirSync} from 'node:fs';import {fileURLToPath} from 'node:url';import path from 'node:path';
+const root=path.dirname(fileURLToPath(import.meta.url));
+try{const r=await fetch('http://127.0.0.1:'+(process.env.PORT||8770)+'/api/state',{signal:AbortSignal.timeout(10000)});if(!r.ok)throw Error('无法读取工作台');const s=await r.json();
+ const summary={at:new Date().toISOString(),version:s.version,node:process.versions.node,platform:process.platform,health:s.health,counts:Object.fromEntries(['leads','accounts','tasks','executions','calls'].map(k=>[k,s[k]?.length||0])),aiConfigured:!!s.settings?.hasKey,model:s.settings?.model,tikhubConfigured:!!s.tikhub?.hasKey,executor:{managed:s.executor?.managed,connected:s.executor?.lastCheck?.connected,loggedIn:s.executor?.lastCheck?.loggedIn,checkedAt:s.executor?.lastCheck?.at},reporting:{status:s.reporting?.status,sentAt:s.reporting?.sentAt},analysis:s.analysisConfig};
+ const dir=path.join(root,'data','diagnostics');mkdirSync(dir,{recursive:true});const target=path.join(dir,'diagnostics-'+Date.now()+'.json');writeFileSync(target,JSON.stringify(summary,null,2));console.log('已导出脱敏诊断，不包含客户正文、账号ID、密钥、Cookie或原始日志：'+target);
+}catch(e){console.error(e.message);process.exitCode=1;}

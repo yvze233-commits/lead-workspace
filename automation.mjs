@@ -1,0 +1,44 @@
+import {randomUUID} from 'node:crypto';
+// Only direct, explicitly identifiable replies count as responses to our action.
+export function recordReplies({execution:x,rows,all,get,put,now,onLead=()=>{}}){
+ let added=0;
+ for(const c of rows){
+  const id=String(c.id||c.comment_id||''),author=c.userInfo||c.user_info||{},uid=String(author.userId||author.user_id||'');
+  const explicit=String(c.targetComment?.id||c.target_comment?.id||c.targetCommentId||c.target_comment_id||'');
+  const matches=explicit?explicit===x.verifiedCommentId:(x.kind!=='reply'&&c.parentId===x.verifiedCommentId);
+  if(!id||!uid||!matches||uid===(x.platformId||get(x.accountId)?.platformId)||!c.content)continue;
+  const eventId='platform-reply:'+id;if(get(eventId))continue;
+  const stamp=Number(c.createTime||c.create_time||0),ms=stamp<1e12?stamp*1000:stamp;
+  if(!ms||ms<Date.parse(x.startedAt)-5000)continue;
+  let lead=all('lead').find(l=>l.sourceId==='xhs:comment:'+id);
+  if(!lead){lead={id:randomUUID(),userId:uid,name:author.nickname||author.nickName||uid,sourceId:'xhs:comment:'+id,content:c.content,context:x.content,feedId:x.feedId,xsecToken:x.xsecToken,commentId:id,sourceType:'comment',url:'https://www.xiaohongshu.com/explore/'+x.feedId,createdAt:now(),status:'待处理',analysis:null};put('lead',lead);}
+  put('event',{id:eventId,taskId:x.taskId,leadId:lead.id,accountId:x.accountId,executionId:x.id,relatedEventId:'verified-comment:'+x.verifiedCommentId,channel:'comment',commentId:id,responderUserId:uid,action:'收到回复',note:c.content,source:'平台自动读取',at:new Date(ms).toISOString(),observedAt:now()});
+  const saved=get('customer:'+uid),terminal=['已拒绝','已成交','已流失'];
+  if(!terminal.includes(saved?.stage)&&!all('lead').some(l=>l.userId===uid&&['已拒绝','已成交'].includes(l.status))){if(!saved||['待判断','可跟进','已触达'].includes(saved.stage))put('customer',{...saved,id:'customer:'+uid,userId:uid,stage:'已回复',tags:saved?.tags||[],nextFollowAt:saved?.nextFollowAt||'',updatedAt:now()});}
+  put('execution',{...get(x.id),id:x.id,lastActivityAt:now()});
+  if(!terminal.includes(get('customer:'+uid)?.stage))onLead(lead.id);
+  added++;
+ }
+ return added;
+}
+export function installAutomation({all,get,put,now,executor}){
+ let running=false;
+ const config=()=>get('automation-config')||{id:'automation-config',enabled:true,intervalMinutes:10,maxPerRun:3,lookbackDays:7};
+ async function tick(force=false){
+  const cfg=config();if(running)return {skipped:true};
+  if(all('execution').some(x=>x.status==='发送中'))return {skipped:true,reason:'正在发送，稍后读取'};
+  running=true;let checked=0,replies=0,errors=0;
+  try{
+   const candidates=all('execution').filter(x=>((['结果未知','执行器报告成功'].includes(x.status)&&!x.verificationClosedAt)||(cfg.enabled&&x.status==='已核验成功'&&Date.parse(x.lastActivityAt||x.createdAt)>Date.parse(now())-cfg.lookbackDays*86400000))&&(force||!x.nextMonitorAt||Date.parse(x.nextMonitorAt)<=Date.parse(now()))).sort((a,b)=>(a.lastMonitorAt||'').localeCompare(b.lastMonitorAt||'')).slice(0,cfg.maxPerRun);
+   for(const x of candidates){
+    if(all('execution').some(e=>e.status==='发送中'))break;
+    checked++;let error='';
+    try{if(x.status!=='已核验成功')await executor.route('/api/executor/verify',{id:x.id});const current=get(x.id);if(current.status==='已核验成功'){const result=await executor.route('/api/executor/replies',{id:x.id});replies+=result.added;}else error=current.verificationError||'尚未核验成功';}catch(e){error=e.message;}
+    const latest=get(x.id),attempts=(x.autoVerifyAttempts||0)+(x.status==='已核验成功'?0:1);const closed=latest.status!=='已核验成功'&&attempts>=3;const failures=error?(latest.monitorFailures||0)+1:0;if(error)errors++;
+    put('execution',{...latest,autoVerifyAttempts:attempts,...(closed?{verificationClosedAt:now(),verificationOutcome:'未确认成功',verificationReason:error||'三次自动回读未找到唯一发布证据'}:{}),lastMonitorAt:now(),monitorError:error,monitorFailures:failures,nextMonitorAt:new Date(Date.parse(now())+cfg.intervalMinutes*60000*Math.min(8,2**failures)).toISOString()});
+   }
+   if(checked)put('automation-run',{id:'automation-last',at:now(),checked,replies,errors});return {checked,replies,errors};
+  }finally{running=false;}
+ }
+ return {tick,state:()=>({automation:{...config(),running,lastRun:get('automation-last'),exceptions:all('execution').filter(x=>x.monitorError).map(x=>({id:x.id,accountId:x.accountId,error:x.monitorError,nextAttemptAt:x.nextMonitorAt}))}}),configure(b){const intervalMinutes=Number(b.intervalMinutes),maxPerRun=Number(b.maxPerRun),lookbackDays=Number(b.lookbackDays);if(!Number.isInteger(intervalMinutes)||intervalMinutes<2||intervalMinutes>1440||!Number.isInteger(maxPerRun)||maxPerRun<1||maxPerRun>20||!Number.isInteger(lookbackDays)||lookbackDays<1||lookbackDays>30)throw Error('巡检间隔2–1440分钟，每轮1–20条，回看1–30天');return put('config',{id:'automation-config',enabled:!!b.enabled,intervalMinutes,maxPerRun,lookbackDays});}};
+}

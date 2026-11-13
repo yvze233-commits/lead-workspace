@@ -1,0 +1,40 @@
+{
+  "id": "handoff-delta-2",
+  "deviceId": "handoff-test-device",
+  "revision": 2,
+  "baseRevision": 1,
+  "mode": "delta",
+  "patch": {
+    "changes": {
+      "events": [],
+      "accounts": [
+        {
+          "id": "test-account",
+          "platformId": "fake-platform-id",
+          "name": "验收账号",
+          "operator": "验收"
+        }
+      ],
+      "executions": [],
+      "collections": [],
+      "calls": [],
+      "customers": [],
+      "leads": [],
+      "tasks": [],
+      "followups": [],
+      "notes": []
+    },
+    "removed": {
+      "events": [],
+      "accounts": [],
+      "executions": [],
+      "collections": [],
+      "calls": [],
+      "customers": [],
+      "leads": [],
+      "tasks": [],
+      "followups": [],
+      "notes": []
+    }
+  }
+}

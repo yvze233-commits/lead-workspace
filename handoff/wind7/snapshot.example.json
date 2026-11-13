@@ -1,0 +1,20 @@
+{
+  "id": "handoff-snapshot-1",
+  "deviceId": "handoff-test-device",
+  "deviceName": "专用验收设备",
+  "revision": 1,
+  "mode": "snapshot",
+  "at": "2026-11-13T03:00:00Z",
+  "data": {
+    "events": [],
+    "accounts": [],
+    "executions": [],
+    "collections": [],
+    "calls": [],
+    "customers": [],
+    "leads": [],
+    "tasks": [],
+    "followups": [],
+    "notes": []
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "name": "tikhub-leads",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test delivery-fixes.test.mjs bundled-executor.test.mjs installation.test.mjs release-audit.test.mjs insights.test.mjs auto-review.test.mjs tests.mjs analysis-queue.test.mjs automation.test.mjs collection-plan.test.mjs collector.test.mjs executor.test.mjs feedback.test.mjs hub.test.mjs metrics.test.mjs operations.test.mjs overhaul.test.mjs schedules.test.mjs workflow.test.mjs task-flow.test.mjs",
+    "hub": "node hub.mjs"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "version": "2.0.4"
+}

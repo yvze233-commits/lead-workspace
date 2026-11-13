@@ -1,0 +1,37 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {installCampaigns} from './campaigns.mjs';
+import {installAnalysisQueue} from './analysis-queue.mjs';
+import {installWorkflow} from './workflow.mjs';
+import {sourceTime} from './source-time.mjs';
+const fixture=()=>{const rows=new Map();return {get:id=>structuredClone(rows.get(id)?.b),all:k=>[...rows.values()].filter(x=>x.k===k).map(x=>structuredClone(x.b)),put:(k,b)=>{rows.set(b.id,{k,b:structuredClone(b)});return b;},now:()=> '2026-11-12T01:00:00Z'};};
+const wait=()=>new Promise(r=>setImmediate(r));
+const plan={keyword:'找日语机构',goal:'准备五条评论',pages:1,maxNotes:1,commentPages:1,maxRequests:2,maxAI:1,sort:'general',timeFilter:'一周内',noteType:'不限',commentSort:'latest_v2'};
+test('任务额度包含待核验记录，暂停阻止发送，统计不把采集完成当发布完成',async()=>{
+ const d=fixture(),c=installCampaigns({...d,collector:{route:async(_,p)=>d.put('collection',{id:'c',...p,status:'已完成'})}});
+ await c.start({plan,targetCount:1});const l=d.put('lead',{id:'l',userId:'u',collectionId:'c',analysis:{value:'可跟进',intent:'高'}});
+ const x=d.put('execution',{id:'x',leadId:'l',status:'结果未知'});
+ assert.equal(c.canPrepare(l),false);assert.equal(c.state().campaigns[0].status,'系统自动确认中');assert.equal(c.state().campaigns[0].verified,0);
+ assert.throws(()=>c.assertSend({id:'another',leadId:'l'}));
+ d.put('execution',{...x,status:'已取消'});assert.equal(c.canPrepare(l),true);
+ await c.toggle({id:'c',paused:true});assert.equal(c.canPrepare(l),false);assert.throws(()=>c.assertSend(x));
+ await c.toggle({id:'c',paused:false});d.put('execution',{...x,status:'已核验成功'});assert.equal(c.state().campaigns[0].status,'目标已完成');
+});
+test('自动积压处理受每日预算约束，次日恢复，重新分析保留原结果直到成功',async()=>{
+ const d=fixture();let date='2026-11-12T01:00:00Z',calls=0;const q=installAnalysisQueue({...d,now:()=>date,autoBacklog:true,configured:()=>true,analyze:async id=>{calls++;d.put('lead',{...d.get(id),analysis:{intent:'中',value:'潜在'}});}});
+ q.configure({concurrency:1,dailyLimit:1});d.put('lead',{id:'a',userId:'u'});d.put('lead',{id:'b',userId:'v'});
+ await q.tick();await wait();assert.equal(calls,1);assert.equal(q.configuration().backlog,1);
+ date='2026-11-13T01:00:00Z';await q.tick();await wait();assert.equal(calls,2);
+ date='2026-11-14T01:00:00Z';assert.equal(q.resume({userIds:['u'],force:true}).queued,1);assert.equal(q.state().find(j=>j.leadId==='a').status,'排队中');await wait();assert.equal(calls,3);
+});
+test('取消、发送前失败和未知结果各自恢复正确状态，不自动重复创建',async()=>{
+ const d=fixture();d.put('account',{id:'a',platformId:'p'});d.put('lead',{id:'l',userId:'u',feedId:'f',xsecToken:'t',analysis:{value:'可跟进',intent:'高'}});let prepared=0;
+ const w=installWorkflow({...d,isBlocked:()=>false,draft:async()=>({content:'评论'}),prepare:async b=>d.put('execution',{id:'x'+(++prepared),taskId:b.taskId,status:'待发送'})});
+ w.configure({enabled:true,accountId:'a',dailyDraftLimit:10});await w.tick();assert.equal(prepared,1);
+ d.put('execution',{...d.get('x1'),status:'已取消'});await w.tick();assert.equal(prepared,1);assert.equal(w.state().workflow.jobs[0].status,'已取消');
+ w.retry('workflow:u');await w.tick();assert.equal(prepared,2);
+ d.put('execution',{...d.get('x2'),status:'结果未知'});await w.tick();assert.equal(w.state().workflow.jobs[0].status,'等待核验');assert.throws(()=>w.retry('workflow:u'));assert.equal(prepared,2);
+});
+test('原文时间解析与采集时间分离，缺失日期保持未知',()=>{
+ assert.equal(sourceTime({create_time:1700000000}),'2023-11-14T22:13:20.000Z');assert.equal(sourceTime({}),null);assert.equal(sourceTime({create_time:'unknown'}),null);
+});

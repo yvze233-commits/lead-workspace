@@ -1,0 +1,61 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {installExecutor} from './executor.mjs';
+function fixture(extra={}){
+ const records=new Map(),all=k=>[...records.values()].filter(x=>x.kind===k).map(x=>structuredClone(x.body)),get=id=>structuredClone(records.get(id)?.body),put=(kind,body)=>{records.set(body.id,{kind,body:structuredClone(body)});return body};
+ const control={writes:0,account:'platform-a',rows:[],timeout:false,wrongAuthor:false,blocked:false,delay:false};
+ put('lead',{id:'l',userId:'u',status:'待处理',analysis:{intent:'高',value:'可跟进'},feedId:'feed',xsecToken:'token',commentId:'parent'});
+ put('account',{id:'a',platformId:'platform-a'});put('task',{id:'t',leadId:'l',accountId:'a',status:'待处理'});
+ const service=installExecutor({all,get,put,now:()=>new Date().toISOString(),isBlocked:()=>control.blocked,...extra,fetcher:async(url,opts)=>{
+  let data;
+  if(url.endsWith('/status'))data={is_logged_in:true,user_id:control.account};
+  else if(url.endsWith('/detail'))data={feed_id:'feed',data:{comments:{list:control.delay?[]:control.rows}}};
+  else {
+   control.writes++;if(control.timeout)throw Error('timeout');
+   const b=JSON.parse(opts.body);assert.equal(b.feed_id,'feed');
+   const c={id:'published',content:b.content,createTime:Date.now(),userInfo:{userId:control.wrongAuthor?'other':control.account}};
+   control.rows=b.comment_id?[{id:b.comment_id,subComments:[c]}]:[c];data={feed_id:'feed'};
+  }
+  return {ok:true,json:async()=>({success:true,data})};
+ }});
+ return {service,control,get,put,all};
+}
+test('账号错配或缺少ID时禁止真实发送',async()=>{
+ for(const account of ['wrong','']){const {service,control}=fixture();control.account=account;const x=await service.route('/api/executor/prepare',{taskId:'t',content:'内容'});const result=await service.route('/api/executor/send',{id:x.id,confirmedAccountId:'a'});assert.equal(result.status,'发送前失败');assert.equal(control.writes,0);}
+});
+
+test('重新分析或原文变化使旧草稿失效，平台写入为零',async()=>{
+ for(const change of [{analysis:{intent:'无',value:'无效'}},{content:'新的问题'},{analyzedAt:'新的分析时间'}]){
+  const {service,get,put,control}=fixture();const x=await service.route('/api/executor/prepare',{taskId:'t',content:'旧评论'});
+  put('lead',{...get('l'),...change});await assert.rejects(service.route('/api/executor/send',{id:x.id,confirmedAccountId:'a'}));
+  await service.maintain();assert.equal(get(x.id).status,'已取消');assert.equal(control.writes,0);
+ }
+});
+
+test('取消占用释放失败持久化重试，恢复后才允许重新准备',async()=>{
+ let offline=true;const coordinator={reserve:async()=>{},begin:async()=>{},release:async()=>{if(offline)throw Error('offline');}};
+ const {service,get,all,put}=fixture({coordinator});const x=await service.route('/api/executor/prepare',{taskId:'t',content:'内容'});
+ await service.route('/api/executor/cancel',{id:x.id});assert.equal(get(x.id).releasePending,true);
+ await assert.rejects(service.route('/api/executor/prepare',{taskId:'t',content:'重新生成'}));
+ const restarted=installExecutor({all,get,put,now:()=>new Date().toISOString(),coordinator});offline=false;await restarted.maintain();
+ assert.equal(get(x.id).releasePending,false);assert.equal((await restarted.route('/api/executor/prepare',{taskId:'t',content:'重新生成'})).status,'待发送');
+});
+
+test('重新分析未成功时不能准备或发送，已尝试发送的未知结果不释放',async()=>{
+ let released=0;const {service,get,put,control}=fixture({coordinator:{reserve:async()=>{},begin:async()=>{},release:async()=>{released++;}}});
+ const x=await service.route('/api/executor/prepare',{taskId:'t',content:'内容'});
+ put('analysis-job',{id:'analysis:l',leadId:'l',force:true,status:'失败'});
+ await assert.rejects(service.route('/api/executor/send',{id:x.id,confirmedAccountId:'a'}));assert.equal(control.writes,0);
+ put('analysis-job',{id:'analysis:l',leadId:'l',force:false,status:'已完成'});control.timeout=true;
+ assert.equal((await service.route('/api/executor/send',{id:x.id,confirmedAccountId:'a'})).status,'结果未知');
+ await service.maintain();assert.equal(released,0);assert.equal(get(x.id).status,'结果未知');
+});
+test('真实作者、正文、时间、回复位置核验；成功事件幂等且任务更新',async()=>{
+ for(const kind of ['comment','reply']){const {service,control,get,all}=fixture();const x=await service.route('/api/executor/prepare',{taskId:'t',content:'内容',kind});const result=await service.route('/api/executor/send',{id:x.id,confirmedAccountId:'a'});assert.equal(result.status,'已核验成功');await service.route('/api/executor/verify',{id:x.id});assert.equal(all('event').filter(e=>e.action==='评论成功').length,1);assert.equal(get('t').status,'跟进中');await assert.rejects(service.route('/api/executor/send',{id:x.id,confirmedAccountId:'a'}));await assert.rejects(service.route('/api/executor/prepare',{taskId:'t',content:'再次'}));assert.equal(control.writes,1);}
+});
+test('作者不匹配、延迟和超时保留待核验，重查不会再次发送',async()=>{
+ for(const mode of ['wrongAuthor','delay','timeout']){const {service,control,all}=fixture();control[mode]=true;const x=await service.route('/api/executor/prepare',{taskId:'t',content:'内容'});const result=await service.route('/api/executor/send',{id:x.id,confirmedAccountId:'a'});assert.equal(result.status,mode==='timeout'?'结果未知':'执行器报告成功');await service.route('/api/executor/verify',{id:x.id});assert.equal(all('event').filter(e=>e.action==='评论成功').length,0);assert.equal(control.writes,1);if(mode==='delay'){control.delay=false;assert.equal((await service.route('/api/executor/verify',{id:x.id})).status,'已核验成功');assert.equal(control.writes,1);}}
+});
+test('旧评论不能冒充本次结果，用户停止触达后禁止准备',async()=>{
+ const {service,control}=fixture();control.rows=[{id:'old',content:'内容',userInfo:{userId:'platform-a'},createTime:1}];const x=await service.route('/api/executor/prepare',{taskId:'t',content:'内容'});assert.equal((await service.route('/api/executor/send',{id:x.id,confirmedAccountId:'a'})).status,'发送前失败');assert.equal(control.writes,0);control.blocked=true;await assert.rejects(service.route('/api/executor/prepare',{taskId:'t',content:'其他'}));
+});

@@ -1,0 +1,23 @@
+[Unit]
+Description=TikHub headquarters ingest
+After=network.target
+
+[Service]
+Type=simple
+User=tikhub
+Group=tikhub
+WorkingDirectory=/opt/tikhub
+ExecStart=/opt/tikhub/runtime/bin/node /opt/tikhub/hub.mjs
+Environment=NODE_ENV=production
+Environment=HUB_PORT=8780
+Environment=HUB_DATA_DIR=/var/lib/tikhub-hub
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/tikhub-hub
+
+[Install]
+WantedBy=multi-user.target

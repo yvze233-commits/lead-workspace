@@ -1,0 +1,61 @@
+export function installAnalysisQueue({all,get,put,now,analyze,configured,autoBacklog=false,eligible=()=>true}) {
+  let running=false;
+  const config=()=>({autoBacklog,...(get('analysis-config')||{id:'analysis-config',concurrency:2,dailyLimit:200})});
+  const day=t=>new Date(t).toLocaleDateString('en-CA',{timeZone:'Asia/Shanghai'});
+  const used=()=>all('analysis-attempt').filter(x=>day(x.at)===day(now())).length;
+  for(const item of all('analysis-job')) {
+    if(['排队中','分析中'].includes(item.status)) put('analysis-job',{...item,status:'排队中',error:'服务重启，恢复分析'});
+  }
+  setImmediate(drain);
+  const idFor=id=>'analysis:'+id;
+  function pendingCounts(){
+    const leads=all('lead'),jobs=all('analysis-job');
+    const unanalysed=leads.filter(l=>!l.analysis).length;
+    const reanalysis=leads.filter(l=>l.analysis&&jobs.some(j=>j.leadId===l.id&&j.force&&j.status!=='已完成')).length;
+    return {unanalysed,reanalysis,pendingTotal:unanalysed+reanalysis};
+  }
+  function enqueue(leadId,{paused=false,reason='',force=false,automatic=false}={}) {
+    const lead=get(leadId),old=get(idFor(leadId));
+    if(!lead || (lead.analysis&&!force) || ['排队中','分析中'].includes(old?.status)) return false;
+    put('analysis-job',{id:idFor(leadId),leadId,force,automatic,status:paused?'额度暂停':'排队中',error:reason,attempts:0,updatedAt:now()});
+    if(!paused) setImmediate(drain);
+    return true;
+  }
+  async function drain() {
+    if(running)return;
+    running=true;
+    try {
+      await Promise.all(Array.from({length:config().concurrency},async()=>{for(;;){
+        const job=all('analysis-job').find(x=>x.status==='排队中'&&(!x.automatic||config().autoBacklog)&&eligible(get(x.leadId)));if(!job)break;
+        if(get(job.leadId)?.analysis&&!job.force){put('analysis-job',{...job,status:'已完成',error:''});continue;}
+        if(!configured()){put('analysis-job',{...job,status:'配置暂停',error:'请配置 AI 密钥和模型'});continue;}
+        if(used()>=config().dailyLimit){put('analysis-job',{...job,status:'日预算暂停',error:'达到每日分析调用上限，次日恢复'});continue;}
+        put('analysis-attempt',{id:'analysis-attempt:'+job.id+':'+now()+':'+(job.attempts||0),at:now(),leadId:job.leadId});
+        put('analysis-job',{...job,status:'分析中',attempts:(job.attempts||0)+1,updatedAt:now()});
+        try{await analyze(job.leadId);put('analysis-job',{...get(job.id),force:false,status:'已完成',error:'',updatedAt:now()});}
+        catch(e){const current=get(job.id),retry=/429|502|503|504|timeout|fetch failed|原文已更新/i.test(e.message)&&current.attempts<3;put('analysis-job',{...current,status:retry?'等待重试':'失败',error:e.message,nextAttemptAt:retry?new Date(Date.parse(now())+60000*2**current.attempts).toISOString():'',updatedAt:now()});}
+      }}));
+    }finally{running=false;}
+  }
+  return {configuration:()=>({...config(),...pendingCounts(),usedToday:used(),remainingToday:Math.max(0,config().dailyLimit-used()),backlog:all('lead').filter(l=>!l.analysis||(l.analysis.value==='待复核'&&!l.autoReviewAt)).length,nextResetAt:new Date(Date.parse(now())+86400000).toLocaleDateString('en-CA',{timeZone:'Asia/Shanghai'})+' 00:00（北京时间）'}),configure(b){const concurrency=Number(b.concurrency),dailyLimit=Number(b.dailyLimit);if(!Number.isInteger(concurrency)||concurrency<1||concurrency>5||!Number.isInteger(dailyLimit)||dailyLimit<1||dailyLimit>2000)throw Error('并发1–5，每日调用上限1–2000');return put('config',{id:'analysis-config',concurrency,dailyLimit,autoBacklog:b.autoBacklog===undefined?config().autoBacklog:b.autoBacklog===true});},tick(){for(const j of all('analysis-job'))if((j.status==='日预算暂停'&&used()<config().dailyLimit)||(j.status==='等待重试'&&Date.parse(j.nextAttemptAt)<=Date.parse(now()))||(j.status==='配置暂停'&&configured()))put('analysis-job',{...j,status:'排队中'});if(config().autoBacklog&&configured()){
+ const available=Math.max(0,config().dailyLimit-used());
+ let queued=all('analysis-job').filter(j=>['排队中','分析中'].includes(j.status)).length;
+ for(const l of all('lead').sort((a,b)=>(b.sourcePublishedAt||b.createdAt||'').localeCompare(a.sourcePublishedAt||a.createdAt||''))){
+  if(queued>=available)break;
+  const j=get(idFor(l.id));
+  if(l.analysis&&!l.analysis.demandType&&!l.autoDemandAt&&eligible(l)){if(enqueue(l.id,{force:true,automatic:true})){put('lead',{...get(l.id),autoDemandAt:now()});queued++;}continue;}
+  if(l.analysis?.value==='待复核'&&!l.autoReviewAt&&eligible(l)){put('lead',{...l,autoReviewAt:now()});if(enqueue(l.id,{force:true,automatic:true}))queued++;continue;}
+  if(!l.analysis&&eligible(l)&&(!j||['额度暂停','配置暂停','日预算暂停'].includes(j.status))&&enqueue(l.id,{automatic:true}))queued++;
+ }
+}return drain();},enqueue,state:()=>all('analysis-job').map(x=>get(x.leadId)?.analysis&&!x.force?{...x,status:'已完成',error:''}:x),resume({collectionId,userIds,force=false,limit=30}={}){
+    if(!Number.isInteger(Number(limit))||Number(limit)<1||Number(limit)>200)throw Error('本次分析上限应为 1 至 200');
+    if(!configured())throw Error('请先配置 AI 密钥和模型');
+    const users=userIds&&new Set(userIds);
+    let queued=0;
+    for(const lead of all('lead')){
+      if(queued>=Number(limit))break;
+      if((!users||users.has(lead.userId))&&(!collectionId||lead.collectionId===collectionId))if(enqueue(lead.id,{force}))queued++;
+    }
+    return {queued};
+  }};
+}

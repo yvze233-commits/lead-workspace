@@ -1,0 +1,11 @@
+{
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node hub.mjs",
+    "test": "node --test hub.test.mjs"
+  }
+}

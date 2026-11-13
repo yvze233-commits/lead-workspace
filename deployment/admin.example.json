@@ -1,0 +1,11 @@
+{
+  "ai": {
+    "baseUrl": "https://api.deepseek.com/v1",
+    "model": "填写管理员确认的模型名",
+    "apiKey": "填写后保存在管理员私有文件中",
+    "business": "填写真实业务背景；不得虚构客户体验或教师资历"
+  },
+  "tikhub": {
+    "apiKey": "填写实际密钥"
+  }
+}
