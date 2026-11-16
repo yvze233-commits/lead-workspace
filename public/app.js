@@ -13,7 +13,7 @@ function render(){ renderNavigation();$('#crumb').textContent=labels[page];let h
  if(page==='reports')html=title('事件与复盘','北京时间统计 · 业务事件与 AI 调用分开记录。')+`<section class="panel"><h2>完整动作记录</h2>${eventsTable(events)}</section><section class="panel"><h2>AI 调用记录</h2>${state.calls.length?`<table><thead><tr><th>时间</th><th>场景</th><th>模型</th><th>结果</th><th>耗时</th></tr></thead><tbody>${state.calls.slice().reverse().map(c=>`<tr><td>${time(c.at)}</td><td>${esc(c.scene)}</td><td>${esc(c.model)}</td><td>${c.success?'成功':'失败'}</td><td>${c.ms} ms</td></tr>`).join('')}</tbody></table>`:empty('暂无 AI 调用记录')}</section>`;
  if(page==='feedback')html=feedbackPage();
  if(page==='health')html=healthPage();
- if(page==='automation')html=automationPage()+analysisSettingsPanel()+schedulesPanel()+workflowPanel();
+ if(page==='automation')html=automationPage()+rulesPanel()+analysisSettingsPanel()+schedulesPanel()+workflowPanel();
  if(page==='customers')html=customersPage();
  if(page==='sync')html=reportingPage();
  if(page==='executor')html=executorPage();
@@ -198,7 +198,7 @@ document.addEventListener('submit',async e=>{if(e.target.id!=='analysis-settings
 function healthPage(){const h=state.health;return title('运行状态','确认自动化是否在工作，查看预算、备份和能力范围')+`<section class="panel"><h2>本机服务</h2><p>启动：${time(h.startedAt)} · 已运行 ${Math.floor(h.uptimeSeconds/60)} 分钟</p><p>运行中采集 ${h.queues.collections} · 跟进待办 ${h.queues.followups}</p><p>分析队列：${esc(JSON.stringify(h.queues.analysis))}</p><button data-feedback-refresh>刷新状态</button></section><section class="panel"><h2>数据库备份</h2>${h.backups.map(b=>`<p>${esc(b.name)} · ${Math.round(b.bytes/1024)} KB</p>`).join('')||'<p>尚无每日备份，请通过 start.cmd 启动守护服务。</p>'}<p>恢复须先停止服务，保留当前数据库，再将备份复制为 data/leads.db 后启动。备份包含凭据，保存在本机。</p></section><section class="panel"><h2>平台能力范围</h2><p>可追踪本系统执行评论的正文、账号、核验结果及明确关联回复。</p><p>当前执行器未提供私信读取和账号全部历史评论接口；未读取到不能证明没有回复。</p><p>上报：${esc(state.reporting.status)} · ${esc(state.reporting.error||'')}</p></section>`;}
 
 function renderNavigation(){
- const groups=[['日常工作',['overview','customers','feedback','collect']],['设置',['ai']]];
+ const groups=[['日常工作',['overview','customers','feedback','collect']],['执行与管理',['executor','automation','accounts','health','ai']]];
  const counts={feedback:(state.followups||[]).filter(x=>x.status==='待处理').length,tasks:(state.tasks||[]).filter(x=>x.status==='待处理').length};
  $('#nav').innerHTML=groups.map(([name,keys])=>'<section class="nav-section"><div class="nav-group">'+name+'</div>'+keys.map(k=>'<button data-page="'+k+'" title="'+labels[k]+'" '+(page===k?'aria-current="page"':'')+' class="'+(page===k?'active':'')+'">'+navIcon(k)+'<span class="nav-label">'+labels[k]+'</span>'+(counts[k]?'<span class="nav-count">'+counts[k]+'</span>':'')+'</button>').join('')+'</section>').join('');
  $('#nav').querySelectorAll('[data-page]').forEach(b=>b.addEventListener('click',()=>{document.body.classList.remove('nav-open');$('#nav-toggle').setAttribute('aria-expanded','false');sessionStorage.setItem('lead-page',b.dataset.page);}));
@@ -427,3 +427,5 @@ document.addEventListener('input',e=>{const f=e.target.closest('form');if(f)f.da
 
 document.addEventListener('click',async e=>{const b=e.target.closest('[data-bind-login]');if(!b)return;b.disabled=true;try{const r=await api('accounts/bind-login',{});await refresh();toast('已绑定 '+r.name);}catch(err){toast(err.message);}finally{b.disabled=false;}});
 
+
+function rulesPanel(){return `<section class="panel"><h2>当前执行规则</h2><div class="rules-list"><div class="action-line"><b>筛选对象</b><p>仅回复评论区留言者，必须有评论 ID、用户 ID 和笔记作者 ID，且留言者不是作者。</p></div><div class="action-line"><b>意向判断</b><p>同时满足：可跟进、中或高意向、寻找机构／比较课程／费用试听；原评论须包含找老师、求推荐、选班、费用或试听等意向信号。</p></div><div class="action-line"><b>关键词用途</b><p>搜索关键词负责发现笔记；意向词用于判断留言；禁用词检查我方正文。三者不互相替代。</p></div><div class="action-line"><b>回复语气</b><p>回应对方问的点，通常一句。只使用当前账号确认的真实经历，不补造老师学历、价格或效果，不替楼主回答“找到了”。</p></div><div class="action-line"><b>正文拦截</b><p>拦截推给你、推荐给你、加微信、私聊、二维码、联系方式、内部名额、报名优惠等；忽略空白、标点、大小写及全半角差异。</p></div><div class="action-line"><b>自动发布</b><p>符合规则后由项目生成并发布；发送前核对平台账号 ID。保留既有内容校验与失败原因，不要求自动任务逐条人工点击发送。</p></div><div class="action-line"><b>核验结果</b><p>提交后立即读取平台评论；按正文、作者、时间和回复位置匹配。未匹配时再间隔约 15 秒、30 秒读取，三次仍未确认则结束，不自动重发。</p></div><div class="action-line"><b>去重与目标</b><p>已有触达或待核验记录时阻止重复评论；只有核验成功的目标回复计入完成数，候选不足展示缺口。</p></div><div class="action-line"><b>后台运行</b><p>执行服务随项目启动；扫码后绑定账号。回复巡检与发布核验分开调度；分析、生成和采集遵守各自预算。</p></div></div></section>`;}
