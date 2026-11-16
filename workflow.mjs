@@ -1,4 +1,4 @@
-import {evidenceVersion} from './contact-policy.mjs';
+import {evidenceVersion,hasCourseIntent,isCommentReplyTarget} from './contact-policy.mjs';
 import {randomUUID} from 'node:crypto';
 export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,publish,commentVersion,canPrepare=()=>true,eligible=()=>true}) {
  let running=false;
@@ -13,7 +13,7 @@ export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,publish
  }
  async function publishPrepared(execution) {
   const lead=get(execution.leadId);
-  if(!publish||!config().enabled||!lead||!eligible(lead))return;
+  if(!publish||!config().enabled||!isCommentReplyTarget(lead)||!eligible(lead))return;
   const job=get('workflow:'+lead.userId);
   if(job?.nextAttemptAt&&Date.parse(job.nextAttemptAt)>Date.parse(now()))return;
   try{
@@ -28,7 +28,7 @@ export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,publish
   reconcile();if(running||!config().enabled)return;running=true;
   try{
    for(const x of all('execution').filter(x=>x.autoPublish&&x.status==='待发送'))await publishPrepared(x);
-   for(const lead of all('lead').filter(l=>l.analysis?.value==='可跟进'&&['高','中'].includes(l.analysis.intent))){
+   for(const lead of all('lead').filter(l=>isCommentReplyTarget(l)&&hasCourseIntent(l))){
     if(!config().enabled)break;
     const id='workflow:'+lead.userId,old=get(id);
     if(isBlocked(lead.userId)||get('customer:'+lead.userId)?.stage==='已流失'||['待审核','等待自动发布','已准备','已跳过','已触达','等待核验','发送中'].includes(old?.status))continue;
@@ -51,6 +51,7 @@ export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,publish
      if(prior.some(x=>!['已取消','发送前失败'].includes(x.status))){save({status:'已准备',taskId:task.id,error:'',retryAllowed:false});continue;}
      if(prior.length&&!old?.retryAllowed){save({status:prior.at(-1).status,taskId:task.id,error:prior.at(-1).error||''});continue;}
      const target=get(task.leadId);
+     if(!isCommentReplyTarget(target)||!hasCourseIntent(target)){save({status:'等待资料',taskId:task.id,error:'跟进任务需要关联评论区有明确选课意向的留言'});continue;}
      if(!target.feedId||!target.xsecToken){save({status:'等待资料',taskId:task.id,error:'缺少笔记ID或有效 Token，请在线索详情补充后手动准备'});continue;}
      const version=evidenceVersion(target);let content=target.commentEvidenceVersion===version&&(!commentVersion||target.commentVersion===commentVersion)?target.comment:null;
      if(!content){
@@ -62,7 +63,7 @@ export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,publish
      if(isBlocked(lead.userId)){save({status:'已跳过',error:'已停止触达'});continue;}
      if(!config().enabled){save({status:'已暂停',error:''});break;}
      if(!canPrepare(target)){save({status:'等待任务额度',error:''});continue;}
-     const execution=await prepare({taskId:task.id,kind:target.commentId?'reply':'comment',content,evidenceVersion:version});
+     const execution=await prepare({taskId:task.id,kind:'reply',content,evidenceVersion:version});
      save({status:execution.autoPublish?'等待自动发布':'待审核',taskId:task.id,executionId:execution.id,error:'',nextAttemptAt:'',retryAllowed:false});
      if(execution.autoPublish)await publishPrepared(execution);
     }catch(e){const attempts=get(id)?.attempts||0;save({status:attempts<3?'等待重试':'失败',error:e.message,nextAttemptAt:new Date(Date.parse(now())+60000*2**attempts).toISOString()});}

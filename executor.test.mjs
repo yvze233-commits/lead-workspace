@@ -5,7 +5,7 @@ import {installWorkflow} from './workflow.mjs';
 function fixture(extra={}){
  const records=new Map(),all=k=>[...records.values()].filter(x=>x.kind===k).map(x=>structuredClone(x.body)),get=id=>structuredClone(records.get(id)?.body),put=(kind,body)=>{records.set(body.id,{kind,body:structuredClone(body)});return body};
  const control={writes:0,account:'platform-a',rows:[],timeout:false,wrongAuthor:false,blocked:false,delay:false};
- put('lead',{id:'l',userId:'u',status:'待处理',analysis:{intent:'高',value:'可跟进'},feedId:'feed',xsecToken:'token',commentId:'parent'});
+ put('lead',{id:'l',userId:'u',status:'待处理',analysis:{intent:'高',value:'可跟进',demandType:'寻找机构'},feedId:'feed',xsecToken:'token',commentId:'parent',sourceType:'comment',noteAuthorId:'note-author'});
  put('account',{id:'a',platformId:'platform-a'});put('task',{id:'t',leadId:'l',accountId:'a',status:'待处理'});
  const service=installExecutor({all,get,put,now:()=>new Date().toISOString(),isBlocked:()=>control.blocked,...extra,fetcher:async(url,opts)=>{
   let data;
@@ -75,6 +75,8 @@ test('自动任务直接发布并回读，反复运行不会再次发布',async(
  await workflow.tick();
  const [execution]=all('execution');
  assert.equal(execution.autoPublish,true);
+ assert.equal(execution.kind,'reply');
+ assert.equal(execution.commentId,'parent');
  assert.equal(execution.aiReview,undefined);
  assert.equal(execution.status,'已核验成功');
  assert.equal(get('workflow:u').status,'已触达');
@@ -84,7 +86,7 @@ test('自动任务直接发布并回读，反复运行不会再次发布',async(
 test('暂停期间保留自动评论，继续后只发送一次，手动入口无法抢发',async()=>{
  const {service,control,get,put,all}=fixture();
  const automatic={automatic:true};
- const execution=await service.route('/api/executor/prepare',{taskId:'t',content:'内容'},automatic);
+ const execution=await service.route('/api/executor/prepare',{taskId:'t',content:'内容',kind:'reply'},automatic);
  await assert.rejects(service.route('/api/executor/send',{id:execution.id,confirmedAccountId:'a'}),/对应的发布流程/);
  let paused=true;
  const workflow=installWorkflow({
@@ -99,4 +101,28 @@ test('暂停期间保留自动评论，继续后只发送一次，手动入口�
  await workflow.tick();
  assert.equal(control.writes,1);
  assert.equal(get(execution.id).status,'已核验成功');
+});
+
+test('自动回复跳过发帖人和普通学习问答，并校验目标与话术',async()=>{
+ const {service,control,get,put}=fixture();
+ const lead=get('l');
+ const automatic={automatic:true};
+ const draft={taskId:'t',kind:'reply',content:'试听时可以听听老师有没有当场纠音。'};
+ for(const fields of [{sourceType:'note'},{noteAuthorId:lead.userId},{noteAuthorId:''}]){
+  put('lead',{...lead,...fields});
+  await assert.rejects(service.route('/api/executor/prepare',draft,automatic),/评论区留言/);
+ }
+ put('lead',{...lead,analysis:{...lead.analysis,demandType:'学习方法'}});
+ await assert.rejects(service.route('/api/executor/prepare',draft,automatic),/选课意向/);
+ put('lead',lead);
+ for(const target of [{kind:'comment'},{commentId:'other'},{feedId:'other'}]){
+  await assert.rejects(service.route('/api/executor/prepare',{...draft,...target},automatic),/评论区留言/);
+ }
+ for(const content of ['老师挺好的，可以推给你。','我后来跟了一位老师，学得挺顺。','价格暂时没有可报的标准。']){
+  await assert.rejects(service.route('/api/executor/prepare',{...draft,content},automatic),/话术|个人经历/);
+ }
+ const execution=await service.route('/api/executor/prepare',draft,automatic);
+ put('execution',{...execution,kind:'comment'});
+ await assert.rejects(service.route('/api/executor/send',{id:execution.id},automatic),/评论区留言/);
+ assert.equal(control.writes,0);
 });
