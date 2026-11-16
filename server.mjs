@@ -59,7 +59,11 @@ async function ai(scene,context){
 }
 const isBlocked=userId=>['已拒绝','已成交','已流失'].includes(get('customer:'+userId)?.stage)||all('lead').some(l=>l.userId===userId&&['已拒绝','已成交'].includes(l.status));
 const coordinator=installCoordination({configuration:()=>reporting.coordination()});
-const executor=installExecutor({all,get,put,now,isBlocked,coordinator,managedConnection:process.env.LEAD_EXECUTOR_URL?{baseUrl:process.env.LEAD_EXECUTOR_URL,token:process.env.LEAD_EXECUTOR_TOKEN||''}:null,assertSend:x=>{must(x.aiReview?.approved&&x.aiReview.version===reviewVersion(x),'AI 正在审核此条评论，暂不发送');campaigns.assertSend(x)},onLead:id=>analysisQueue.enqueue(id)});
+const executor=installExecutor({all,get,put,now,isBlocked,coordinator,managedConnection:process.env.LEAD_EXECUTOR_URL?{baseUrl:process.env.LEAD_EXECUTOR_URL,token:process.env.LEAD_EXECUTOR_TOKEN||''}:null,assertSend:x=>{
+ if(x.autoPublish)must(get('workflow-config')?.enabled,'自动发布已暂停');
+ else must(x.aiReview?.approved&&x.aiReview.version===reviewVersion(x),'AI 正在审核此条评论，暂不发送');
+ campaigns.assertSend(x);
+},onLead:id=>analysisQueue.enqueue(id)});
 const analysisQueue=installAnalysisQueue({all,get,put,now,autoBacklog:true,eligible:lead=>campaigns.eligible(lead),configured:()=>!!(settings().apiKey&&settings().model),analyze:leadId=>route('POST','/api/ai',{leadId,scene:'classify',fromQueue:true})});
 if(process.env.NODE_ENV!=='test')setInterval(()=>analysisQueue.tick().catch(()=>{}),15000).unref();
 const collector=installCollector({all,get,put,enqueueAnalysis:(id,options)=>analysisQueue.enqueue(id,{...options,automatic:true}),aiRoute:(...args)=>route(...args),now});
@@ -77,15 +81,45 @@ if(process.env.NODE_ENV!=='test'){const reportTimer=setInterval(()=>reporting.fl
 if(process.env.NODE_ENV!=='test')setInterval(()=>executor.maintain().catch(()=>{}),15000).unref();
 const autoReview=installAutoReview({all,get,put,now,review:async x=>{const result=await ai('audit',{content:x.content,lead:get(x.leadId),instruction:commentInstruction});return {...JSON.parse(result.content.replace(/^```(?:json)?\s*|\s*```$/g,'')),model:result.model};}});
 if(process.env.NODE_ENV!=='test')setInterval(()=>autoReview.tick().catch(()=>{}),15000).unref();
-const workflow=installWorkflow({all,get,put,now,isBlocked,commentVersion,canPrepare:campaigns.canPrepare,draft:leadId=>route('POST','/api/ai',{leadId,scene:'comment'}),prepare:b=>executor.route('/api/executor/prepare',b)});
-if(process.env.NODE_ENV!=='test')setInterval(()=>workflow.tick().catch(()=>{}),15000).unref();
+const automatic={automatic:true};
+const workflow=installWorkflow({all,get,put,now,isBlocked,commentVersion,canPrepare:campaigns.canPrepare,eligible:campaigns.eligible,draft:leadId=>route('POST','/api/ai',{leadId,scene:'comment'}),prepare:b=>executor.route('/api/executor/prepare',b,automatic),publish:id=>executor.route('/api/executor/send',{id},automatic)});
+
+function bindLogin(login,operator){
+ must(login.connected&&login.loggedIn&&login.platformId,'尚未读取到真实登录账号，请先扫码再检查登录');
+ let account=all('account').find(a=>a.platformId===login.platformId);
+ if(!account)account=put('account',{id:randomUUID(),operator:String(operator||'本机运营'),name:login.username||login.platformId,platformId:login.platformId,status:'已验证登录',verifiedAt:now()});
+ const config=get('workflow-config');
+ if(!config?.accountId)workflow.configure({enabled:config?.enabled??true,accountId:account.id,dailyDraftLimit:config?.dailyDraftLimit||30});
+ return account;
+}
+let loginCheck,watchLoginUntil=0;
+function checkLogin(){
+ if(!loginCheck)loginCheck=executor.route('/api/executor/status',{}).finally(()=>{loginCheck=null;});
+ return loginCheck;
+}
+async function bindFirstLogin(){
+ const login=await checkLogin();
+ if(login.connected&&login.loggedIn&&login.platformId&&!get('workflow-config')?.accountId)bindLogin(login);
+ return login;
+}
+if(process.env.NODE_ENV!=='test'){
+ setImmediate(()=>bindFirstLogin().catch(error=>console.error('自动绑定账号失败：'+error.message)));
+ setInterval(()=>{
+  if(Date.now()<watchLoginUntil&&!get('workflow-config')?.accountId)bindFirstLogin().catch(error=>console.error('自动绑定账号失败：'+error.message));
+  workflow.tick().catch(error=>console.error('自动评论任务失败：'+error.message));
+ },15000).unref();
+}
 async function route(method,url,b){
  if(method==='POST'&&url==='/api/admin/config')return saveAdminConfig({body:b,settings:settings(),tikhub:get('tikhub-config')||{},put,now,busy:activeAICalls>0||all('analysis-job').some(j=>j.status==='分析中')||all('collection').some(j=>j.status==='运行中')||workflow.state().workflow.running,transaction:fn=>{db.exec('BEGIN');try{fn();db.exec('COMMIT');}catch(e){db.exec('ROLLBACK');throw e;}}});
  if(method==='POST'&&url==='/api/accounts/bind-login'){
-  const login=await executor.route('/api/executor/status',{});must(login.connected&&login.loggedIn&&login.platformId,'尚未读取到真实登录账号，请先扫码再检查登录');
-  let a=all('account').find(a=>a.platformId===login.platformId);if(!a)a=put('account',{id:randomUUID(),operator:String(b.operator||'本机运营'),name:login.username||login.platformId,platformId:login.platformId,status:'已验证登录',verifiedAt:now()});
-  const w=workflow.state().workflow;if(!w.accountId)workflow.configure({enabled:true,accountId:a.id,dailyDraftLimit:w.dailyDraftLimit||30});
+  const a=bindLogin(await checkLogin(),b.operator);
   return {ok:true,accountId:a.id,name:a.name};
+ }
+ if(method==='POST'&&url==='/api/executor/status')return bindFirstLogin();
+ if(method==='POST'&&url==='/api/executor/qrcode'){
+  const result=await executor.route(url,b);
+  watchLoginUntil=Date.now()+180000;
+  return result;
  }
  if(method==='POST'&&url==='/api/campaigns/start')return campaigns.start(b);
  if(method==='POST'&&url==='/api/campaigns/toggle')return campaigns.toggle(b);

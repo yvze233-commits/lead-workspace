@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {installExecutor} from './executor.mjs';
+import {installWorkflow} from './workflow.mjs';
 function fixture(extra={}){
  const records=new Map(),all=k=>[...records.values()].filter(x=>x.kind===k).map(x=>structuredClone(x.body)),get=id=>structuredClone(records.get(id)?.body),put=(kind,body)=>{records.set(body.id,{kind,body:structuredClone(body)});return body};
  const control={writes:0,account:'platform-a',rows:[],timeout:false,wrongAuthor:false,blocked:false,delay:false};
@@ -58,4 +59,44 @@ test('作者不匹配、延迟和超时保留待核验，重查不会再次发�
 });
 test('旧评论不能冒充本次结果，用户停止触达后禁止准备',async()=>{
  const {service,control}=fixture();control.rows=[{id:'old',content:'内容',userInfo:{userId:'platform-a'},createTime:1}];const x=await service.route('/api/executor/prepare',{taskId:'t',content:'内容'});assert.equal((await service.route('/api/executor/send',{id:x.id,confirmedAccountId:'a'})).status,'发送前失败');assert.equal(control.writes,0);control.blocked=true;await assert.rejects(service.route('/api/executor/prepare',{taskId:'t',content:'其他'}));
+});
+
+test('自动任务直接发布并回读，反复运行不会再次发布',async()=>{
+ const {service,control,get,put,all}=fixture();
+ const automatic={automatic:true};
+ const workflow=installWorkflow({
+  all,get,put,now:()=>new Date().toISOString(),isBlocked:()=>false,
+  draft:async()=>({content:'可以先问一下每周几次课和课后有没有作业反馈。'}),
+  prepare:body=>service.route('/api/executor/prepare',body,automatic),
+  publish:id=>service.route('/api/executor/send',{id},automatic)
+ });
+ workflow.configure({enabled:true,accountId:'a',dailyDraftLimit:3});
+ await workflow.tick();
+ await workflow.tick();
+ const [execution]=all('execution');
+ assert.equal(execution.autoPublish,true);
+ assert.equal(execution.aiReview,undefined);
+ assert.equal(execution.status,'已核验成功');
+ assert.equal(get('workflow:u').status,'已触达');
+ assert.equal(control.writes,1);
+});
+
+test('暂停期间保留自动评论，继续后只发送一次，手动入口无法抢发',async()=>{
+ const {service,control,get,put,all}=fixture();
+ const automatic={automatic:true};
+ const execution=await service.route('/api/executor/prepare',{taskId:'t',content:'内容'},automatic);
+ await assert.rejects(service.route('/api/executor/send',{id:execution.id,confirmedAccountId:'a'}),/对应的发布流程/);
+ let paused=true;
+ const workflow=installWorkflow({
+  all,get,put,now:()=>new Date().toISOString(),isBlocked:()=>false,eligible:()=>!paused,
+  canPrepare:()=>false,publish:id=>service.route('/api/executor/send',{id},automatic)
+ });
+ workflow.configure({enabled:true,accountId:'a',dailyDraftLimit:3});
+ await workflow.tick();
+ assert.equal(control.writes,0);
+ paused=false;
+ await workflow.tick();
+ await workflow.tick();
+ assert.equal(control.writes,1);
+ assert.equal(get(execution.id).status,'已核验成功');
 });

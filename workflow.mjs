@@ -1,23 +1,37 @@
 import {evidenceVersion} from './contact-policy.mjs';
 import {randomUUID} from 'node:crypto';
-export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,commentVersion,canPrepare=()=>true}) {
+export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,publish,commentVersion,canPrepare=()=>true,eligible=()=>true}) {
  let running=false;
  const config=()=>get('workflow-config')||{id:'workflow-config',enabled:false,accountId:'',dailyDraftLimit:30};
  const day=t=>new Date(t).toLocaleDateString('en-CA',{timeZone:'Asia/Shanghai'});
  function reconcile(){
   for(const job of all('workflow-job')){
    const xs=all('execution').filter(x=>x.taskId===job.taskId),x=xs.at(-1);if(!x)continue;
-   const status=({'待发送':'待审核','发送中':'发送中','结果未知':'等待核验','执行器报告成功':'等待核验','已核验成功':'已触达','发送前失败':'发送前失败','已取消':'已取消'})[x.status];
+   const status=({'待发送':x.autoPublish?'等待自动发布':'待审核','发送中':'发送中','结果未知':'等待核验','执行器报告成功':'等待核验','已核验成功':'已触达','发送前失败':'发送前失败','已取消':'已取消'})[x.status];
    if(status&&status!==job.status&&!job.retryAllowed)put('workflow-job',{...job,status,executionId:x.id,error:['发送前失败','结果未知'].includes(x.status)?x.error||'':status==='已取消'?x.error||'':'',updatedAt:now()});
+  }
+ }
+ async function publishPrepared(execution) {
+  const lead=get(execution.leadId);
+  if(!publish||!config().enabled||!lead||!eligible(lead))return;
+  const job=get('workflow:'+lead.userId);
+  if(job?.nextAttemptAt&&Date.parse(job.nextAttemptAt)>Date.parse(now()))return;
+  try{
+   await publish(execution.id);
+   reconcile();
+  }catch(error){
+   if(!job)throw error;
+   put('workflow-job',{...job,error:error.message,nextAttemptAt:new Date(Date.parse(now())+60000).toISOString(),updatedAt:now()});
   }
  }
  async function tick(){
   reconcile();if(running||!config().enabled)return;running=true;
   try{
+   for(const x of all('execution').filter(x=>x.autoPublish&&x.status==='待发送'))await publishPrepared(x);
    for(const lead of all('lead').filter(l=>l.analysis?.value==='可跟进'&&['高','中'].includes(l.analysis.intent))){
     if(!config().enabled)break;
     const id='workflow:'+lead.userId,old=get(id);
-    if(isBlocked(lead.userId)||get('customer:'+lead.userId)?.stage==='已流失'||['待审核','已准备','已跳过','已触达','等待核验','发送中'].includes(old?.status))continue;
+    if(isBlocked(lead.userId)||get('customer:'+lead.userId)?.stage==='已流失'||['待审核','等待自动发布','已准备','已跳过','已触达','等待核验','发送中'].includes(old?.status))continue;
     if(['已取消','发送前失败'].includes(old?.status)&&!old?.retryAllowed)continue;
     if(!canPrepare(lead))continue;
     if(old?.nextAttemptAt&&Date.parse(old.nextAttemptAt)>Date.parse(now()))continue;
@@ -32,6 +46,7 @@ export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,comment
       if(!get(accountId)?.platformId){save({status:'等待配置',error:'请选择默认跟进账号'});continue;}
       task=put('task',{id:randomUUID(),leadId:lead.id,userId:lead.userId,accountId,status:'待处理',createdAt:now(),source:'自动分配'});
      }
+     save({taskId:task.id});
      const prior=all('execution').filter(x=>x.taskId===task.id);
      if(prior.some(x=>!['已取消','发送前失败'].includes(x.status))){save({status:'已准备',taskId:task.id,error:'',retryAllowed:false});continue;}
      if(prior.length&&!old?.retryAllowed){save({status:prior.at(-1).status,taskId:task.id,error:prior.at(-1).error||''});continue;}
@@ -47,9 +62,9 @@ export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,comment
      if(isBlocked(lead.userId)){save({status:'已跳过',error:'已停止触达'});continue;}
      if(!config().enabled){save({status:'已暂停',error:''});break;}
      if(!canPrepare(target)){save({status:'等待任务额度',error:''});continue;}
-     // Preparation never sends; the existing executor requires explicit account confirmation.
      const execution=await prepare({taskId:task.id,kind:target.commentId?'reply':'comment',content,evidenceVersion:version});
-     save({status:'待审核',taskId:task.id,executionId:execution.id,error:'',nextAttemptAt:'',retryAllowed:false});
+     save({status:execution.autoPublish?'等待自动发布':'待审核',taskId:task.id,executionId:execution.id,error:'',nextAttemptAt:'',retryAllowed:false});
+     if(execution.autoPublish)await publishPrepared(execution);
     }catch(e){const attempts=get(id)?.attempts||0;save({status:attempts<3?'等待重试':'失败',error:e.message,nextAttemptAt:new Date(Date.parse(now())+60000*2**attempts).toISOString()});}
    }
   }finally{running=false;}

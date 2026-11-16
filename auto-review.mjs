@@ -3,7 +3,7 @@ export const reviewVersion=x=>createHash('sha256').update(x.content||'').digest(
 export function installAutoReview({all,get,put,now,review}){
  let busy=false;
  return {async tick(){if(busy)return;busy=true;try{
-  for(const x of all('execution').filter(x=>x.status==='待发送'&&x.aiReview?.version!==reviewVersion(x)&&(!x.aiReviewRetryAt||Date.parse(x.aiReviewRetryAt)<=Date.parse(now()))).slice(0,3)){
+  for(const x of all('execution').filter(x=>x.status==='待发送'&&!x.autoPublish&&x.aiReview?.version!==reviewVersion(x)&&(!x.aiReviewRetryAt||Date.parse(x.aiReviewRetryAt)<=Date.parse(now()))).slice(0,3)){
    const version=reviewVersion(x);if(x.aiReview?.version===version)continue;
    if(x.aiReviewRetryAt&&Date.parse(x.aiReviewRetryAt)>Date.parse(now()))continue;
    const day=new Date(now()).toLocaleDateString('en-CA',{timeZone:'Asia/Shanghai'});
