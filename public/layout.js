@@ -8,7 +8,7 @@ function polishLayout(){
  if(page==='collect'){
   const config=$('#tikhub-form'),outer=config.parentElement,section=config.nextElementSibling;config.remove();const plan=$('#plan-form'),form=$('#collect-form');outer.className='collection-layout';outer.replaceChildren(plan,form);
   const strip=document.createElement('div');strip.className='setup-strip';strip.innerHTML=`<div><b>采集连接</b> <span>TikHub ${state.tikhub?.hasKey?'已配置':'待配置'} · AI ${state.settings.hasKey?'已配置':'待配置'}</span></div><button data-page="ai">管理接口 →</button>`;outer.before(strip);
-  plan.insertAdjacentHTML('afterbegin','<div class="eyebrow">AI ASSISTANT</div>');form.insertAdjacentHTML('afterbegin','<div class="eyebrow">COLLECTION PLAN</div>');
+  plan.insertAdjacentHTML('afterbegin','<div class="eyebrow">快速规划</div>');form.insertAdjacentHTML('afterbegin','<div class="eyebrow">采集参数</div>');
   const start=form.querySelector('[name="noteType"]')?.closest('.split');const end=form.querySelector('[name="includeAuthors"]')?.closest('label');if(start&&end)foldContents(form,start,end,'高级设置 · 笔记类型、采集页数与调用上限');
   plan.querySelector('p').textContent='描述需求，AI 会将建议填入右侧计划。你也可以直接手动填写。';updateEstimate();
  }
