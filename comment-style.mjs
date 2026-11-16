@@ -1,14 +1,25 @@
-export const commentVersion='comment-thread-4';
-export const commentInstruction=`只输出一条中文回复，直接回应 lead.content 里的具体问题。lead.context 是帖子或父评论的背景。对方问楼主“最后找到了吗”时，保持第三方身份。
-用评论区随口接一句的语气，一两句话，讲一个具体点就收尾。少用“先确定、再对比、报名前问清”这样的三段式建议。省掉套路称呼、感叹号、反问和后续追问。
-禁止“推给你”、介绍老师、安排试听、提联系方式、邀约或引导私聊。也别说“暂无报价”“具体条目还没落定”“请提供基础”等客服话。对方想继续了解时可以自己开口。
-没有经确认且属于发言账号的真实经历时，只说能直接回答问题的具体建议。禁止把网友的经历说成自己的，禁止捏造自己报了课、正在跟老师学、试听过、学习效果或教师毕业院校。
-问找班，可以说“试听那十来分钟，挺适合看看老师会不会让你开口，再当场纠一下发音。”问零基础怎么开始，可以说“五十音可以一行一行跟读，录一小段和原音对照，发音哪里不一样就比较清楚。”这些是语气参考，按当条留言改写。`;
+import {createHash} from 'node:crypto';
 
-export function assertCommentStyle(content,{automatic=false}={}){
+export const commentVersion='personal-reply-5';
+export const commentInstruction=`只写一条中文评论。读 lead.content，回应对方真正问的那个点，lead.context 仅提供背景。
+语气像评论区顺手聊一句，通常一句就够。对方在找老师或求课程推荐，若 commentExperience 正好能回答，就直接说这段亲历，原样保留获准的事实句。说完就收，不用补一句指导别人怎么选。价格、地点等具体问题按该话题回应。
+commentExperience 是当前发言账号授权公开的经历。它是唯一可用的第一人称经历；空白时，用一句贴合问题的自然观察。保持自己的身份，别替楼主回答“找到了”，也别加老师履历、费用、学习效果或没有依据的细节。
+禁止主动推荐、发联系方式、引导私聊、邀约、承诺或结尾追问。避免“别光……看看……”“建议你”“先……再……”一类指导句和客服套话。只输出正文。`;
+
+export function commentProfile(config,accountId){
+ const experience=config?.accountId===accountId?config?.commentExperience||'':'';
+ return {experience,version:commentVersion+':'+createHash('sha256').update(JSON.stringify([accountId,experience])).digest('hex')};
+}
+
+export function assertCommentStyle(content,{automatic=false,experience=''}={}){
  const text=String(content||'').replace(/\s/g,'');
  if(/推给你|推荐给你|介绍给你|我这边有|我们机构|内部名额|团报价|加微信|私聊我|私信我|找我私聊|找我私信|主页找我|留.{0,3}联系方式|帮你.{0,6}(约|安排|试听)|需要的话|要不要我帮/.test(text))
   throw Error('评论含主动推销或引导联系话术，请重新生成评论');
- if(automatic&&/暂时没有可报|暂无报价|具体条目|方便的话说下|^(?:宝[，,])?(?:找到了|定啦)|(?:我|本人)(?:自己|当时|后来|目前|现在|最近|之前|刚){0,2}(?:找到了|选了|报了|报过|试听了|试听过|跟着|跟了|正在跟)/.test(text))
-  throw Error('自动回复含客服话术或缺少已确认依据的个人经历，请重新生成评论');
+ if(!automatic)return;
+ if(/暂时没有可报|暂无报价|具体条目|方便的话说下|别光|建议你|你得|先确定|报名前问清|[？?]$/.test(text))
+  throw Error('自动回复有客服或指导口吻，请改为贴合留言的一句自然回应');
+ const verifiedClause=experience.replace(/\s/g,'').replace(/[。.!！]+$/u,'');
+ const remainder=verifiedClause?text.replace(verifiedClause,''):text;
+ if(/我|本人|咱|^(?:宝[，,])?(?:找到了|定啦)|早稻田|毕业于|出身/.test(remainder))
+  throw Error('自动回复只能使用当前账号已确认的个人经历');
 }

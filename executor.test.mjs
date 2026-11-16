@@ -119,10 +119,30 @@ test('自动回复跳过发帖人和普通学习问答，并校验目标与话�
   await assert.rejects(service.route('/api/executor/prepare',{...draft,...target},automatic),/评论区留言/);
  }
  for(const content of ['老师挺好的，可以推给你。','我后来跟了一位老师，学得挺顺。','价格暂时没有可报的标准。']){
-  await assert.rejects(service.route('/api/executor/prepare',{...draft,content},automatic),/话术|个人经历/);
+  await assert.rejects(service.route('/api/executor/prepare',{...draft,content},automatic),/推销|客服|个人经历/);
  }
  const execution=await service.route('/api/executor/prepare',draft,automatic);
  put('execution',{...execution,kind:'comment'});
  await assert.rejects(service.route('/api/executor/send',{id:execution.id},automatic),/评论区留言/);
+ assert.equal(control.writes,0);
+});
+
+test('仅当前账号的确认亲历可用于自动回复，改动亲历后旧回复无法发送',async()=>{
+ const {service,control,put,all,get}=fixture();
+ const automatic={automatic:true};
+ const experience='我现在跟着一位外教老师学日语。';
+ const body={taskId:'t',kind:'reply',content:experience};
+ const workflow=installWorkflow({all,get,put,now:()=>new Date().toISOString()});
+ const base={enabled:true,accountId:'a',dailyDraftLimit:3};
+ await assert.rejects(service.route('/api/executor/prepare',body,automatic),/个人经历/);
+ workflow.configure({...base,commentExperience:experience});
+ assert.equal(workflow.configure(base).commentExperience,experience);
+ await assert.rejects(service.route('/api/executor/prepare',{...body,content:'试听别光听老师讲。'},automatic),/指导口吻/);
+ await assert.rejects(service.route('/api/executor/prepare',{...body,content:experience+'我之前还报过另一家。'},automatic),/个人经历/);
+ const prepared=await service.route('/api/executor/prepare',body,automatic);
+ assert.equal(prepared.content,experience);
+ put('account',{id:'other',platformId:'platform-b'});
+ assert.equal(workflow.configure({...base,accountId:'other',commentExperience:experience}).commentExperience,'');
+ await assert.rejects(service.route('/api/executor/send',{id:prepared.id},automatic),/亲历已更新/);
  assert.equal(control.writes,0);
 });

@@ -1,6 +1,7 @@
 import {evidenceVersion,hasCourseIntent,isCommentReplyTarget} from './contact-policy.mjs';
+import {commentProfile} from './comment-style.mjs';
 import {randomUUID} from 'node:crypto';
-export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,publish,commentVersion,canPrepare=()=>true,eligible=()=>true}) {
+export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,publish,canPrepare=()=>true,eligible=()=>true}) {
  let running=false;
  const config=()=>get('workflow-config')||{id:'workflow-config',enabled:false,accountId:'',dailyDraftLimit:30};
  const day=t=>new Date(t).toLocaleDateString('en-CA',{timeZone:'Asia/Shanghai'});
@@ -53,12 +54,14 @@ export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,publish
      const target=get(task.leadId);
      if(!isCommentReplyTarget(target)||!hasCourseIntent(target)){save({status:'等待资料',taskId:task.id,error:'跟进任务需要关联评论区有明确选课意向的留言'});continue;}
      if(!target.feedId||!target.xsecToken){save({status:'等待资料',taskId:task.id,error:'缺少笔记ID或有效 Token，请在线索详情补充后手动准备'});continue;}
-     const version=evidenceVersion(target);let content=target.commentEvidenceVersion===version&&(!commentVersion||target.commentVersion===commentVersion)?target.comment:null;
+     const version=evidenceVersion(target);
+     const profile=commentProfile(config(),task.accountId);
+     let content=target.commentEvidenceVersion===version&&target.commentVersion===profile.version?target.comment:null;
      if(!content){
       if(all('workflow-attempt').filter(a=>day(a.at)===day(now())).length>=config().dailyDraftLimit){save({status:'预算暂停',error:'今日自动草稿调用已达上限，次日继续'});break;}
       put('workflow-attempt',{id:randomUUID(),at:now(),leadId:target.id});
       save({status:'生成中'});
-      content=(await draft(target.id)).content;
+      content=(await draft(target.id,task.accountId)).content;
      }
      if(isBlocked(lead.userId)){save({status:'已跳过',error:'已停止触达'});continue;}
      if(!config().enabled){save({status:'已暂停',error:''});break;}
@@ -70,5 +73,16 @@ export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,publish
    }
   }finally{running=false;}
  }
- return {tick,state:()=>{reconcile();return {workflow:{...config(),running,jobs:all('workflow-job')}}},configure(b){const limit=Number(b.dailyDraftLimit);if(!Number.isInteger(limit)||limit<1||limit>200)throw Error('每日自动草稿上限为1–200');if(b.enabled&&!get(b.accountId)?.platformId)throw Error('请选择默认跟进账号');return put('config',{id:'workflow-config',enabled:b.enabled===true,accountId:String(b.accountId||''),dailyDraftLimit:limit});},retry(id){const j=get(id);if(!j||!all('workflow-job').some(x=>x.id===id))throw Error('流程记录不存在');if(all('execution').some(x=>x.taskId===j.taskId&&!['已取消','发送前失败'].includes(x.status)))throw Error('已有待审核、已发送或待核验记录，不能重复准备');return put('workflow-job',{...j,retryAllowed:true,status:'排队中',attempts:0,nextAttemptAt:'',error:''});}};
+ function configure(b){
+  const limit=Number(b.dailyDraftLimit),accountId=String(b.accountId||''),current=config();
+  if(!Number.isInteger(limit)||limit<1||limit>200)throw Error('每日自动草稿上限为1–200');
+  if(b.enabled&&!get(accountId)?.platformId)throw Error('请选择默认跟进账号');
+  const submitted=String(b.commentExperience??'').trim();
+  const experience=accountId===current.accountId?(b.commentExperience===undefined?current.commentExperience||'':submitted)
+   :submitted===current.commentExperience?'':submitted;
+  if(experience.length>120)throw Error('可公开的亲历最多120字');
+  if(experience&&!get(accountId)?.platformId)throw Error('请先选择这段亲历所属的跟进账号');
+  return put('config',{id:'workflow-config',enabled:b.enabled===true,accountId,dailyDraftLimit:limit,commentExperience:experience});
+ }
+ return {tick,state:()=>{reconcile();return {workflow:{...config(),running,jobs:all('workflow-job')}}},configure,retry(id){const j=get(id);if(!j||!all('workflow-job').some(x=>x.id===id))throw Error('流程记录不存在');if(all('execution').some(x=>x.taskId===j.taskId&&!['已取消','发送前失败'].includes(x.status)))throw Error('已有待审核、已发送或待核验记录，不能重复准备');return put('workflow-job',{...j,retryAllowed:true,status:'排队中',attempts:0,nextAttemptAt:'',error:''});}};
 }

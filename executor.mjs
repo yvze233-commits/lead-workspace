@@ -1,4 +1,4 @@
-import {assertCommentStyle,commentVersion} from './comment-style.mjs';
+import {assertCommentStyle,commentProfile} from './comment-style.mjs';
 import {assertContactable,evidenceVersion,hasCourseIntent,isCommentReplyTarget} from './contact-policy.mjs';
 import {recordReplies} from './automation.mjs';
 import {randomUUID} from 'node:crypto';
@@ -6,16 +6,17 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
  let reading=false, maintaining=false;
  const preparing=new Set();
  const checkLead=lead=>assertContactable(lead,all('analysis-job'));
- function checkAutomaticReply(x,lead){
+ function checkAutomaticReply(x,lead,profile){
   if(!isCommentReplyTarget(lead)||x.kind!=='reply'||x.commentId!==lead.commentId||x.feedId!==lead.feedId)
    throw Error('自动发布仅回复客户本人的评论区留言');
   if(!hasCourseIntent(lead))throw Error('该留言没有明确的选课意向');
-  if(x.commentVersion!==commentVersion)throw Error('评论风格已更新，请重新生成评论');
+  if(x.commentVersion!==profile.version)throw Error('评论风格或账号亲历已更新，请重新生成评论');
  }
  function checkDraft(x){
   const lead=get(x.leadId);
-  if(x.autoPublish)checkAutomaticReply(x,lead);
-  assertCommentStyle(x.content,{automatic:x.autoPublish});
+  const profile=commentProfile(get('workflow-config'),x.accountId);
+  if(x.autoPublish)checkAutomaticReply(x,lead,profile);
+  assertCommentStyle(x.content,{automatic:x.autoPublish,experience:profile.experience});
   checkLead(lead);
   if(x.evidenceVersion!==evidenceVersion(lead))throw Error('客户信息或意向已变化，请重新生成评论');
  }
@@ -81,17 +82,18 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
    const version=evidenceVersion(lead);if(b.evidenceVersion&&b.evidenceVersion!==version)throw Error('生成期间客户信息发生变化，请重新生成评论');
    if(all('execution').some(x=>x.taskId===task.id&&x.releasePending))throw Error('总部占用正在释放，请稍后重新准备');
    const content=String(b.content||'').trim();if(!content||content.length>1000)throw Error('评论需为1至1000字');
-   assertCommentStyle(content,{automatic});
+   const profile=commentProfile(get('workflow-config'),task.accountId);
+   assertCommentStyle(content,{automatic,experience:profile.experience});
    const feedId=String(b.feedId||lead.feedId||'').trim(),xsecToken=String(b.xsecToken||lead.xsecToken||'').trim();if(!feedId||!xsecToken)throw Error('缺少笔记ID或xsec_token，请从有效笔记链接补充');
    const kind=b.kind==='reply'?'reply':'comment';const commentId=String(b.commentId||lead.commentId||'');if(kind==='reply'&&!commentId)throw Error('回复评论需要目标评论ID');
-   if(automatic)checkAutomaticReply({kind,commentId,feedId,commentVersion},lead);
+   if(automatic)checkAutomaticReply({kind,commentId,feedId,commentVersion:profile.version},lead,profile);
    if(all('execution').some(x=>x.taskId===task.id&&['待发送','发送中','执行器报告成功','已核验成功','结果未知'].includes(x.status)))throw Error('该任务已有评论执行记录，请先核对，不能重复提交');
    if(preparing.has(task.id))throw Error('任务正在准备，请稍后刷新');
    preparing.add(task.id);const reservation={id:'reservation:'+task.id,taskId:task.id,leadId:lead.id,accountId:task.accountId,pending:true};put('reservation',reservation);
    try{await coordinator.reserve(lead,task.id,task.accountId);
    if(all('execution').some(x=>x.taskId===task.id&&['待发送','发送中','执行器报告成功','已核验成功','结果未知'].includes(x.status)))throw Error('该任务已准备，请刷新');
    checkLead(get(lead.id));if(version!==evidenceVersion(get(lead.id)))throw Error('客户信息已变化，请重新生成评论');
-   return put('execution',{evidenceVersion:version,id:randomUUID(),taskId:task.id,leadId:lead.id,accountId:task.accountId,feedId,xsecToken,commentId,kind,content,status:'待发送',createdAt:now(),...(automatic?{autoPublish:true,commentVersion}:{})});
+   return put('execution',{evidenceVersion:version,id:randomUUID(),taskId:task.id,leadId:lead.id,accountId:task.accountId,feedId,xsecToken,commentId,kind,content,status:'待发送',createdAt:now(),...(automatic?{autoPublish:true,commentVersion:profile.version}:{})});
    }finally{preparing.delete(task.id);}
   }
   if(url==='/api/executor/edit'){const x=get(b.id),content=String(b.content||'').trim();if(x?.status!=='待发送')throw Error('只能编辑待发送评论');if(!content||content.length>1000)throw Error('评论需为1至1000字');if(b.evidenceVersion){checkLead(get(x.leadId));if(b.evidenceVersion!==evidenceVersion(get(x.leadId)))throw Error('客户信息已变化，请重新生成评论');}return put('execution',{...x,content,...(b.evidenceVersion?{evidenceVersion:b.evidenceVersion}:{})});}
