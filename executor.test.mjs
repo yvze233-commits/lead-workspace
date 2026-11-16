@@ -7,7 +7,7 @@ function fixture(extra={}){
  const control={writes:0,account:'platform-a',rows:[],timeout:false,apiErrorAfterWrite:false,wrongAuthor:false,blocked:false,delay:false};
  put('lead',{id:'l',userId:'u',content:'问问 求推荐呀',status:'待处理',analysis:{intent:'高',value:'可跟进',demandType:'寻找机构'},feedId:'feed',xsecToken:'token',commentId:'parent',sourceType:'comment',noteAuthorId:'note-author'});
  put('account',{id:'a',platformId:'platform-a'});put('task',{id:'t',leadId:'l',accountId:'a',status:'待处理'});
- const service=installExecutor({all,get,put,now:()=>new Date().toISOString(),isBlocked:()=>control.blocked,...extra,fetcher:async(url,opts)=>{
+ const service=installExecutor({all,get,put,now:()=>new Date().toISOString(),isBlocked:()=>control.blocked,fetcher:async(url,opts)=>{
   let data;
   if(url.endsWith('/status'))data={is_logged_in:true,user_id:control.account};
   else if(url.endsWith('/detail'))data={feed_id:'feed',data:{comments:{list:control.delay?[]:control.rows}}};
@@ -19,7 +19,7 @@ function fixture(extra={}){
    if(control.apiErrorAfterWrite)return {ok:false,status:500};
   }
   return {ok:true,json:async()=>({success:true,data})};
- }});
+ },...extra});
  return {service,control,get,put,all};
 }
 test('账号错配或缺少ID时禁止真实发送',async()=>{
@@ -158,4 +158,17 @@ test('仅当前账号的确认亲历可用于自动回复，改动亲历后旧�
  assert.equal(workflow.configure({...base,accountId:'other',commentExperience:experience}).commentExperience,'');
  await assert.rejects(service.route('/api/executor/send',{id:prepared.id},automatic),/亲历已更新/);
  assert.equal(control.writes,0);
+});
+test('回复按钮明确未提交错误自动重试一次，模糊500不重复发送且保留详情',async()=>{
+ for(const [detail,expected] of [['点击回复按钮失败: element detached',2],['评论未确认成功：提交后未出现',1]]){
+  let replies=0;
+  const {service}=fixture({fetcher:async(url,opts)=>{
+   if(url.endsWith('/status'))return {ok:true,json:async()=>({success:true,data:{is_logged_in:true,user_id:'platform-a'}})};
+   if(url.endsWith('/detail'))return {ok:true,json:async()=>({success:true,data:{comments:[]}})};
+   replies++;assert.equal(JSON.parse(opts.body).user_id,'u');return {ok:false,status:500,json:async()=>({error:'回复失败',details:detail})};
+  }});
+  const x=await service.route('/api/executor/prepare',{taskId:'t',kind:'reply',content:'回复内容'});
+  const result=await service.route('/api/executor/send',{id:x.id,confirmedAccountId:'a'});
+  assert.equal(replies,expected);assert.ok(result.error.includes(detail));assert.equal(result.status,'结果未知');
+ }
 });

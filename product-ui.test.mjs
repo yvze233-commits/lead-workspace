@@ -19,7 +19,7 @@ test('任务客户范围只显示本轮，并提供清除入口',()=>{
 });
 test('发布记录展示核验详情与原帖入口',()=>{
  const html=render('deliveries',{leads:[{id:'l',url:'https://www.xiaohongshu.com/explore/abc',content:'求老师'}],executions:[{id:'e',leadId:'l',content:'回复',status:'结果未知',createdAt:'today'}]});
- assert.ok(html.includes('data-publication-detail="e"'));assert.ok(html.includes('target="_blank"'));assert.ok(html.includes('尚未确认'));
+ assert.ok(html.includes('data-publication-detail="e"'));assert.ok(html.includes('target="_blank"'));assert.ok(html.includes('正在自动读取平台评论'));
 });
 // Execute the application module against a minimal DOM contract, without a browser or network.
 test('所有新主页面在空数据下可渲染，保留主要表单入口',async()=>{
