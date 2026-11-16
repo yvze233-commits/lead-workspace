@@ -5,7 +5,7 @@ import {readFileSync} from 'node:fs';
 const script=readFileSync(new URL('./public/app.js',import.meta.url),'utf8');
 function render(kind,state,scope=''){
  const source=script.slice(script.indexOf('function productTable('),script.indexOf("document.addEventListener('submit',e=>{if(e.target.id!=='product-filter')"));
- const context={state,campaignScope:scope,esc:x=>String(x??'').replaceAll('<','&lt;').replaceAll('"','&quot;'),time:x=>String(x),title:x=>'<h1>'+x+'</h1>',name:x=>x||'未分配',executionResult:x=>x.status,originalNoteUrl:x=>x.url||'',customerSignal:x=>x.signals[0],customerAnalysisLabel:x=>x?.value||'未分析'};
+ const context={state,executionScope:'',dashboardExecutionId:'',campaignScope:scope,esc:x=>String(x??'').replaceAll('<','&lt;').replaceAll('"','&quot;'),time:x=>String(x),title:x=>'<h1>'+x+'</h1>',name:x=>x||'未分配',executionResult:x=>x.status,originalNoteUrl:x=>x.url||'',customerSignal:x=>x.signals[0],customerAnalysisLabel:x=>x?.value||'未分析'};
  vm.createContext(context);vm.runInContext(source,context);return vm.runInContext(kind==='home'?'productHome()':`productDataPage('${kind}')`,context);
 }
 test('采集表保留原文并转义，不生成外部恶意链接',()=>{

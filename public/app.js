@@ -6,7 +6,7 @@ function eventsTable(events){return events.length?`<table><thead><tr><th>时间<
 function render(){
  renderNavigation();$('#crumb').textContent=labels[page];
  const content=$('#content');content.dataset.page=page;
- const direct={executor:executionWorkspace,accounts:accountWorkspace,health:runtimeWorkspace,feedback:conversationWorkspace,overview:()=>setupNotice()+productHome(),sources:()=>productDataPage('sources'),deliveries:()=>productDataPage('deliveries'),customers:()=>productDataPage('customers'),collect:()=>setupNotice()+campaignPage(),ai:serviceWorkspace,automation:policyWorkspace};
+ const direct={executor:()=>executionScope||dashboardExecutionId?productDataPage('deliveries'):executionWorkspace(),accounts:accountWorkspace,health:runtimeWorkspace,feedback:conversationWorkspace,overview:()=>setupNotice()+productHome(),sources:()=>productDataPage('sources'),deliveries:()=>productDataPage('deliveries'),customers:()=>productDataPage('customers'),collect:()=>setupNotice()+campaignPage(),ai:serviceWorkspace,automation:policyWorkspace};
  if(dashboardScope){content.innerHTML=dashboardDetails(dashboardScope);return;}
  if(direct[page]){content.innerHTML=direct[page]();if(page==='collect')$('#campaign-goal-text').value=goalText;return;}
  let html='';const leads=state.leads||[];const events=state.events||[];
@@ -443,7 +443,7 @@ function productDataPage(kind){
  const all=sources?(state.leads||[]):records?(state.executions||[]):(state.customers||[]);
  const text=x=>sources?x.content:records?x.content:(x.signals||[]).map(l=>l.content).join(' ');
  const status=x=>sources?(x.analysis?.value||'未分析'):records?executionResult(x):x.stage;
- const rows=all.filter(x=>(sources||records||!campaignScope||(x.signals||[]).some(l=>l.collectionId===campaignScope||l.collectionIds?.includes(campaignScope)))&&(!productSearch||[x.name,x.keyword,text(x)].join(' ').toLowerCase().includes(productSearch.toLowerCase()))&&(!productStatus||status(x)===productStatus));
+ const rows=all.filter(x=>(!records||(!dashboardExecutionId||x.id===dashboardExecutionId)&&(!executionScope||(state.campaigns||[]).find(c=>c.id===executionScope)?.executionIds?.includes(x.id)))&&(sources||records||!campaignScope||(x.signals||[]).some(l=>l.collectionId===campaignScope||l.collectionIds?.includes(campaignScope)))&&(!productSearch||[x.name,x.keyword,text(x)].join(' ').toLowerCase().includes(productSearch.toLowerCase()))&&(!productStatus||status(x)===productStatus));
  const heading=sources?'采集数据':records?'发布记录':'客户工作台';
  const descriptions=sources?'保留评论原话、所属笔记和采集来源。分析结论与原文分开查看。':records?'每次提交单独记录。平台核验成功、仍在核验和未确认成功分别展示。':'先看客户需求和跟进阶段，再展开原话、回复与判断依据。';
  return title(heading,descriptions)+(!sources&&!records?'<div class="row"><button data-analyze-customers>分析未判断客户</button><small>每次最多处理 30 条未分析原文</small></div>':'')+(!sources&&!records&&campaignScope?'<div class="scope-banner">当前仅显示本轮任务客户 <button data-clear-customer-scope>查看全部客户</button></div>':'')+'<div class="product-toolbar"><form id="product-filter"><input name="query" aria-label="搜索原文或用户" placeholder="搜索用户、关键词或原文" value="'+esc(productSearch)+'"><select name="status" aria-label="筛选状态"><option value="">全部状态</option>'+[...new Set(all.map(status))].map(s=>'<option '+(s===productStatus?'selected':'')+'>'+esc(s)+'</option>').join('')+'</select><button>筛选</button></form><span>'+rows.length+' 条记录</span></div>'+productTable(sources?['留言者 / 原话','来源 / 时间','判断结果','操作']:records?['目标留言 / 我方回复','发言账号','发布结果','证据 / 操作']:['客户 / 当前需求','阶段 / 意向','负责人','操作'],rows.slice(0,productLimit).map(x=>{
