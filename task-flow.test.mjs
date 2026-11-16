@@ -9,7 +9,7 @@ const wait=()=>new Promise(r=>setImmediate(r));
 const plan={keyword:'找日语机构',goal:'准备五条评论',pages:1,maxNotes:1,commentPages:1,maxRequests:2,maxAI:1,sort:'general',timeFilter:'一周内',noteType:'不限',commentSort:'latest_v2'};
 test('任务额度包含待核验记录，暂停阻止发送，统计不把采集完成当发布完成',async()=>{
  const d=fixture(),c=installCampaigns({...d,collector:{route:async(_,p)=>d.put('collection',{id:'c',...p,status:'已完成'})}});
- await c.start({plan,targetCount:1});const l=d.put('lead',{id:'l',userId:'u',collectionId:'c',sourceType:'comment',noteAuthorId:'author',commentId:'comment',feedId:'note',analysis:{value:'可跟进',intent:'高',demandType:'寻找机构'}});
+ await c.start({plan,targetCount:1});const l=d.put('lead',{id:'l',userId:'u',collectionId:'c',sourceType:'comment',content:'求推荐日语班',noteAuthorId:'author',commentId:'comment',feedId:'note',analysis:{value:'可跟进',intent:'高',demandType:'寻找机构'}});
  d.put('execution',{id:'old-post-comment',leadId:'l',kind:'comment',status:'已核验成功'});
  assert.equal(c.state().campaigns[0].verified,0);
  assert.equal(c.state().campaigns[0].historicalVerified,1);
@@ -29,7 +29,7 @@ test('自动积压处理受每日预算约束，次日恢复，重新分析保�
  date='2026-11-14T01:00:00Z';assert.equal(q.resume({userIds:['u'],force:true}).queued,1);assert.equal(q.state().find(j=>j.leadId==='a').status,'排队中');await wait();assert.equal(calls,3);
 });
 test('取消、发送前失败和未知结果各自恢复正确状态，不自动重复创建',async()=>{
- const d=fixture();d.put('account',{id:'a',platformId:'p'});d.put('lead',{id:'l',userId:'u',feedId:'f',xsecToken:'t',commentId:'comment',sourceType:'comment',noteAuthorId:'author',analysis:{value:'可跟进',intent:'高',demandType:'寻找机构'}});let prepared=0;
+ const d=fixture();d.put('account',{id:'a',platformId:'p'});d.put('lead',{id:'l',userId:'u',feedId:'f',xsecToken:'t',commentId:'comment',sourceType:'comment',content:'求推荐日语班',noteAuthorId:'author',analysis:{value:'可跟进',intent:'高',demandType:'寻找机构'}});let prepared=0;
  const w=installWorkflow({...d,isBlocked:()=>false,draft:async()=>({content:'评论'}),prepare:async b=>d.put('execution',{id:'x'+(++prepared),taskId:b.taskId,status:'待发送'})});
  w.configure({enabled:true,accountId:'a',dailyDraftLimit:10});await w.tick();assert.equal(prepared,1);
  d.put('execution',{...d.get('x1'),status:'已取消'});await w.tick();assert.equal(prepared,1);assert.equal(w.state().workflow.jobs[0].status,'已取消');

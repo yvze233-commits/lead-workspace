@@ -4,8 +4,8 @@ import {installExecutor} from './executor.mjs';
 import {installWorkflow} from './workflow.mjs';
 function fixture(extra={}){
  const records=new Map(),all=k=>[...records.values()].filter(x=>x.kind===k).map(x=>structuredClone(x.body)),get=id=>structuredClone(records.get(id)?.body),put=(kind,body)=>{records.set(body.id,{kind,body:structuredClone(body)});return body};
- const control={writes:0,account:'platform-a',rows:[],timeout:false,wrongAuthor:false,blocked:false,delay:false};
- put('lead',{id:'l',userId:'u',status:'待处理',analysis:{intent:'高',value:'可跟进',demandType:'寻找机构'},feedId:'feed',xsecToken:'token',commentId:'parent',sourceType:'comment',noteAuthorId:'note-author'});
+ const control={writes:0,account:'platform-a',rows:[],timeout:false,apiErrorAfterWrite:false,wrongAuthor:false,blocked:false,delay:false};
+ put('lead',{id:'l',userId:'u',content:'问问 求推荐呀',status:'待处理',analysis:{intent:'高',value:'可跟进',demandType:'寻找机构'},feedId:'feed',xsecToken:'token',commentId:'parent',sourceType:'comment',noteAuthorId:'note-author'});
  put('account',{id:'a',platformId:'platform-a'});put('task',{id:'t',leadId:'l',accountId:'a',status:'待处理'});
  const service=installExecutor({all,get,put,now:()=>new Date().toISOString(),isBlocked:()=>control.blocked,...extra,fetcher:async(url,opts)=>{
   let data;
@@ -16,6 +16,7 @@ function fixture(extra={}){
    const b=JSON.parse(opts.body);assert.equal(b.feed_id,'feed');
    const c={id:'published',content:b.content,createTime:Date.now(),userInfo:{userId:control.wrongAuthor?'other':control.account}};
    control.rows=b.comment_id?[{id:b.comment_id,subComments:[c]}]:[c];data={feed_id:'feed'};
+   if(control.apiErrorAfterWrite)return {ok:false,status:500};
   }
   return {ok:true,json:async()=>({success:true,data})};
  }});
@@ -56,6 +57,16 @@ test('真实作者、正文、时间、回复位置核验；成功事件幂等�
 });
 test('作者不匹配、延迟和超时保留待核验，重查不会再次发送',async()=>{
  for(const mode of ['wrongAuthor','delay','timeout']){const {service,control,all}=fixture();control[mode]=true;const x=await service.route('/api/executor/prepare',{taskId:'t',content:'内容'});const result=await service.route('/api/executor/send',{id:x.id,confirmedAccountId:'a'});assert.equal(result.status,mode==='timeout'?'结果未知':'执行器报告成功');await service.route('/api/executor/verify',{id:x.id});assert.equal(all('event').filter(e=>e.action==='评论成功').length,0);assert.equal(control.writes,1);if(mode==='delay'){control.delay=false;assert.equal((await service.route('/api/executor/verify',{id:x.id})).status,'已核验成功');assert.equal(control.writes,1);}}
+});
+test('提交返回500也立即调用读取 API 核验已发送评论',async()=>{
+ const {service,control}=fixture();
+ control.apiErrorAfterWrite=true;
+ const x=await service.route('/api/executor/prepare',{taskId:'t',content:'回复内容',kind:'reply'});
+ const result=await service.route('/api/executor/send',{id:x.id,confirmedAccountId:'a'});
+ assert.equal(result.status,'已核验成功');
+ assert.equal(result.autoVerifyAttempts,1);
+ assert.equal(result.nextVerificationAt,null);
+ assert.equal(control.writes,1);
 });
 test('旧评论不能冒充本次结果，用户停止触达后禁止准备',async()=>{
  const {service,control}=fixture();control.rows=[{id:'old',content:'内容',userInfo:{userId:'platform-a'},createTime:1}];const x=await service.route('/api/executor/prepare',{taskId:'t',content:'内容'});assert.equal((await service.route('/api/executor/send',{id:x.id,confirmedAccountId:'a'})).status,'发送前失败');assert.equal(control.writes,0);control.blocked=true;await assert.rejects(service.route('/api/executor/prepare',{taskId:'t',content:'其他'}));
@@ -114,11 +125,13 @@ test('自动回复跳过发帖人和普通学习问答，并校验目标与话�
  }
  put('lead',{...lead,analysis:{...lead.analysis,demandType:'学习方法'}});
  await assert.rejects(service.route('/api/executor/prepare',draft,automatic),/选课意向/);
+ put('lead',{...lead,content:'五十音怎么开始学呀'});
+ await assert.rejects(service.route('/api/executor/prepare',draft,automatic),/选课意向/);
  put('lead',lead);
  for(const target of [{kind:'comment'},{commentId:'other'},{feedId:'other'}]){
   await assert.rejects(service.route('/api/executor/prepare',{...draft,...target},automatic),/评论区留言/);
  }
- for(const content of ['老师挺好的，可以推给你。','我后来跟了一位老师，学得挺顺。','价格暂时没有可报的标准。']){
+ for(const content of ['老师挺好的，可以推给你。','老师挺好，加 Ｖ～','私、信给你','我后来跟了一位老师，学得挺顺。','价格暂时没有可报的标准。']){
   await assert.rejects(service.route('/api/executor/prepare',{...draft,content},automatic),/推销|客服|个人经历/);
  }
  const execution=await service.route('/api/executor/prepare',draft,automatic);
