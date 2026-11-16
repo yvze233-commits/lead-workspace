@@ -47,3 +47,16 @@ test('任务创建网格闭合，记录区不会被嵌入预算侧栏',async()=>
 test('原文缺失的历史发布仍能查看核验详情',()=>{
  const html=render('deliveries',{leads:[],executions:[{id:'orphan',status:'结果未知'}]});assert.ok(html.includes('data-publication-detail="orphan"'));
 });
+
+test('非空任务按新结构分区，长目标留在详情，恢复与暂停入口保留',async()=>{
+ const {campaignWorkspace}=await import('./public/campaign-view.js');
+ const goal='寻找正在咨询日语课程的客户。'.repeat(30);
+ const html=campaignWorkspace({state:{campaigns:[{id:'run',goal,keyword:'日语课程',status:'部分完成',collectionStatus:'部分完成',verified:2,targetCount:5,issues:['请求失败'],exclusionReasons:[{name:'客户',reason:'不符合需求',userId:'u'}]}]},esc:x=>String(x??''),time:String,title:()=>'',preview:''});
+ assert.ok(html.includes('class="task-result"'));assert.ok(html.includes('value="40"'));assert.ok(html.includes('3 条待完成'));assert.ok(html.includes('data-campaign-resume="run"'));assert.ok(html.includes('data-campaign-toggle="run"'));assert.ok(html.includes(goal));
+ const stack=[];for(const [,closing,tag] of html.matchAll(/<(\/?)([a-z][\w-]*)\b[^>]*>/gi)){if(['input','br','hr','img','meta','link'].includes(tag))continue;if(closing)assert.equal(stack.pop(),tag);else stack.push(tag);}assert.deepEqual(stack,[]);
+});
+test('不同数据采用独立列表布局，长原文可从详情继续读取',()=>{
+ const content='很长的原文'.repeat(100),lead={id:'l',name:'测试用户',content,sourceType:'comment',createdAt:'today'};
+ const source=render('sources',{leads:[lead]});assert.ok(source.includes('source-table'));assert.ok(source.includes('text-preview'));assert.ok(source.includes('data-detail="l"'));assert.ok(source.includes(content));
+ const delivery=render('deliveries',{leads:[lead],executions:[{id:'x',leadId:'l',content:'我方回复',status:'已核验成功'}]});assert.ok(delivery.includes('delivery-copy'));assert.ok(delivery.includes('客户原话'));assert.ok(delivery.includes('我方回复'));assert.ok(delivery.includes('data-publication-detail="x"'));
+});
