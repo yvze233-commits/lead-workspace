@@ -32,4 +32,8 @@ try{
  foreach($folder in @('public','runtime')){if(Test-Path -LiteralPath (Join-Path $previous $folder)){Copy-Item -Path (Join-Path $previous ($folder+'\*')) -Destination (Join-Path $root $folder) -Recurse -Force}}
  throw 'Upgrade failed; previous program files were restored. Do not delete the upgrade backup.'
 }
+$services=Join-Path $stage 'deployment\services.json'
+if(Test-Path -LiteralPath $services){New-Item -ItemType Directory -Path (Join-Path $root 'deployment') -Force|Out-Null;Copy-Item -LiteralPath $services -Destination (Join-Path $root 'deployment\services.json') -Force}
 Write-Output ('Upgrade complete. Local data and deployment configuration retained. Previous files: '+$previous)
+
+
