@@ -5,11 +5,11 @@
 ## 先判断当前环境
 
 1. 确认操作系统是 Windows x64。
-2. 确认当前目录就是本软件包根目录，能看到 `start.cmd`、`runtime/node/node.exe`、`runtime/executor/xiaohongshu-mcp.exe` 和 `runtime-manifest.json`。
+2. 确认当前目录就是本软件包根目录，能看到 `start.cmd`。完整分发包通常还包含 `runtime/node/node.exe`、`runtime/executor/xiaohongshu-mcp.exe` 和 `runtime-manifest.json`。源码包缺少这些运行时文件时，启动器会自动下载并校验固定版本的官方 Windows x64 `xiaohongshu-mcp`。
 3. 不要复制其他电脑的 `data` 目录、Cookie 或浏览器用户目录。内部包的 deployment/services.json 是管理员预置的接口配置，启动时自动导入。
 4. 不要把密钥、Cookie、二维码内容或客户原文写入聊天记录、日志或诊断包。
 
-如果缺少 `runtime` 或清单文件，停止安装并提示用户重新解压完整 ZIP。不要自动下载替代执行器，也不要连接其他目录中的旧版服务。
+源码包需要 Node.js 24+。也可通过 `LEAD_XIAOHONGSHU_MCP_PATH` 指定现有执行器的绝对路径。启动器会创建本项目独立的数据目录，并在端口冲突时报告错误。
 
 ## 首次安装
 
@@ -19,16 +19,18 @@
 .\start.cmd
 ```
 
+源码安装可运行 `npm start`，两个入口均使用 `supervisor.mjs` 自动启动并管理工作台和小红书 MCP。
+
 启动成功后打开：
 
 ```text
 http://127.0.0.1:8770
 ```
 
-启动器会自动启动：
+启动器会自动启动并等待健康检查通过：
 
 - 本地运营工作台：`127.0.0.1:8770`
-- 内置小红书执行服务：`127.0.0.1:18060`
+- 小红书 MCP 执行服务：`127.0.0.1:18060`
 - 包内 Chromium 无头浏览器
 
 Agent 应等待页面或 `/api/health` 返回 `app=tikhub-leads`，再继续下一步。不要重复启动多个 `start.cmd`。

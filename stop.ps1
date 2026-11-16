@@ -4,7 +4,10 @@ if (!(Test-Path -LiteralPath $pidFile)) { Write-Output 'No managed launcher foun
 $saved = Get-Content -LiteralPath $pidFile -Raw | ConvertFrom-Json
 $process = Get-CimInstance Win32_Process -Filter ('ProcessId=' + [int]$saved.pid)
 $expected = Join-Path $PSScriptRoot 'supervisor.mjs'
-if (!$process -or $process.CommandLine -notmatch [regex]::Escape($expected)) { throw 'Launcher identity does not match. No process was stopped.' }
+$absoluteCommand = $process -and $process.CommandLine -match [regex]::Escape($expected)
+$relativeCommand = $process -and $process.CommandLine -match '\s["'']?supervisor\.mjs["'']?\s*$'
+$sameStart = $saved.startedAt -and $process -and [math]::Abs(($process.CreationDate.ToUniversalTime() - ([datetimeoffset]$saved.startedAt).UtcDateTime).TotalSeconds) -lt 5
+if (!$process -or $saved.root -ne $PSScriptRoot -or !($absoluteCommand -or ($relativeCommand -and $sameStart))) { throw 'Launcher identity does not match. No process was stopped.' }
 & taskkill /PID ([string]$saved.pid) /T /F
 if ($LASTEXITCODE -ne 0) { throw 'Could not stop launcher tree.' }
 Remove-Item -LiteralPath $pidFile

@@ -1,24 +1,109 @@
 import {maintainWorkspace} from './maintenance.mjs';
-// Keeps the local server alive and creates a daily online SQLite backup.
 import {spawn} from 'node:child_process';
 import {startBundledExecutor} from './bundled-executor.mjs';
 import {DatabaseSync} from 'node:sqlite';
-import {existsSync,mkdirSync,appendFileSync,writeFileSync,unlinkSync,readFileSync} from 'node:fs';
+import {existsSync, mkdirSync, appendFileSync, writeFileSync, unlinkSync, readFileSync, openSync, closeSync} from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-const root=path.dirname(fileURLToPath(import.meta.url)),data=path.join(root,'data'),dir=path.join(data,'backups');mkdirSync(dir,{recursive:true});let child,stopping=false;
-try{
- const response=await fetch('http://127.0.0.1:'+(process.env.PORT||8770)+'/api/health',{signal:AbortSignal.timeout(1500)});
- if(response.ok){const health=await response.json();if(health.app==='tikhub-leads'){const same=health.workspace===root&&health.version===JSON.parse(readFileSync(path.join(root,'package.json'),'utf8')).version;console.log(same?'本目录工作台已经运行。':'端口上运行着其他目录或旧版工作台，请先停止旧实例，再启动本目录。');process.exit(same?0:1);}}
-}catch{}
-maintainWorkspace(root);
-let bundled;
-try{bundled=await startBundledExecutor(root);}catch(e){console.error(e.message);process.exit(1);}
-const pidFile=path.join(data,'supervisor.json');
-writeFileSync(pidFile,JSON.stringify({pid:process.pid,root}));
-const childEnv={...process.env,...(bundled?{LEAD_EXECUTOR_URL:bundled.connection.baseUrl,LEAD_EXECUTOR_TOKEN:bundled.connection.token}:{})};
-async function stop(code=0){if(stopping)return;stopping=true;child?.kill();await bundled?.stop();try{unlinkSync(pidFile);}catch{}process.exit(code);}
-function backup(){const day=new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Shanghai'}),target=path.join(dir,'leads-'+day+'.db');if(existsSync(target)||!existsSync(path.join(data,'leads.db')))return;const db=new DatabaseSync(path.join(data,'leads.db'));try{db.exec("VACUUM INTO '"+target.replaceAll("'","''")+"'");}finally{db.close();}}
-function start(){try{backup();}catch(e){appendFileSync(path.join(data,'supervisor.log'),new Date().toISOString()+' backup: '+e.message+'\n');}child=spawn(process.execPath,[path.join(root,'server.mjs')],{cwd:root,stdio:'inherit',windowsHide:true,env:childEnv});child.on('exit',code=>{if(code===98){console.error('端口已占用，请关闭重复启动器或检查端口设置。');stop(1);return;}if(!stopping)setTimeout(start,5000);});}
-for(const signal of ['SIGINT','SIGTERM'])process.on(signal,()=>stop());
-setInterval(()=>{try{backup();}catch{}},3600000).unref();start();
+
+const root = path.dirname(fileURLToPath(import.meta.url));
+const data = path.join(root, 'data');
+const backupDir = path.join(data, 'backups');
+const pidFile = path.join(data, 'supervisor.json');
+const startup = new AbortController();
+let child, bundled, starting, restartTimer, stopping = false;
+mkdirSync(backupDir, {recursive: true});
+
+// Claim the launcher before downloads or health checks to prevent concurrent starts.
+try {
+ if (existsSync(pidFile)) {
+  let saved;
+  try {saved = JSON.parse(readFileSync(pidFile, 'utf8'));} catch {}
+  if (Number.isInteger(saved?.pid)) {
+   let alive = false;
+   try {process.kill(saved.pid, 0); alive = true;} catch {}
+   if (alive) {
+    console.log('本目录启动器已经运行或正在启动。');
+    process.exit(0);
+   }
+  }
+  unlinkSync(pidFile);
+ }
+ const descriptor = openSync(pidFile, 'wx');
+ try {
+  writeFileSync(descriptor, JSON.stringify({pid: process.pid, root, startedAt: new Date(Date.now() - process.uptime() * 1000).toISOString()}));
+ } finally {
+  closeSync(descriptor);
+ }
+} catch (error) {
+ console.error(error.code === 'EEXIST' ? '本目录启动器已经运行或正在启动。' : error.message);
+ process.exit(1);
+}
+
+process.on('exit', () => {
+ try {
+  if (JSON.parse(readFileSync(pidFile, 'utf8')).pid === process.pid)unlinkSync(pidFile);
+ } catch {}
+});
+
+async function stop(code = 0) {
+ if (stopping)return;
+ stopping = true;
+ startup.abort();
+ clearTimeout(restartTimer);
+ child?.kill();
+ await starting?.catch(() => {});
+ await bundled?.stop();
+ process.exit(code);
+}
+for (const signal of ['SIGINT', 'SIGTERM'])process.on(signal, () => stop());
+
+function backup() {
+ const day = new Date().toLocaleDateString('en-CA', {timeZone: 'Asia/Shanghai'});
+ const target = path.join(backupDir, 'leads-' + day + '.db');
+ if (existsSync(target) || !existsSync(path.join(data, 'leads.db')))return;
+ const db = new DatabaseSync(path.join(data, 'leads.db'));
+ try {db.exec("VACUUM INTO '" + target.replaceAll("'", "''") + "'");}
+ finally {db.close();}
+}
+
+function runBackup() {
+ try {backup();}
+ catch (error) {appendFileSync(path.join(data, 'supervisor.log'), new Date().toISOString() + ' backup: ' + error.message + '\n');}
+}
+
+function startServer() {
+ runBackup();
+ child = spawn(process.execPath, [path.join(root, 'server.mjs')], {
+  cwd: root, stdio: 'inherit', windowsHide: true,
+  env: {...process.env, LEAD_EXECUTOR_URL: bundled.connection.baseUrl, LEAD_EXECUTOR_TOKEN: bundled.connection.token}
+ });
+ child.once('error', error => {console.error('工作台启动失败：' + error.message); stop(1);});
+ child.once('exit', code => {
+  if (code === 98) {
+   console.error('工作台端口已占用，请先停止旧实例。');
+   stop(1);
+  } else if (!stopping) {
+   restartTimer = setTimeout(startServer, 5000);
+  }
+ });
+}
+
+try {
+ let health;
+ try {
+  const response = await fetch('http://127.0.0.1:' + (process.env.PORT || 8770) + '/api/health', {signal: AbortSignal.timeout(1500)});
+  if (response.ok)health = await response.json();
+ } catch {}
+ if (health?.app === 'tikhub-leads')throw Error('工作台端口上已有实例，请先停止原工作台。');
+ maintainWorkspace(root);
+ starting = startBundledExecutor(root, {autoDownload: true, signal: startup.signal});
+ bundled = await starting;
+ if (!stopping) {
+  startServer();
+  setInterval(runBackup, 3600000).unref();
+ }
+} catch (error) {
+ console.error(error.message);
+ await stop(1);
+}

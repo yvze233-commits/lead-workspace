@@ -1,44 +1,141 @@
-import {spawn,execFile} from 'node:child_process';
-import {existsSync,mkdirSync,writeFileSync} from 'node:fs';
+import {spawn, execFile, execFileSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
+import {existsSync, mkdirSync, renameSync, unlinkSync, writeFileSync} from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
-import {verifyRuntime,connectionToken} from './runtime-check.mjs';
+import {verifyRuntime, connectionToken} from './runtime-check.mjs';
 import {appendBoundedLog} from './maintenance.mjs';
 
-export function executorPaths(root){
- const data=path.join(root,'data','executor');
- return {data,exe:path.join(root,'runtime','executor','xiaohongshu-mcp.exe'),cache:path.join(root,'runtime','browser-cache'),cookies:path.join(data,'cookies.json'),temp:path.join(data,'tmp'),connection:path.join(data,'connection.json')};
+const executorVersion = 'v2.7.4';
+const executorDownloadUrl = 'https://github.com/xpzouying/xiaohongshu-mcp/releases/download/' + executorVersion + '/xiaohongshu-mcp-windows-amd64.exe';
+const executorSha256 = '19e8b13418bb6e618951fcc0e8296abaab69688fbdc0a1320b68491d2292885e';
+
+export function executorPaths(root) {
+ const data = path.join(root, 'data', 'executor');
+ return {
+  data,
+  exe: path.join(root, 'runtime', 'executor', 'xiaohongshu-mcp.exe'),
+  cache: path.join(root, 'runtime', 'browser-cache'),
+  cookies: path.join(data, 'cookies.json'),
+  temp: path.join(data, 'tmp'),
+  connection: path.join(data, 'connection.json')
+ };
 }
-export async function startBundledExecutor(root,{port=Number(process.env.LEAD_EXECUTOR_PORT||18060)}={}){
- const p=executorPaths(root);
- if(!existsSync(p.exe))return null; // source-only development remains supported
- if(!verifyRuntime(root))throw Error('完整包缺少运行时清单，请重新解压完整包');
- if(process.platform!=='win32'||process.arch!=='x64')throw Error('内置执行器仅支持 Windows x64');
- if(!Number.isInteger(port)||port<1024||port>65535)throw Error('执行器端口无效');
- const browser=path.join(p.cache,'xiaohongshu-mcp','browser','148.0.7778.215','browser','chrome.exe');
- if(!existsSync(browser))throw Error('内置浏览器文件不完整，请重新解压完整包');
- await new Promise((resolve,reject)=>{const probe=net.createServer();probe.once('error',()=>reject(Error('执行器端口 '+port+' 已被占用，请先关闭旧版执行服务或旧工作台')));probe.listen({host:'127.0.0.1',port,exclusive:true},()=>probe.close(resolve));});
- mkdirSync(p.temp,{recursive:true});
- const token=connectionToken(p.connection);
- const connection={baseUrl:'http://127.0.0.1:'+port,token};
- writeFileSync(p.connection,JSON.stringify(connection),{mode:0o600});
- const log=path.join(p.data,'service.log');
- let child,timer,stopping=false,launchError;
- function launch(){
-  child=spawn(p.exe,['-headless='+(process.env.LEAD_BROWSER_VISIBLE==='1'?'false':'true'),'-port','127.0.0.1:'+port],{cwd:p.data,windowsHide:true,stdio:['ignore','pipe','pipe'],env:{...process.env,LOCALAPPDATA:p.cache,COOKIES_PATH:p.cookies,TEMP:p.temp,TMP:p.temp,AUTH_TOKEN:token}});
-  for(const stream of [child.stdout,child.stderr])stream.on('data',chunk=>{try{appendBoundedLog(log,chunk);}catch(e){console.error('执行器日志无法写入，请检查磁盘空间：'+e.code);}});
-  child.once('error',e=>{launchError=e;});
-  child.once('exit',()=>{if(!stopping)timer=setTimeout(launch,5000);});
- }
- async function stop(){stopping=true;clearTimeout(timer);if(child?.pid){await new Promise(resolve=>execFile('taskkill',['/PID',String(child.pid),'/T','/F'],{windowsHide:true},()=>resolve()));}}
- launch();
- try{
-  const deadline=Date.now()+20000;
-  while(Date.now()<deadline){
-   if(launchError)throw launchError;
-   try{const r=await fetch(connection.baseUrl+'/health',{signal:AbortSignal.timeout(1500)});if(r.ok){console.log('内置无头浏览器执行服务已启动：'+connection.baseUrl);return {connection,stop};}}catch{}
-   await new Promise(r=>setTimeout(r,300));
+
+function findInstalledExecutor() {
+ const configured = process.env.LEAD_XIAOHONGSHU_MCP_PATH?.trim();
+ if (configured) {
+  if (!path.isAbsolute(configured) || !existsSync(configured)) {
+   throw Error('LEAD_XIAOHONGSHU_MCP_PATH 必须指向现有执行器的绝对路径');
   }
-  throw Error('内置执行器启动超时，请查看 data/executor/service.log');
- }catch(e){await stop();throw e;}
+  return configured;
+ }
+ try {
+  const output = execFileSync('where.exe', ['xiaohongshu-mcp.exe', 'xiaohongshu-mcp-windows-amd64.exe'], {
+   encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore']
+  });
+  return output.split(/\r?\n/).find(file => file && existsSync(file)) || null;
+ } catch {
+  return null;
+ }
+}
+
+async function downloadExecutor(target, signal) {
+ mkdirSync(path.dirname(target), {recursive: true});
+ const temporary = target + '.download-' + process.pid;
+ try {
+  console.log('正在下载官方 xiaohongshu-mcp ' + executorVersion + '，首次安装后会保存在本项目中。');
+  const downloadSignal = signal ? AbortSignal.any([AbortSignal.timeout(300000), signal]) : AbortSignal.timeout(300000);
+  const response = await fetch(executorDownloadUrl, {signal: downloadSignal});
+  if (!response.ok)throw Error('HTTP ' + response.status);
+  const bytes = Buffer.from(await response.arrayBuffer());
+  if (createHash('sha256').update(bytes).digest('hex') !== executorSha256) {
+   throw Error('SHA-256 校验失败');
+  }
+  writeFileSync(temporary, bytes, {mode: 0o700});
+  renameSync(temporary, target);
+ } catch (error) {
+  throw Error('小红书执行器下载失败，请检查网络后重新启动，或安装完整发布包。' + error.message);
+ } finally {
+  if (existsSync(temporary))unlinkSync(temporary);
+ }
+}
+
+export async function startBundledExecutor(root, {port = Number(process.env.LEAD_EXECUTOR_PORT || 18060), autoDownload = false, signal} = {}) {
+ const paths = executorPaths(root);
+ // Keep the complete package's integrity checks, including missing executables.
+ const bundled = verifyRuntime(root);
+ let executable = existsSync(paths.exe) ? paths.exe : null;
+ if (!executable && autoDownload && process.platform === 'win32')executable = findInstalledExecutor();
+ if (!executable && !autoDownload)return null;
+ if (process.platform !== 'win32' || process.arch !== 'x64')throw Error('小红书执行器仅支持 Windows x64');
+ if (!Number.isInteger(port) || port < 1024 || port > 65535)throw Error('执行器端口无效');
+
+ await new Promise((resolve, reject) => {
+  const probe = net.createServer();
+  probe.once('error', () => reject(Error('执行器端口 ' + port + ' 已被占用，请先关闭旧执行服务或旧工作台')));
+  probe.listen({host: '127.0.0.1', port, exclusive: true}, () => probe.close(resolve));
+ });
+ if (!executable) {
+  await downloadExecutor(paths.exe, signal);
+  executable = paths.exe;
+ }
+
+ mkdirSync(paths.temp, {recursive: true});
+ const token = connectionToken(paths.connection);
+ const connection = {baseUrl: 'http://127.0.0.1:' + port, token};
+ writeFileSync(paths.connection, JSON.stringify(connection), {mode: 0o600});
+ const log = path.join(paths.data, 'service.log');
+ let child, timer, stopping = false, launchError;
+
+ function launch() {
+  launchError = null;
+  child = spawn(executable, ['-headless=' + (process.env.LEAD_BROWSER_VISIBLE === '1' ? 'false' : 'true'), '-port', '127.0.0.1:' + port], {
+   cwd: paths.data, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
+   env: {...process.env, LOCALAPPDATA: paths.cache, COOKIES_PATH: paths.cookies, TEMP: paths.temp, TMP: paths.temp, AUTH_TOKEN: token}
+  });
+  for (const stream of [child.stdout, child.stderr]) {
+   stream.on('data', chunk => {
+    try {appendBoundedLog(log, chunk);}
+    catch (error) {console.error('执行器日志无法写入：' + error.code);}
+   });
+  }
+  child.once('error', error => {launchError = error;});
+  child.once('close', () => {
+   child = null;
+   if (!stopping)timer = setTimeout(launch, 5000);
+  });
+ }
+
+ async function stop() {
+  stopping = true;
+  clearTimeout(timer);
+  if (child?.pid) {
+   await new Promise(resolve => execFile('taskkill', ['/PID', String(child.pid), '/T', '/F'], {windowsHide: true}, () => resolve()));
+  }
+ }
+
+ signal?.throwIfAborted();
+ signal?.addEventListener('abort', stop, {once: true});
+ launch();
+ try {
+  // Source installs let the upstream service download Chromium on first launch.
+  const deadline = Date.now() + (bundled ? 20000 : 300000);
+  while (Date.now() < deadline) {
+   signal?.throwIfAborted();
+   if (launchError)throw launchError;
+   try {
+    const response = await fetch(connection.baseUrl + '/health', {signal: AbortSignal.timeout(1500)});
+    if (response.ok) {
+     console.log('小红书 MCP 执行服务已启动：' + connection.baseUrl);
+     return {connection, stop};
+    }
+   } catch {}
+   await new Promise(resolve => setTimeout(resolve, 300));
+  }
+  throw Error('小红书执行器启动超时，请查看 data/executor/service.log');
+ } catch (error) {
+  await stop();
+  throw error;
+ }
 }
