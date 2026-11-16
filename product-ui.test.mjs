@@ -21,3 +21,29 @@ test('发布记录展示核验详情与原帖入口',()=>{
  const html=render('deliveries',{leads:[{id:'l',url:'https://www.xiaohongshu.com/explore/abc',content:'求老师'}],executions:[{id:'e',leadId:'l',content:'回复',status:'结果未知',createdAt:'today'}]});
  assert.ok(html.includes('data-publication-detail="e"'));assert.ok(html.includes('target="_blank"'));assert.ok(html.includes('尚未确认'));
 });
+// Execute the application module against a minimal DOM contract, without a browser or network.
+test('所有新主页面在空数据下可渲染，保留主要表单入口',async()=>{
+ const elements=new Map();const el=key=>{if(!elements.has(key))elements.set(key,{innerHTML:'',textContent:'',dataset:{},style:{},value:'',querySelectorAll:()=>[],setAttribute(){}});return elements.get(key);};
+ const fixture={accounts:[],leads:[],customers:[],executions:[],campaigns:[],collections:[],followups:[],feedback:[],tasks:[],events:[],calls:[],schedules:[],analysisJobs:[],settings:{},tikhub:{},executor:{},workflow:{jobs:[]},analysisConfig:{},automation:{exceptions:[]},reporting:{},health:{queues:{analysis:{}},backups:[]}};
+ const context={console,URL,Intl,Date,crypto,FormData,setInterval(){},setTimeout(){},clearTimeout(){},sessionStorage:{setItem(){}},fetch:async()=>({ok:true,json:async()=>fixture}),document:{addEventListener(){},querySelector:el,querySelectorAll:()=>[]}};
+ vm.createContext(context);
+ const source=script.replace(/^import .*;\r?\n/gm,'').replace("refresh().catch(e=>toast(e.message));",'');
+ vm.runInContext(source,context);
+ context.fixture=fixture;vm.runInContext('state=fixture;',context);
+ const expectations={overview:'最近任务',sources:'脚本采集批次',customers:'客户工作台',deliveries:'发布记录',feedback:'互动收件箱',collect:'campaign-goal',accounts:'account-form',executor:'execution-prepare-form',health:'处理队列',ai:'接口与服务',automation:'当前执行规则',reports:'模型调用',tasks:'跟进记录',sync:'reporting-form',leads:'采集数据'};
+ // campaignWorkspace is imported separately; retain its real renderer in this contract.
+ context.campaignWorkspace=(await import('./public/campaign-view.js')).campaignWorkspace;
+ for(const [page,expected] of Object.entries(expectations)){vm.runInContext(`page='${page}';render();`,context);const html=el('#content').innerHTML;assert.ok(html.includes(expected),page+' missing '+expected);assert.ok(!html.includes('NaN'),page+' has invalid number');}
+ for(const tab of ['rules','publish','budget','monitor','schedule']){vm.runInContext(`page='automation';settingsTab='${tab}';render();`,context);assert.ok(!el('#content').innerHTML.includes('NaN'),tab);}
+});
+
+test('任务创建网格闭合，记录区不会被嵌入预算侧栏',async()=>{
+ const {campaignWorkspace}=await import('./public/campaign-view.js');
+ const html=campaignWorkspace({state:{},esc:x=>String(x),time:String,title:()=>'',preview:''});
+ const stack=[];const voids=new Set(['input','br','hr','img','meta','link']);
+ for(const match of html.matchAll(/<(\/?)([a-z][\w-]*)\b[^>]*>/gi)){const [,close,tag]=match;if(voids.has(tag))continue;if(close)assert.equal(stack.pop(),tag,'invalid closing '+tag);else stack.push(tag);}
+ assert.deepEqual(stack,[]);assert.ok(html.includes('</aside></div>'));
+});
+test('原文缺失的历史发布仍能查看核验详情',()=>{
+ const html=render('deliveries',{leads:[],executions:[{id:'orphan',status:'结果未知'}]});assert.ok(html.includes('data-publication-detail="orphan"'));
+});
