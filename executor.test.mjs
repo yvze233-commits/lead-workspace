@@ -172,3 +172,18 @@ test('回复按钮明确未提交错误自动重试一次，模糊500不重复�
   assert.equal(replies,expected);assert.ok(result.error.includes(detail));assert.equal(result.status,'结果未知');
  }
 });
+test('总部确认等待期间客户停止触达时不提交',async()=>{
+ let f;f=fixture({coordinator:{reserve:async()=>{},release:async()=>{},begin:async()=>{f.control.blocked=true;}}});
+ const x=await f.service.route('/api/executor/prepare',{taskId:'t',kind:'reply',content:'回复'});
+ const r=await f.service.route('/api/executor/send',{id:x.id,confirmedAccountId:'a'});
+ assert.equal(f.control.writes,0);assert.equal(r.status,'发送前失败');
+});
+test('重启区分发送前和已开始提交，只有发送前自动恢复',()=>{
+ const f=fixture();for(const [id,sendPhase] of [['before','preflight'],['during','submitting'],['legacy',undefined]])f.put('execution',{id,status:'发送中',sendPhase});
+ installExecutor({...f,now:()=>new Date().toISOString()});
+ assert.equal(f.get('before').status,'待发送');assert.equal(f.get('during').status,'结果未知');assert.equal(f.get('legacy').status,'结果未知');
+});
+test('准备后更新笔记凭据，发送前读取和提交都使用最新凭据',async()=>{
+ const tokens=[];const f=fixture({fetcher:async(url,opts)=>{if(url.endsWith('/status'))return {ok:true,json:async()=>({success:true,data:{is_logged_in:true,user_id:'platform-a'}})};tokens.push(JSON.parse(opts.body).xsec_token);return {ok:true,json:async()=>({success:true,data:url.endsWith('/detail')?{comments:[]}:{}})};}});
+ const x=await f.service.route('/api/executor/prepare',{taskId:'t',kind:'reply',content:'回复'});f.put('lead',{...f.get('l'),xsecToken:'fresh'});await f.service.route('/api/executor/send',{id:x.id,confirmedAccountId:'a'});assert.ok(tokens.length>=3);assert.ok(tokens.every(x=>x==='fresh'));
+});

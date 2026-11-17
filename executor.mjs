@@ -36,11 +36,11 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
  }finally{maintaining=false;}}
 
  const config=()=>managedConnection||get('executor-config')||{id:'executor-config',baseUrl:'http://127.0.0.1:18060',token:''};
- for(const x of all('execution').filter(x=>x.status==='发送中'))put('execution',{...x,status:'结果未知',error:'执行期间服务重启，需核对平台结果，不自动重发'});
+ for(const x of all('execution').filter(x=>x.status==='发送中'))put('execution',{...x,status:x.sendPhase==='preflight'?'待发送':'结果未知',error:x.sendPhase==='preflight'?'发送前服务重启，恢复待发送':'执行期间服务重启，需核对平台结果，不自动重发'});
  const checkUrl=value=>{const u=new URL(value);if(u.protocol!=='http:'||!['127.0.0.1','localhost'].includes(u.hostname)||u.username||u.password||u.search||u.hash||u.pathname!=='/')throw Error('当前仅支持本机 HTTP 执行服务，如 http://127.0.0.1:18060');return u.origin};
  async function request(endpoint,body,retried=false){
   const c=config();let r;
-  try{r=await fetcher(c.baseUrl+endpoint,{method:body?'POST':'GET',headers:{'Content-Type':'application/json',...(c.token?{Authorization:'Bearer '+c.token}:{})},...(body?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(endpoint.includes('/login/')?45000:90000)});}
+  try{r=await fetcher(c.baseUrl+endpoint,{method:body?'POST':'GET',headers:{'Content-Type':'application/json',...(c.token?{Authorization:'Bearer '+c.token}:{})},...(body?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(endpoint.includes('/login/')?45000:endpoint==='/api/v1/feeds/comment/reply'?330000:90000)});}
   catch(e){if(e.name==='TimeoutError')throw Error('执行服务响应超时，系统将读取平台结果核验');throw Error('无法连接小红书执行服务 '+c.baseUrl);}
   let d;try{d=await r.json();}catch{}
   if(!r.ok||d?.success!==true){
@@ -80,9 +80,9 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
    const prior=get(id),stamp=Number(c.createTime||c.create_time),publishedAt=new Date(stamp<1e12?stamp*1000:stamp).toISOString();
    if(!prior||prior.source!=='平台核验')put('event',{id,previousSource:prior?.source,taskId:x.taskId,leadId:x.leadId,accountId:x.accountId,executionId:x.id,commentId,action:'评论成功',note:x.content,source:'平台核验',at:publishedAt,verifiedAt:now()});
    const lead=get(x.leadId),task=get(x.taskId);
-   if(!isBlocked(lead.userId)&&!['已拒绝','已成交'].includes(lead.status)){
+   if(lead&&!isBlocked(lead.userId)&&!['已拒绝','已成交'].includes(lead.status)){
     if(lead.status==='待处理')put('lead',{...lead,status:'评论成功'});
-    if(task.status==='待处理')put('task',{...task,status:'跟进中'});
+    if(task?.status==='待处理')put('task',{...task,status:'跟进中'});
    }
    return put('execution',{...get(x.id),status:'已核验成功',verificationClosedAt:null,verificationOutcome:'已确认成功',verificationReason:'匹配平台评论作者、正文、时间与回复位置',verifiedCommentId:commentId,verifiedAt:now(),error:'',verificationError:''});
   }catch(e){return put('execution',{...get(x.id),verificationError:e.message,lastVerifiedAt:now()});}
@@ -139,9 +139,9 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
    if(reading||all('execution').some(t=>t.status==='发送中')){if(automatic)return null;throw Error('本机已有评论正在发送');}
    const l=get(x.leadId);if((isBlocked(l.userId)||['已拒绝','已成交'].includes(l.status)))throw Error('该用户已停止触达');
    if(!automatic&&b.confirmedAccountId!==x.accountId)throw Error('请确认当前浏览器登录账号与任务账号一致');
-   checkDraft(x);assertSend(x);put('execution',{...x,status:'发送中',startedAt:now()});
+   checkDraft(x);assertSend(x);const freshToken=get(x.leadId)?.xsecToken;if(freshToken&&get(x.leadId)?.feedId===x.feedId)x.xsecToken=freshToken;put('execution',{...x,status:'发送中',sendPhase:'preflight',startedAt:now()});
    let sent=false,updated;
-   try{const login=await request('/api/v1/login/status');if(login?.is_logged_in!==true)throw Error('执行器未登录，请先扫码');const account=get(x.accountId),actual=userId(login);if(!actual)throw Error('执行器未返回平台账号 ID，无法安全校验账号，请升级执行器');if(actual!==account?.platformId)throw Error('当前登录账号与任务账号不一致，已阻止发送');put('account',{...account,status:'已验证登录',verifiedAt:now()});const before=await comments(x);if(before.some(c=>c.content===x.content&&userId(c.userInfo||c.user_info)===actual))throw Error('此账号已发布相同正文，请核对已有评论');put('execution',{...get(x.id),platformId:actual,beforeIds:before.map(c=>String(c.id||c.comment_id||''))});if(isBlocked(get(x.leadId).userId))throw Error('该用户已停止触达');checkDraft(get(x.id));assertSend(get(x.id));await coordinator.begin(get(x.leadId),x.taskId,x.accountId);sent=true;const result=await request(x.kind==='reply'?'/api/v1/feeds/comment/reply':'/api/v1/feeds/comment',{feed_id:x.feedId,xsec_token:x.xsecToken,content:x.content,...(x.kind==='reply'?{comment_id:x.commentId,user_id:l.userId}:{})});updated=put('execution',{...get(x.id),status:'执行器报告成功',finishedAt:now(),receipt:result});put('event',{id:randomUUID(),taskId:x.taskId,leadId:x.leadId,accountId:x.accountId,action:'评论提交回执',note:x.content,source:'本机执行器 · 页面校验，未独立确认归属',at:now()});}
+   try{const login=await request('/api/v1/login/status');if(login?.is_logged_in!==true)throw Error('执行器未登录，请先扫码');const account=get(x.accountId),actual=userId(login);if(!actual)throw Error('执行器未返回平台账号 ID，无法安全校验账号，请升级执行器');if(actual!==account?.platformId)throw Error('当前登录账号与任务账号不一致，已阻止发送');put('account',{...account,status:'已验证登录',verifiedAt:now()});const before=await comments(x);if(before.some(c=>c.content===x.content&&userId(c.userInfo||c.user_info)===actual))throw Error('此账号已发布相同正文，请核对已有评论');put('execution',{...get(x.id),platformId:actual,beforeIds:before.map(c=>String(c.id||c.comment_id||''))});if(isBlocked(get(x.leadId).userId))throw Error('该用户已停止触达');checkDraft(get(x.id));assertSend(get(x.id));await coordinator.begin(get(x.leadId),x.taskId,x.accountId);checkDraft(get(x.id));assertSend(get(x.id));if(isBlocked(get(x.leadId).userId))throw Error('该用户已停止触达');put('execution',{...get(x.id),sendPhase:'submitting',submittedAt:now()});sent=true;const result=await request(x.kind==='reply'?'/api/v1/feeds/comment/reply':'/api/v1/feeds/comment',{feed_id:x.feedId,xsec_token:x.xsecToken,content:x.content,...(x.kind==='reply'?{comment_id:x.commentId,user_id:l.userId}:{})});updated=put('execution',{...get(x.id),status:'执行器报告成功',sendPhase:'submitted',finishedAt:now(),receipt:result});put('event',{id:randomUUID(),taskId:x.taskId,leadId:x.leadId,accountId:x.accountId,action:'评论提交回执',note:x.content,source:'本机执行器 · 页面校验，未独立确认归属',at:now()});}
    catch(e){updated=put('execution',{...get(x.id),status:sent?'结果未知':'发送前失败',finishedAt:now(),error:e.message,releasePending:!sent});}
    return sent?verifyPublication(updated):updated;
   }
