@@ -39,7 +39,6 @@ export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,publish
     if(old?.status==='失败')continue;
     const save=fields=>put('workflow-job',{...get(id),id,leadId:lead.id,userId:lead.userId,updatedAt:now(),...fields});
     try{
-     save({attempts:(get(id)?.attempts||0)+1});
      let task=all('task').find(t=>t.userId===lead.userId&&!['已取消','已完成'].includes(t.status));
      if(!task){
       if(all('task').some(t=>t.userId===lead.userId)){save({status:'已跳过',error:'已有历史任务，请人工决定是否再次触达'});continue;}
@@ -58,7 +57,8 @@ export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,publish
      const profile=commentProfile(config(),task.accountId);
      let content=target.commentEvidenceVersion===version&&target.commentVersion===profile.version?target.comment:null;
      if(!content){
-      if(all('workflow-attempt').filter(a=>day(a.at)===day(now())).length>=config().dailyDraftLimit){save({status:'预算暂停',error:'今日自动草稿调用已达上限，次日继续'});break;}
+      if(config().dailyDraftLimit>0&&all('workflow-attempt').filter(a=>day(a.at)===day(now())).length>=config().dailyDraftLimit){save({status:'预算暂停',error:'今日自动草稿调用已达上限，次日继续'});break;}
+      save({attempts:(get(id)?.attempts||0)+1});
       put('workflow-attempt',{id:randomUUID(),at:now(),leadId:target.id});
       save({status:'生成中'});
       content=(await draft(target.id,task.accountId)).content;
@@ -75,7 +75,7 @@ export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,publish
  }
  function configure(b){
   const limit=Number(b.dailyDraftLimit),accountId=String(b.accountId||''),current=config();
-  if(!Number.isInteger(limit)||limit<1||limit>200)throw Error('每日自动草稿上限为1–200');
+  if(!Number.isInteger(limit)||limit<0||limit>200)throw Error('每日自动草稿上限为0–200，0表示不限');
   if(b.enabled&&!get(accountId)?.platformId)throw Error('请选择默认跟进账号');
   const submitted=String(b.commentExperience??'').trim();
   const experience=accountId===current.accountId?(b.commentExperience===undefined?current.commentExperience||'':submitted)

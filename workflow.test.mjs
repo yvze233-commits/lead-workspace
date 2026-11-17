@@ -10,6 +10,10 @@ test('自动准备：预算、重复调用、停止触达、目标回复及审�
  await w.tick();assert.equal(drafts,0);
  w.configure({enabled:true,accountId:'a',dailyDraftLimit:1});await w.tick();await w.tick();
  assert.equal(drafts,1);assert.equal(prepared,1);assert.equal(all('task').length,2);assert.equal(get('workflow:l1').status,'待审核');assert.equal(get('workflow:l2').status,'预算暂停');assert.equal(get('workflow:blocked'),undefined);
+ assert.equal(get('workflow:l2').attempts,undefined);
+ w.configure({enabled:true,accountId:'a',dailyDraftLimit:0});await w.tick();
+ assert.equal(drafts,2);assert.equal(prepared,2);assert.equal(get('workflow:l2').attempts,1);
+ await w.tick();assert.equal(prepared,2);
 });
 test('草稿失败恢复复用原任务，重启后不重复准备',async()=>{
  const rows=new Map(),get=id=>rows.get(id)?.body,all=k=>[...rows.values()].filter(x=>x.kind===k).map(x=>x.body),put=(kind,body)=>{rows.set(body.id,{kind,body});return body;};
