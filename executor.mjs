@@ -67,7 +67,7 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
   walk(rows);return out;
  }
  async function verify(x){
- 
+  let readCompleted=false;
   try{
    const rows=await comments(x),expected=x.platformId||get(x.accountId)?.platformId;
    const hits=rows.filter(c=>{
@@ -75,9 +75,10 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
     const target=String(c.targetComment?.id||c.target_comment?.id||c.targetCommentId||c.target_comment_id||c.parentId||'');
     return id&&c.content===x.content&&userId(c.userInfo||c.user_info)===expected&&ms>=Date.parse(x.startedAt)-5000&&ms<=Date.parse(x.finishedAt||now())+60000&&!(x.beforeIds||[]).includes(id)&&(x.kind!=='reply'||target===x.commentId);
    });
+   readCompleted=true;
    const observedAt=now();
    put('verification-evidence',{id:randomUUID(),executionId:x.id,observedAt,feedId:x.feedId,scope:'当前登录账号读取',rowCount:rows.length,expectedCommentId:x.verifiedCommentId||null,matches:hits.map(c=>({id:c.id||c.comment_id,content:c.content,authorId:userId(c.userInfo||c.user_info),createTime:c.createTime||c.create_time,parentId:c.parentId,targetCommentId:c.targetComment?.id||c.target_comment?.id||c.targetCommentId||c.target_comment_id||''}))});
-   put('execution',{...get(x.id),lastVisibilityAt:observedAt,visibilityStatus:hits.length===1?'当前账号可见':'本次读取未匹配',lastCommentVisible:hits.length===1});
+   put('execution',{...get(x.id),lastVisibilityAt:observedAt,visibilityStatus:hits.length===1?'当前账号可见':'本次读取未匹配',visibilityReadError:'',lastCommentVisible:hits.length===1});
    if(hits.length!==1)throw Error('暂未找到唯一匹配的评论（正文、作者、时间及回复位置）；可再次核验，不会重发');
    const c=hits[0],commentId=String(c.id||c.comment_id),id='verified-comment:'+commentId;
    const prior=get(id),stamp=Number(c.createTime||c.create_time),publishedAt=new Date(stamp<1e12?stamp*1000:stamp).toISOString();
@@ -88,7 +89,7 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
     if(task?.status==='待处理')put('task',{...task,status:'跟进中'});
    }
    return put('execution',{...get(x.id),status:'已核验成功',verificationClosedAt:null,verificationOutcome:'已确认成功',verificationReason:'当前登录账号读取匹配作者、正文、时间与回复位置；未验证其他账号可见性',verifiedCommentId:commentId,verifiedAt:now(),error:'',verificationError:''});
-  }catch(e){return put('execution',{...get(x.id),verificationError:e.message,lastVerifiedAt:now()});}
+  }catch(e){const latest=get(x.id);return put('execution',{...latest,...(!readCompleted?{visibilityStatus:'本次读取失败',visibilityReadError:e.message}:{}),verificationError:e.message,lastVerifiedAt:now()});}
  }
  async function verifyPublication(execution){
  
@@ -100,7 +101,7 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
    const verified=result.status==='已核验成功'&&result.lastCommentVisible!==false;
    const closed=!verified&&delay===undefined;
    return put('execution',{
-    ...result,autoVerifyAttempts:attempts,
+    ...result,autoVerifyAttempts:attempts,...(verified&&!execution.visibilityAuditStartedAt?{visibilityAuditStartedAt:at,visibilityAuditCount:0,nextVisibilityAuditAt:new Date(Date.parse(at)+120000).toISOString()}:{}),
     nextVerificationAt:!verified&&delay!==undefined?new Date(Date.parse(at)+delay).toISOString():null,
     verificationClosedAt:closed?execution.verificationClosedAt||at:null,
     ...(closed?{verificationOutcome:'未确认成功',verificationReason:result.verificationError}:{}),

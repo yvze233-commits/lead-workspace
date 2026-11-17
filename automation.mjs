@@ -37,10 +37,13 @@ export function installAutomation({all,get,put,now,executor}){
    const repliesDue=cfg.enabled?executions.filter(x=>x.status==='已核验成功'&&
     Date.parse(x.lastActivityAt||x.createdAt)>Date.parse(now())-cfg.lookbackDays*86400000&&due(x.nextMonitorAt,force))
     .sort((a,b)=>(a.lastMonitorAt||'').localeCompare(b.lastMonitorAt||'')):[];
-   const candidates=[...pending,...repliesDue].slice(0,cfg.maxPerRun);
+   const audits=executions.filter(x=>x.status==='已核验成功'&&x.nextVisibilityAuditAt&&due(x.nextVisibilityAuditAt,force));
+   const auditIds=new Set(audits.map(x=>x.id));
+   const candidates=[...pending,...audits,...repliesDue.filter(x=>!auditIds.has(x.id))].slice(0,cfg.maxPerRun);
    for(const x of candidates){
     if(all('execution').some(e=>e.status==='发送中'))break;
     checked++;let error='';
+    if(auditIds.has(x.id)){try{const result=await executor.route('/api/executor/verify',{id:x.id});if(result.lastCommentVisible!==true||result.verificationError)errors++;}catch(e){errors++;put('execution',{...get(x.id),visibilityReadError:e.message});}const latest=get(x.id),count=(latest.visibilityAuditCount||0)+1;put('execution',{...latest,visibilityAuditCount:count,nextVisibilityAuditAt:count<3?new Date(Date.parse(now())+(count===1?300000:900000)).toISOString():null});continue;}
     if(unsettled(x)){
      try{const result=await executor.route('/api/executor/verify',{id:x.id});if(result.status!=='已核验成功')errors++;}
      catch(e){errors++;const latest=get(x.id),failures=(latest.verificationRequestFailures||0)+1;put('execution',{...latest,verificationRequestFailures:failures,lastVerifiedAt:now(),monitorError:e.message,nextVerificationAt:new Date(Date.parse(now())+Math.min(300000,15000*2**Math.min(failures,5))).toISOString()});}
