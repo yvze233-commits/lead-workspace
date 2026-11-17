@@ -65,14 +65,14 @@ export function installCollector({all,get,put,aiRoute,enqueueAnalysis,now,fetche
     const d=await request('search_notes',{keyword:job.keyword,page,sort_type:job.sort,time_filter:job.timeFilter,note_type:job.noteType,search_id:searchId,search_session_id:sessionId});
     const list=Array.isArray(d)?d:d.items||d.notes;if(!Array.isArray(list))throw Error('搜索响应中未找到笔记列表，原始响应已保存');
     searchId=d.search_id||searchId;sessionId=d.search_session_id||sessionId;
-    for(const item of list){const note=item.note_card||item.note||item;const id=note.note_id||note.id||item.id;if(!id||seen.has(id)||job.notes>=job.maxNotes)continue;if(item.model_type&&item.model_type!=='note')continue;seen.add(id);note.id=id;note.xsec_token=note.xsec_token||item.xsec_token||item.xsecToken;job.notes++;const checkpoint=get('note-scan:'+id);if(job.incremental&&checkpoint&&checkpoint.jobId!==job.id&&Date.parse(checkpoint.at)>Date.parse(now())-job.refreshHours*3600000){job.cachedNotes=(job.cachedNotes||0)+1;continue;}if(job.includeAuthors&&!job.commentersOnly)await add(note,note,'note');
+    for(const item of list){const note=item.note_card||item.note||item;const id=note.note_id||note.id||item.id;if(!id||seen.has(id)||job.notes>=job.maxNotes)continue;if(item.model_type&&item.model_type!=='note')continue;seen.add(id);note.id=id;note.xsec_token=note.xsec_token||item.xsec_token||item.xsecToken;job.notes++;const checkpoint=get('note-scan:'+id);if(job.incremental&&checkpoint&&checkpoint.jobId!==job.id&&checkpoint.commentSort===job.commentSort&&checkpoint.commentPages>=job.commentPages&&Date.parse(checkpoint.at)>Date.parse(now())-job.refreshHours*3600000){job.cachedNotes=(job.cachedNotes||0)+1;continue;}if(job.includeAuthors&&!job.commentersOnly)await add(note,note,'note');
      let cursor='',index=0,pageArea='UNFOLDED';
      for(let cp=0;cp<job.commentPages;cp++){
       const comments=await request('get_note_comments',{note_id:id,cursor,index,pageArea,sort_strategy:job.commentSort});const rows=Array.isArray(comments)?comments:comments.comments;if(!Array.isArray(rows))throw Error('评论响应中未找到评论列表，原始响应已保存');
       for(const c of rows){await add(c,note,'comment');for(const sub of c.sub_comments||[])await add(sub,note,'comment',c.content)}
       save();if(!comments.has_more||!comments.cursor||comments.cursor===cursor)break;cursor=comments.cursor;index=comments.index??index;pageArea=comments.pageArea||pageArea;
      }
-     put('note-scan',{id:'note-scan:'+id,jobId:job.id,at:now()});
+     put('note-scan',{id:'note-scan:'+id,jobId:job.id,commentSort:job.commentSort,commentPages:job.commentPages,at:now()});
     }
     save();if(job.notes>=job.maxNotes||!list.length||d.has_more===false)break;
     if(page<job.pages&&(!searchId||!sessionId))throw Error('缺少搜索分页标识，已停止翻页避免重复计费');
@@ -91,7 +91,7 @@ export function installCollector({all,get,put,aiRoute,enqueueAnalysis,now,fetche
   }
  }
  return {
-  state:()=>({tikhub:{hasKey:!!config().apiKey,lastCall:get('tikhub-connection')||null},collections:all('collection').map(j=>{const leads=all('lead').filter(l=>l.collectionId===j.id),jobs=all('analysis-job').filter(a=>leads.some(l=>l.id===a.leadId));return {...j,autoAnalyzed:j.analyzed,analyzed:leads.filter(l=>l.analysis).length,pending:leads.filter(l=>!l.analysis).length,aiErrors:jobs.length?jobs.filter(a=>a.status==='失败'&&!get(a.leadId)?.analysis).length:j.aiErrors};})}),
+  state:()=>({tikhub:{hasKey:!!config().apiKey,lastCall:get('tikhub-connection')||null},collections:all('collection').map(j=>{const leads=all('lead').filter(l=>l.collectionId===j.id||l.collectionIds?.includes(j.id)),jobs=all('analysis-job').filter(a=>leads.some(l=>l.id===a.leadId));return {...j,autoAnalyzed:j.analyzed,analyzed:leads.filter(l=>l.analysis).length,pending:leads.filter(l=>!l.analysis).length,aiErrors:jobs.length?jobs.filter(a=>a.status==='失败'&&!get(a.leadId)?.analysis).length:j.aiErrors};})}),
   async route(url,b){
    if(url==='/api/collect-resume'){const j=get(b.id),key=config().apiKey;if(!key)throw Error('请先配置 TikHub');if(!j||!['已中断','部分完成','失败','已停止'].includes(j.status))throw Error('该采集不能恢复');if(all('collection').some(x=>x.status==='运行中'))throw Error('已有采集运行中');if(j.requests>=j.maxRequests)throw Error('本轮请求预算已耗尽，请建立新计划');const commentersOnly=j.commentersOnly===true||!!get('campaign:'+j.id);const resumed=put('collection',{...j,commentersOnly,includeAuthors:!commentersOnly&&j.includeAuthors,status:'运行中',cancelRequested:false,error:'',finishedAt:null});setImmediate(()=>run(resumed,key));return {id:j.id};}
    if(url==='/api/collect-stop'){const j=get(b.id);if(!j||j.status!=='运行中')throw Error('任务未在运行');put('collection',{...j,cancelRequested:true});return {ok:true}}

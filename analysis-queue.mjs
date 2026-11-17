@@ -54,7 +54,7 @@ export function installAnalysisQueue({all,get,put,now,analyze,configured,autoBac
     let queued=0;
     for(const lead of all('lead')){
       if(queued>=Number(limit))break;
-      if((!users||users.has(lead.userId))&&(!collectionId||lead.collectionId===collectionId))if(enqueue(lead.id,{force}))queued++;
+      if((!users||users.has(lead.userId))&&(!collectionId||lead.collectionId===collectionId||lead.collectionIds?.includes(collectionId)))if(enqueue(lead.id,{force}))queued++;
     }
     return {queued};
   }};

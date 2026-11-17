@@ -13,3 +13,5 @@ test('分析队列：防重、失败可续跑、额度暂停、重启暂停及�
  configured=false;assert.throws(()=>q.resume());q.enqueue('b');await tick();assert.equal(get('analysis:b').status,'配置暂停');
  put('analysis-job',{id:'analysis:b',leadId:'b',status:'分析中'});installAnalysisQueue(deps);assert.equal(get('analysis:b').status,'排队中');
 });
+
+test('重复命中批次也能恢复原文分析',async()=>{const records=new Map(),all=k=>[...records.values()].filter(r=>r.kind===k).map(r=>structuredClone(r.body)),get=id=>structuredClone(records.get(id)?.body),put=(kind,body)=>{records.set(body.id,{kind,body:structuredClone(body)});return body;};put('lead',{id:'a',collectionId:'old',collectionIds:['new']});const q=installAnalysisQueue({all,get,put,now:()=>new Date().toISOString(),configured:()=>true,analyze:async id=>put('lead',{...get(id),analysis:{value:'可跟进'}})});assert.equal(q.resume({collectionId:'new'}).queued,1);await tick();assert.equal(get('analysis:a').status,'已完成');});

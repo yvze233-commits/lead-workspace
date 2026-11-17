@@ -25,7 +25,7 @@ export function installAutomation({all,get,put,now,executor}){
  let running=false;
  const config=()=>get('automation-config')||{id:'automation-config',enabled:true,intervalMinutes:10,maxPerRun:3,lookbackDays:7};
  const unsettled=x=>['结果未知','执行器报告成功'].includes(x.status);
- const due=(at,force)=>force||!at||Date.parse(at)<=Date.parse(now());
+ const due=(at,force)=>force||!at||!Number.isFinite(Date.parse(at))||Date.parse(at)<=Date.parse(now());
  async function tick(force=false){
   const cfg=config();if(running)return {skipped:true};
   if(executor.isReading?.()||all('execution').some(x=>x.status==='发送中'))return {skipped:true,reason:'浏览器正在执行评论操作，稍后读取'};
@@ -33,8 +33,8 @@ export function installAutomation({all,get,put,now,executor}){
   try{
    const executions=all('execution');
    const awaiting=executions.filter(x=>unsettled(x)&&!x.verificationClosedAt);
-   const pending=awaiting.filter(x=>due(x.nextVerificationAt,force));
-   const repliesDue=cfg.enabled&&!awaiting.length?executions.filter(x=>x.status==='已核验成功'&&
+   const pending=awaiting.filter(x=>due(x.nextVerificationAt,force)).sort((a,b)=>(a.lastVerifiedAt||'').localeCompare(b.lastVerifiedAt||''));
+   const repliesDue=cfg.enabled?executions.filter(x=>x.status==='已核验成功'&&
     Date.parse(x.lastActivityAt||x.createdAt)>Date.parse(now())-cfg.lookbackDays*86400000&&due(x.nextMonitorAt,force))
     .sort((a,b)=>(a.lastMonitorAt||'').localeCompare(b.lastMonitorAt||'')):[];
    const candidates=[...pending,...repliesDue].slice(0,cfg.maxPerRun);
@@ -43,7 +43,7 @@ export function installAutomation({all,get,put,now,executor}){
     checked++;let error='';
     if(unsettled(x)){
      try{const result=await executor.route('/api/executor/verify',{id:x.id});if(result.status!=='已核验成功')errors++;}
-     catch{errors++;}
+     catch(e){errors++;const latest=get(x.id),failures=(latest.verificationRequestFailures||0)+1;put('execution',{...latest,verificationRequestFailures:failures,lastVerifiedAt:now(),monitorError:e.message,nextVerificationAt:new Date(Date.parse(now())+Math.min(300000,15000*2**Math.min(failures,5))).toISOString()});}
      continue;
     }
     try{const result=await executor.route('/api/executor/replies',{id:x.id});replies+=result.added;}
