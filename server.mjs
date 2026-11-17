@@ -68,6 +68,7 @@ const analysisQueue=installAnalysisQueue({all,get,put,now,autoBacklog:true,eligi
 if(process.env.NODE_ENV!=='test')setInterval(()=>analysisQueue.tick().catch(()=>{}),15000).unref();
 const collector=installCollector({all,get,put,enqueueAnalysis:(id,options)=>analysisQueue.enqueue(id,{...options,automatic:true}),aiRoute:(...args)=>route(...args),now});
 const campaigns=installCampaigns({all,get,put,now,collector});
+if(process.env.NODE_ENV!=='test')setInterval(()=>campaigns.tick().catch(e=>console.error('任务补采失败：'+e.message)),15000).unref();
 const schedules=installSchedules({all,get,put,now,collector:{route:(_url,b)=>campaigns.start(b)}});
 if(process.env.NODE_ENV!=='test')setInterval(()=>schedules.tick().catch(()=>{}),15000).unref();
 const automation=installAutomation({all,get,put,now,executor});

@@ -11,6 +11,7 @@ db.exec('CREATE TABLE IF NOT EXISTS customer_owners(userId TEXT PRIMARY KEY,devi
 function rememberContacts(deviceId,data){
  for(const x of data?.executions||[]){
   const userId=x.target?.userId||(data.leads||[]).find(l=>l.id===x.leadId)?.userId;
+  if(x.sendPhase==='preflight')continue;
   if(!userId||!['发送中','结果未知','执行器报告成功','已核验成功'].includes(x.status))continue;
   db.prepare("INSERT INTO customer_owners VALUES(?,?,?,?,?,?) ON CONFLICT(userId) DO UPDATE SET state='attempted' WHERE customer_owners.deviceId=excluded.deviceId AND customer_owners.operationId=excluded.operationId").run(userId,deviceId,x.taskId||x.id,x.accountId||'','attempted',new Date().toISOString());
  }

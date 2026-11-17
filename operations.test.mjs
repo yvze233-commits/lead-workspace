@@ -13,3 +13,5 @@ test('客户意向引用本人原话，拒绝把笔记作者的试听经历归�
  const valid={...result,evidence:'求推荐'};
  assert.equal(groundIntent({content:'求推荐谢谢你！'},valid),valid);
 });
+
+test('发送前检查上报不冒充已触达，提交阶段保留防重',()=>{const d=fixture();d.put('execution',{id:'x',status:'发送中',sendPhase:'preflight'});assert.equal(reportingData(d).executions[0].status,'待发送');d.put('execution',{id:'x',status:'发送中',sendPhase:'submitting'});assert.equal(reportingData(d).executions[0].status,'发送中');});

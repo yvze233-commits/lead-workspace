@@ -39,3 +39,6 @@ test('取消、发送前失败和未知结果各自恢复正确状态，不自�
 test('原文时间解析与采集时间分离，缺失日期保持未知',()=>{
  assert.equal(sourceTime({create_time:1700000000}),'2023-11-14T22:13:20.000Z');assert.equal(sourceTime({}),null);assert.equal(sourceTime({create_time:'unknown'}),null);
 });
+
+test('候选耗尽自动补采，预算、暂停和并发限制有效',async()=>{const d=fixture();let calls=0;const c=installCampaigns({...d,collector:{route:async()=>{calls++;}}});d.put('config',{id:'workflow-config',enabled:true});d.put('collection',{id:'c',status:'已完成',pages:1,requests:2,maxRequests:10});d.put('campaign',{id:'campaign:c',collectionId:'c',autoTopUp:true,targetCount:3});await Promise.all([c.tick(),c.tick()]);assert.equal(calls,1);d.put('collection',{...d.get('c'),requests:10});await c.tick();assert.equal(calls,1);d.put('collection',{...d.get('c'),requests:2});d.put('campaign',{...d.get('campaign:c'),paused:true});await c.tick();assert.equal(calls,1);});
+test('口语询价通过意向门槛，普通感叹不会绕过AI判断',async()=>{const {hasCourseIntent}=await import('./contact-policy.mjs');assert.equal(hasCourseIntent({content:'好多钱哦',analysis:{value:'可跟进',intent:'高',demandType:'费用试听'}}),true);assert.equal(hasCourseIntent({content:'好多钱哦',analysis:{value:'无效',intent:'无',demandType:'非目标'}}),false);});
