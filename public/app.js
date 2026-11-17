@@ -1,7 +1,7 @@
 import {insightData,demandType} from './insights.js';
 import {campaignWorkspace} from './campaign-view.js';
 let state={},page='overview',query='',filter='',leadView='all';const $=s=>document.querySelector(s);const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));const labels={sources:'采集数据',deliveries:'发布记录',overview:'工作台',feedback:'互动收件箱',health:'运行状态',automation:'规则与自动化',customers:'客户',sync:'数据上报',collect:'找客户',leads:'线索池',tasks:'跟进工作台',executor:'评论执行',reports:'数据记录',accounts:'运营账号',ai:'接口状态'};
-async function api(url,body){const r=await fetch('/api/'+url,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const d=await r.json();if(!r.ok)throw Error(d.error);return d}function toast(t){$('#toast').textContent=t;$('#toast').style.display='block';setTimeout(()=>$('#toast').style.display='none',4000)}async function refresh(){const opened=[...document.querySelectorAll('details[data-keep][open]')].map(d=>d.dataset.keep);state=await api('state');dataUpdatedAt=new Date().toISOString();render();document.querySelectorAll('details[data-keep]').forEach(d=>{d.open=opened.includes(d.dataset.keep)});}const name=id=>state.accounts.find(a=>a.id===id)?.name||'未分配';const today=x=>new Date(x).toLocaleDateString('en-CA',{timeZone:'Asia/Shanghai'})===new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Shanghai'});const time=x=>new Date(x).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'});const empty=t=>`<div class="empty">${t}</div>`;const title=(t,p)=>`<div class="title"><div><h1>${t}</h1><p>${p}</p></div><span class="badge">小红书工作空间</span></div>`;
+async function api(url,body){const r=await fetch('/api/'+url,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const d=await r.json();if(!r.ok)throw Error(d.error);return d}function toast(t){$('#toast').textContent=t;$('#toast').style.display='block';setTimeout(()=>$('#toast').style.display='none',4000)}let refreshInFlight=null;async function refresh(){if(refreshInFlight)return refreshInFlight;refreshInFlight=refreshState().finally(()=>{refreshInFlight=null;});return refreshInFlight;}async function refreshState(){const opened=[...document.querySelectorAll('details[data-keep][open]')].map(d=>d.dataset.keep);state=await api('state');dataUpdatedAt=new Date().toISOString();render();document.querySelectorAll('details[data-keep]').forEach(d=>{d.open=opened.includes(d.dataset.keep)});}const name=id=>state.accounts.find(a=>a.id===id)?.name||'未分配';const today=x=>new Date(x).toLocaleDateString('en-CA',{timeZone:'Asia/Shanghai'})===new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Shanghai'});const time=x=>new Date(x).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'});const empty=t=>`<div class="empty">${t}</div>`;const title=(t,p)=>`<div class="title"><div><h1>${t}</h1><p>${p}</p></div><span class="badge">小红书工作空间</span></div>`;
 function eventsTable(events){return events.length?`<table><thead><tr><th>时间</th><th>账号</th><th>动作</th><th>备注 / 来源</th></tr></thead><tbody>${events.slice().reverse().map(e=>`<tr><td>${time(e.at)}</td><td>${esc(name(e.accountId))}</td><td><span class="pill">${esc(e.action)}</span></td><td>${esc(e.note)}<small>${esc(e.source)}</small></td></tr>`).join('')}</tbody></table>`:empty('暂无操作事件，完成任务后在运营总览回填结果')}
 function render(){
  renderNavigation();$('#crumb').textContent=labels[page];
@@ -267,7 +267,7 @@ function watchCustomerAnalysis(){
  clearTimeout(analysisPoll);
  if(page!=='customers'&&!$('#detail').open)return;
  if(!(state.analysisJobs||[]).some(j=>['排队中','分析中','等待重试'].includes(j.status)))return;
- analysisPoll=setTimeout(async()=>{try{const d=$('#detail');if(page!=='customers'&&!d.open)return;await refresh();if(d.open&&d.querySelector('[data-analyze-customers]'))customerDetail(d.dataset.customerId);watchCustomerAnalysis();}catch(e){toast(e.message);}},4500);
+ analysisPoll=setTimeout(async()=>{try{const d=$('#detail');if(document.hidden||(page!=='customers'&&!d.open))return;await refresh();if(d.open&&d.querySelector('[data-analyze-customers]'))customerDetail(d.dataset.customerId);watchCustomerAnalysis();}catch(e){toast(e.message);}},4500);
 }
 document.addEventListener('click',async e=>{
  const b=e.target.closest('[data-analyze-customers],[data-redraft]');if(!b)return;
@@ -300,6 +300,8 @@ setInterval(async()=>{
  if(!['collect','customers','sources','deliveries','overview','executor','feedback','ai','health'].includes(page)||document.hidden||document.querySelector('dialog[open]')||document.activeElement?.matches('input,textarea,select')||document.querySelector('#content button:disabled')||document.querySelector('form[data-dirty]'))return;
  if(page==='collect'&&campaignPreview)return;
  if(document.querySelector('#content form[data-dirty], #content details[open]:not([data-keep])'))return;
+ const active=(state.collections||[]).some(x=>x.status==='运行中')||(state.executions||[]).some(x=>['发送中','待发送','结果未知','执行器报告成功'].includes(x.status)&&!x.verificationClosedAt)||(state.analysisJobs||[]).some(x=>['排队中','分析中'].includes(x.status));
+ if(Date.now()-Date.parse(dataUpdatedAt||0)<(active?8000:30000))return;
  try{await refresh();}catch{}
 },8000);
 

@@ -22,20 +22,21 @@ export function installReporting({all,get,put,now,fetcher=fetch,managedDeploymen
   const baseline=force?null:get('reporting-baseline');
   const item={protocol:2,id:randomUUID(),deviceId:c.deviceId,deviceName:c.deviceName,revision:(get('reporting-last')?.revision||0)+1,at:now(),hash,...(baseline?.revision?{mode:'delta',baseRevision:baseline.revision,patch:diffData(baseline.data,data)}:{mode:'snapshot',data})};
   // Latest full snapshot supersedes older pending snapshots; database stores all business history.
-  put('report-outbox',{id:'reporting-outbox',envelope:item,snapshot:data,status:'待上报'});
+  put('report-outbox',{id:'reporting-outbox',envelope:item,snapshot:data,status:'待上报',failures:get('reporting-outbox')?.failures||0});
   put('report-state',{id:'reporting-last',hash,revision:item.revision});
  }
- async function flush({force=false}={}){
+ async function flush({force=false,retryNow=false}={}){
   if(busy)return {busy:true};busy=true;
   try{
+   const previous=get('reporting-outbox');if(!force&&!retryNow&&Date.parse(previous?.nextAttemptAt)>Date.parse(now()))return {ok:false,deferred:true,error:previous.error};
    capture(force);const c=config(),job=get('reporting-outbox');if(!c.enabled)return {ok:false,error:'请先配置接收地址、设备凭证并启用上报'};if(job?.recoveryBlocked)return {ok:false,error:job.error};if(!job||job.status==='已上报')return {ok:true,idle:true};
    const response=await fetcher(c.url,{method:'POST',redirect:'error',headers:{'Content-Type':'application/json',Authorization:'Bearer '+c.token},signal:AbortSignal.timeout(15000),body:JSON.stringify(job.envelope)});
    if(response.status===409){const conflict=await response.json().catch(()=>({}));if(['revision_regression','revision_conflict'].includes(conflict.code)){put('report-outbox',{...job,status:'恢复校验暂停',recoveryBlocked:true,error:'本机数据版本落后或与总部冲突。已暂停同步，保留两端数据；请管理员核对恢复记录。总部版本：'+conflict.revision});return {ok:false,error:'恢复版本冲突，未覆盖总部数据'};}put('report-outbox',{...job,envelope:{...job.envelope,mode:'snapshot',data:job.snapshot,patch:undefined,baseRevision:undefined},status:'待重试',error:'接收端版本缺失，下次发送完整快照'});return {ok:false,error:'接收端版本缺失，已准备完整快照'};}
    if(!response.ok)throw Error('接收端 HTTP '+response.status);
    const receipt=await response.json();if(receipt.acceptedId!==job.envelope.id)throw Error('接收端未确认这次上报');if(receipt.applied!==true||receipt.revision!==job.envelope.revision)throw Error('接收端尚未提供可靠版本确认，请升级 wind7 接收协议；本机保留待传数据');
    put('reporting-baseline',{id:'reporting-baseline',revision:job.envelope.revision,data:job.snapshot});
-   put('report-outbox',{...job,status:'已上报',sentAt:now(),error:''});return {ok:true};
-  }catch(e){const job=get('reporting-outbox');if(job)put('report-outbox',{...job,status:'待重试',error:e.message});return {ok:false,error:e.message};}finally{busy=false;}
+   put('report-outbox',{...job,status:'已上报',sentAt:now(),error:'',failures:0,nextAttemptAt:null});return {ok:true};
+  }catch(e){const job=get('reporting-outbox');if(job)put('report-outbox',{...job,status:'待重试',error:e.message,failures:(job.failures||0)+1,nextAttemptAt:new Date(Date.parse(now())+Math.min(1800000,30000*2**Math.min(job.failures||0,6))).toISOString()});return {ok:false,error:e.message};}finally{busy=false;}
  }
  return {flush,coordination:()=>({...config(),enabled:!!managed&&managed.coordinationEnabled===true}),state(){const c=config(),j=get('reporting-outbox');return {reporting:{...c,managed:!!managed,coordinationEnabled:!!managed&&managed.coordinationEnabled===true,token:undefined,hasToken:!!c.token,status:j?.status||'尚未上报',sentAt:j?.sentAt,error:j?.error}};},configure(b){
   if(managed)throw Error('总部同步由部署统一管理，无需运营配置');

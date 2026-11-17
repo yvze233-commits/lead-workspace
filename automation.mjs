@@ -24,6 +24,9 @@ export function recordReplies({execution:x,rows,all,get,put,now,onLead=()=>{}}){
 export function installAutomation({all,get,put,now,executor}){
  let running=false;
  const config=()=>get('automation-config')||{id:'automation-config',enabled:true,intervalMinutes:10,maxPerRun:3,lookbackDays:7};
+ const settled=x=>x.lastCommentVisible===true&&!x.verificationError&&!x.visibilityReadError&&!x.independentReadError&&(x.independentVisible===undefined||x.independentVisible===true);
+ // Retire redundant audits from older versions after a successful delayed read.
+ for(const x of all('execution'))if(x.nextVisibilityAuditAt&&x.visibilityAuditCount>0&&settled(x))put('execution',{...x,nextVisibilityAuditAt:null});
  const unsettled=x=>['结果未知','执行器报告成功'].includes(x.status);
  const due=(at,force)=>force||!at||!Number.isFinite(Date.parse(at))||Date.parse(at)<=Date.parse(now());
  async function tick(force=false){
@@ -34,25 +37,28 @@ export function installAutomation({all,get,put,now,executor}){
    const executions=all('execution');
    const awaiting=executions.filter(x=>unsettled(x)&&!x.verificationClosedAt);
    const pending=awaiting.filter(x=>due(x.nextVerificationAt,force)).sort((a,b)=>(a.lastVerifiedAt||'').localeCompare(b.lastVerifiedAt||''));
-   const repliesDue=cfg.enabled?executions.filter(x=>x.status==='已核验成功'&&
+   const repliesDue=cfg.enabled?executions.filter(x=>x.status==='已核验成功'&&!x.nextVisibilityAuditAt&&(!x.monitorStoppedAt||force)&&
     Date.parse(x.lastActivityAt||x.createdAt)>Date.parse(now())-cfg.lookbackDays*86400000&&due(x.nextMonitorAt,force))
-    .sort((a,b)=>(a.lastMonitorAt||'').localeCompare(b.lastMonitorAt||'')):[];
+    .sort((a,b)=>(a.feedId||'').localeCompare(b.feedId||'')||(a.lastMonitorAt||'').localeCompare(b.lastMonitorAt||'')):[];
    const audits=executions.filter(x=>x.status==='已核验成功'&&x.nextVisibilityAuditAt&&due(x.nextVisibilityAuditAt,force));
    const auditIds=new Set(audits.map(x=>x.id));
    const candidates=[...pending,...audits,...repliesDue.filter(x=>!auditIds.has(x.id))].slice(0,cfg.maxPerRun);
    for(const x of candidates){
     if(all('execution').some(e=>e.status==='发送中'))break;
     checked++;let error='';
-    if(auditIds.has(x.id)){try{const result=await executor.route('/api/executor/verify',{id:x.id});if(result.lastCommentVisible!==true||result.verificationError)errors++;}catch(e){errors++;put('execution',{...get(x.id),visibilityReadError:e.message});}const latest=get(x.id),count=(latest.visibilityAuditCount||0)+1;put('execution',{...latest,visibilityAuditCount:count,nextVisibilityAuditAt:count<3?new Date(Date.parse(now())+(count===1?300000:900000)).toISOString():null});continue;}
+    if(auditIds.has(x.id)){let success=false;try{const result=await executor.route('/api/executor/verify',{id:x.id});success=settled(result);if(!success)errors++;}catch(e){errors++;put('execution',{...get(x.id),visibilityReadError:e.message});}const latest=get(x.id),count=(latest.visibilityAuditCount||0)+1;put('execution',{...latest,visibilityAuditCount:count,nextVisibilityAuditAt:!success&&count<3?new Date(Date.parse(now())+(count===1?300000:900000)).toISOString():null,lastMonitorAt:now(),nextMonitorAt:new Date(Date.parse(now())+cfg.intervalMinutes*60000).toISOString()});continue;}
     if(unsettled(x)){
      try{const result=await executor.route('/api/executor/verify',{id:x.id});if(result.status!=='已核验成功')errors++;}
      catch(e){errors++;const latest=get(x.id),failures=(latest.verificationRequestFailures||0)+1;put('execution',{...latest,verificationRequestFailures:failures,lastVerifiedAt:now(),monitorError:e.message,nextVerificationAt:new Date(Date.parse(now())+Math.min(300000,15000*2**Math.min(failures,5))).toISOString()});}
      continue;
     }
-    try{const result=await executor.route('/api/executor/replies',{id:x.id});replies+=result.added;}
+    let added=0;
+    try{const result=await executor.route('/api/executor/replies',{id:x.id});added=result.added||0;replies+=added;}
     catch(e){error=e.message;errors++;}
     const latest=get(x.id),failures=error?(latest.monitorFailures||0)+1:0;
-    put('execution',{...latest,lastMonitorAt:now(),monitorError:error,monitorFailures:failures,nextMonitorAt:new Date(Date.parse(now())+cfg.intervalMinutes*60000*Math.min(8,2**failures)).toISOString()});
+    const quiet=added?0:(latest.quietMonitorCount||0)+1,missing=!error&&latest.lastCommentVisible===false?(latest.missingMonitorCount||0)+1:0;
+    const stopped=missing>=3;
+    put('execution',{...latest,lastMonitorAt:now(),monitorError:error,monitorFailures:failures,quietMonitorCount:quiet,missingMonitorCount:missing,monitorStoppedAt:stopped?now():null,nextMonitorAt:stopped?null:new Date(Date.parse(now())+cfg.intervalMinutes*60000*(error?Math.min(8,2**failures):Math.min(6,2**quiet))).toISOString()});
    }
    if(checked)put('automation-run',{id:'automation-last',at:now(),checked,replies,errors});return {checked,replies,errors};
   }finally{running=false;}

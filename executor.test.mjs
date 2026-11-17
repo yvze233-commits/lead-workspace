@@ -2,6 +2,13 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {installExecutor} from './executor.mjs';
 import {installWorkflow} from './workflow.mjs';
+test('同帖子多条回复巡检复用读取，账号隔离且缓存到期重新读取',async()=>{
+ let calls=0,time=Date.now();const f=fixture({now:()=>new Date(time).toISOString(),fetcher:async()=>{calls++;return {ok:true,json:async()=>({success:true,data:{feed_id:'feed',comments:[]}})};}});
+ for(const id of ['x','y'])f.put('execution',{id,accountId:'a',feedId:'feed',xsecToken:'token',status:'已核验成功',verifiedCommentId:id});
+ await f.service.route('/api/executor/replies',{id:'x'});await f.service.route('/api/executor/replies',{id:'y'});assert.equal(calls,1);
+ time+=31000;await f.service.route('/api/executor/replies',{id:'y'});assert.equal(calls,2);
+ f.put('execution',{...f.get('x'),accountId:'b'});await f.service.route('/api/executor/replies',{id:'x'});assert.equal(calls,3);
+});
 function fixture(extra={}){
  const records=new Map(),all=k=>[...records.values()].filter(x=>x.kind===k).map(x=>structuredClone(x.body)),get=id=>structuredClone(records.get(id)?.body),put=(kind,body)=>{records.set(body.id,{kind,body:structuredClone(body)});return body};
  const control={writes:0,account:'platform-a',rows:[],timeout:false,apiErrorAfterWrite:false,wrongAuthor:false,blocked:false,delay:false};

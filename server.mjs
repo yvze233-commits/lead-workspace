@@ -95,7 +95,7 @@ function bindLogin(login,operator){
  let account=all('account').find(a=>a.platformId===login.platformId);
  if(!account)account=put('account',{id:randomUUID(),operator:String(operator||'本机运营'),name:login.username||login.platformId,platformId:login.platformId,status:'已验证登录',verifiedAt:now()});
  const config=get('workflow-config');
- if(!config?.accountId)workflow.configure({enabled:config?.enabled??true,accountId:account.id,dailyDraftLimit:config?.dailyDraftLimit||30});
+ if(!config?.accountId)workflow.configure({enabled:config?.enabled??true,accountId:account.id,dailyDraftLimit:config?.dailyDraftLimit??30});
  return account;
 }
 let loginCheck,watchLoginUntil=0;
@@ -139,7 +139,7 @@ async function route(method,url,b,{automatic:automaticComment=false,commentAccou
  if(method==='POST'&&url==='/api/automation/config')return automation.configure(b);
  if(method==='POST'&&url==='/api/automation/run')return automation.tick(true);
  if(method==='POST'&&url==='/api/reporting/config')return reporting.configure(b);
- if(method==='POST'&&url==='/api/reporting/send')return reporting.flush({force:b.force===true});
+ if(method==='POST'&&url==='/api/reporting/send')return reporting.flush({force:b.force===true,retryNow:true});
  if(method==='POST'&&url==='/api/customers/analyze'){
   must(b.userIds===undefined||(Array.isArray(b.userIds)&&b.userIds.length>0&&b.userIds.length<=200&&b.userIds.every(id=>typeof id==='string')),'客户范围无效');
   return analysisQueue.resume({userIds:b.userIds,force:b.force===true,limit:b.userIds?.length===1?20:30});
