@@ -23,7 +23,7 @@ export function installCampaigns({all,get,put,now,collector}){
   const replies=xs.filter(targetReply);
   const count=(status,rows=replies)=>rows.filter(x=>x.status===status).length;
   const pending=leads.filter(l=>!l.analysis).length,valuable=new Set(leads.filter(l=>isCommentReplyTarget(l)&&hasCourseIntent(l)).map(l=>l.userId)).size;
-  const verified=replies.filter(x=>x.status==='已核验成功'&&x.lastCommentVisible!==false).length,review=count('待发送'),unknown=count('结果未知')+count('执行器报告成功');
+  const verified=replies.filter(x=>x.status==='已核验成功'&&x.lastCommentVisible!==false&&x.independentVisible!==false).length,review=count('待发送'),unknown=count('结果未知')+count('执行器报告成功');
   const jobs=all('workflow-job').filter(w=>ids.has(w.leadId));
   const analysisJobs=all('analysis-job').filter(a=>ids.has(a.leadId));
   const issues=[j.error,...analysisJobs.filter(a=>['失败','配置暂停','日预算暂停'].includes(a.status)).map(a=>a.error),...jobs.filter(w=>w.error).map(w=>w.error),...xs.filter(x=>['结果未知','发送前失败'].includes(x.status)).map(x=>x.error)].filter(Boolean);

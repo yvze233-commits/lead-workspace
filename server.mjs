@@ -16,6 +16,7 @@ import {installCustomers} from './customers.mjs';
 import {metrics} from './metrics.mjs';
 import {installAnalysisQueue} from './analysis-queue.mjs';
 import {installExecutor} from './executor.mjs';
+import {readIndependentReply} from './independent-verification.mjs';
 import {capabilities,validatePlan} from './collection-plan.mjs';
 import {installCollector} from './collector.mjs';
 import http from 'node:http';
@@ -63,7 +64,7 @@ const executor=installExecutor({all,get,put,now,isBlocked,coordinator,managedCon
  if(x.autoPublish)must(get('workflow-config')?.enabled,'自动发布已暂停');
  else must(x.aiReview?.approved&&x.aiReview.version===reviewVersion(x),'AI 正在审核此条评论，暂不发送');
  campaigns.assertSend(x);
-},onLead:id=>analysisQueue.enqueue(id)});
+},onLead:id=>analysisQueue.enqueue(id),independentRead:x=>readIndependentReply(x,{apiKey:get('tikhub-config')?.apiKey})});
 const analysisQueue=installAnalysisQueue({all,get,put,now,autoBacklog:true,eligible:lead=>campaigns.eligible(lead),configured:()=>!!(settings().apiKey&&settings().model),analyze:leadId=>route('POST','/api/ai',{leadId,scene:'classify',fromQueue:true})});
 if(process.env.NODE_ENV!=='test')setInterval(()=>analysisQueue.tick().catch(()=>{}),15000).unref();
 const collector=installCollector({all,get,put,enqueueAnalysis:(id,options)=>analysisQueue.enqueue(id,{...options,automatic:true}),aiRoute:(...args)=>route(...args),now});

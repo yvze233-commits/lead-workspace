@@ -2,7 +2,7 @@ import {assertCommentStyle,commentProfile} from './comment-style.mjs';
 import {assertContactable,evidenceVersion,hasCourseIntent,isCommentReplyTarget} from './contact-policy.mjs';
 import {recordReplies} from './automation.mjs';
 import {randomUUID} from 'node:crypto';
-export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=()=>{},coordinator={reserve:async()=>{},begin:async()=>{},release:async()=>{}},onLead=()=>{},fetcher=fetch,managedConnection=null}){
+export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=()=>{},coordinator={reserve:async()=>{},begin:async()=>{},release:async()=>{}},onLead=()=>{},fetcher=fetch,managedConnection=null,independentRead=async()=>null}){
  let reading=false, maintaining=false;
  const preparing=new Set();
  const checkLead=lead=>assertContactable(lead,all('analysis-job'));
@@ -95,7 +95,8 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
  
   reading=true;
   try{
-   const result=await verify(execution),at=now();
+   let result=await verify(execution);const at=now();
+   if(result.verifiedCommentId){try{const independent=await independentRead(result);if(independent){put('verification-evidence',{id:randomUUID(),executionId:result.id,observedAt:now(),scope:'TikHub 独立二级评论接口',...independent});result={...result,independentVisible:independent.visible,independentReadAt:now(),independentReadError:'',independentReadComplete:independent.complete};}}catch(error){result={...result,independentVisible:null,independentReadAt:now(),independentReadError:error.message};}}
    const attempts=Math.min((execution.autoVerifyAttempts||0)+1,verificationDelays.length+1);
    const delay=verificationDelays[attempts-1];
    const verified=result.status==='已核验成功'&&result.lastCommentVisible!==false;
