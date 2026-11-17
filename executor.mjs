@@ -47,7 +47,7 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
    const detail=typeof d?.details==='string'?d.details:'';
    // These upstream errors are emitted before text entry or submit. Reload the same
    // reply target once; ambiguous transport/submit errors must never be retried.
-   if(!retried&&endpoint==='/api/v1/feeds/comment/reply'&&r.status===500&&/^(无法找到回复按钮|点击回复按钮失败|无法找到回复输入框):/.test(detail))return request(endpoint,body,true);
+   if(!retried&&endpoint==='/api/v1/feeds/comment/reply'&&r.status===500&&/^(无法找到回复按钮|点击回复按钮失败|无法找到回复输入框|回复提交后未在评论区渲染):/.test(detail))return request(endpoint,body,true);
    const clean=value=>String(value||'').replace(/(xsec_token[=\s:]+)[^\s&"}]+/gi,'$1[已隐藏]').split(c.token||'__no_token__').join('[已隐藏]').slice(0,800);
    throw Error(['执行服务 HTTP '+r.status,clean(d?.error),clean(detail)].filter(Boolean).join(' · '));
   }
@@ -113,7 +113,9 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
    const verified=result.status==='已核验成功'&&result.lastCommentVisible!==false;
    const closed=!verified&&delay===undefined;
    return put('execution',{
-    ...result,autoVerifyAttempts:attempts,...(verified?{lastMonitorAt:at,nextMonitorAt:new Date(Date.parse(now())+(get('automation-config')?.intervalMinutes||10)*60000).toISOString()}:{}),...(verified&&!execution.visibilityAuditStartedAt?{visibilityAuditStartedAt:at,visibilityAuditCount:0,nextVisibilityAuditAt:new Date(Date.parse(at)+120000).toISOString()}:{}),
+    ...result,
+    ...(closed&&!verified?{status:'结果未知'}:{}),
+    autoVerifyAttempts:attempts,...(verified?{lastMonitorAt:at,nextMonitorAt:new Date(Date.parse(now())+(get('automation-config')?.intervalMinutes||10)*60000).toISOString()}:{}),...(verified&&!execution.visibilityAuditStartedAt?{visibilityAuditStartedAt:at,visibilityAuditCount:0,nextVisibilityAuditAt:new Date(Date.parse(at)+120000).toISOString()}:{}),
     nextVerificationAt:!verified&&delay!==undefined?new Date(Date.parse(at)+delay).toISOString():null,
     verificationClosedAt:closed?execution.verificationClosedAt||at:null,
     ...(closed?{verificationOutcome:'未确认成功',verificationReason:result.verificationError}:{}),

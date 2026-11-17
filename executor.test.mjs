@@ -166,8 +166,8 @@ test('仅当前账号的确认亲历可用于自动回复，改动亲历后旧�
  await assert.rejects(service.route('/api/executor/send',{id:prepared.id},automatic),/亲历已更新/);
  assert.equal(control.writes,0);
 });
-test('回复按钮明确未提交错误自动重试一次，模糊500不重复发送且保留详情',async()=>{
- for(const [detail,expected] of [['点击回复按钮失败: element detached',2],['评论未确认成功：提交后未出现',1]]){
+test('回复按钮或提交渲染失败自动重试一次，模糊500不重复发送且保留详情',async()=>{
+ for(const [detail,expected] of [['点击回复按钮失败: element detached',2],['回复提交后未在评论区渲染: 未发现新回复',2],['评论未确认成功：提交后未出现',1]]){
   let replies=0;
   const {service}=fixture({fetcher:async(url,opts)=>{
    if(url.endsWith('/status'))return {ok:true,json:async()=>({success:true,data:{is_logged_in:true,user_id:'platform-a'}})};

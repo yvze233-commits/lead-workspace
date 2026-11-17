@@ -9,7 +9,7 @@ export const occupiedStatuses=['待发送','发送中','结果未知','执行器
 export function installCampaigns({all,get,put,now,collector,isBlocked=()=>false}){
  const config=id=>get('campaign:'+id);
  const leadFor=x=>get(x.leadId)||get(get(x.taskId)?.leadId);
- const executionCampaign=x=>x.campaignId??leadFor(x)?.collectionId;
+ const executionCampaign=x=>x.campaignId??leadFor(x)?.collectionIds?.at(-1)??leadFor(x)?.collectionId;
  function executions(id){return all('execution').filter(x=>executionCampaign(x)===id);}
  function hasCapacity(c){return !c.targetCount||executions(c.collectionId).filter(x=>targetReply(x)&&occupiedStatuses.includes(x.status)).length<c.targetCount;}
  function targetReply(x){
