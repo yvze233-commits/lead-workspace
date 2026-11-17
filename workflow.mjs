@@ -1,7 +1,7 @@
 import {evidenceVersion,hasCourseIntent,isCommentReplyTarget} from './contact-policy.mjs';
 import {commentProfile} from './comment-style.mjs';
 import {randomUUID} from 'node:crypto';
-export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,publish,canPrepare=()=>true,eligible=()=>true}) {
+export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,publish,canPrepare=()=>true,eligible=()=>true,selectCampaign=()=>undefined}) {
  let running=false;
  const config=()=>get('workflow-config')||{id:'workflow-config',enabled:false,accountId:'',dailyDraftLimit:30};
  const day=t=>new Date(t).toLocaleDateString('en-CA',{timeZone:'Asia/Shanghai'});
@@ -14,9 +14,9 @@ export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,publish
  }
  async function publishPrepared(execution) {
   const lead=get(execution.leadId);
-  if(!publish||!config().enabled||!isCommentReplyTarget(lead)||!eligible(lead))return;
+  if(!publish||!config().enabled||!isCommentReplyTarget(lead)||!eligible(lead,execution.campaignId))return;
   const job=get('workflow:'+lead.userId);
-  if(job?.nextAttemptAt&&Date.parse(job.nextAttemptAt)>Date.parse(now()))return;
+  if(Date.parse(execution.nextSendAt)>Date.parse(now())||Date.parse(job?.nextAttemptAt)>Date.parse(now()))return;
   try{
    await publish(execution.id);
    reconcile();
@@ -34,13 +34,18 @@ export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,publish
     const id='workflow:'+lead.userId,old=get(id);
     if(isBlocked(lead.userId)||get('customer:'+lead.userId)?.stage==='已流失'||['待审核','等待自动发布','已准备','已跳过','已触达','等待核验','发送中'].includes(old?.status))continue;
     if(['已取消','发送前失败'].includes(old?.status)&&!old?.retryAllowed)continue;
-    if(!canPrepare(lead))continue;
+    const campaignId=selectCampaign(lead);
+    if(!canPrepare(lead,campaignId))continue;
     if(old?.nextAttemptAt&&Date.parse(old.nextAttemptAt)>Date.parse(now()))continue;
-    if(old?.status==='失败')continue;
+    if(['失败','总部占用'].includes(old?.status)&&!old?.retryAllowed)continue;
     const save=fields=>put('workflow-job',{...get(id),id,leadId:lead.id,userId:lead.userId,updatedAt:now(),...fields});
     try{
      let task=all('task').find(t=>t.userId===lead.userId&&!['已取消','已完成'].includes(t.status));
-     if(!task){
+     if(task&&task.source!=='自动分配'){
+     save({status:'等待人工任务',taskId:task.id,error:'客户已有人工任务，请在评论队列中处理'});
+     continue;
+    }
+    if(!task){
       if(all('task').some(t=>t.userId===lead.userId)){save({status:'已跳过',error:'已有历史任务，请人工决定是否再次触达'});continue;}
       const accountId=get('customer:'+lead.userId)?.ownerAccountId||config().accountId;
       if(!get(accountId)?.platformId){save({status:'等待配置',error:'请选择默认跟进账号'});continue;}
@@ -50,14 +55,15 @@ export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,publish
      const prior=all('execution').filter(x=>x.taskId===task.id);
      if(prior.some(x=>!['已取消','发送前失败'].includes(x.status))){save({status:'已准备',taskId:task.id,error:'',retryAllowed:false});continue;}
      if(prior.length&&!old?.retryAllowed){save({status:prior.at(-1).status,taskId:task.id,error:prior.at(-1).error||''});continue;}
-     const target=get(task.leadId);
+     if(task.leadId!==lead.id)task=put('task',{...task,leadId:lead.id});
+    const target=get(task.leadId);
      if(!isCommentReplyTarget(target)||!hasCourseIntent(target)){save({status:'等待资料',taskId:task.id,error:'跟进任务需要关联评论区有明确选课意向的留言'});continue;}
      if(!target.feedId||!target.xsecToken){save({status:'等待资料',taskId:task.id,error:'缺少笔记ID或有效 Token，请在线索详情补充后手动准备'});continue;}
      const version=evidenceVersion(target);
      const profile=commentProfile(config(),task.accountId);
      let content=target.commentEvidenceVersion===version&&target.commentVersion===profile.version?target.comment:null;
      if(!content){
-      if(config().dailyDraftLimit>0&&all('workflow-attempt').filter(a=>day(a.at)===day(now())).length>=config().dailyDraftLimit){save({status:'预算暂停',error:'今日自动草稿调用已达上限，次日继续'});break;}
+      if(config().dailyDraftLimit>0&&all('workflow-attempt').filter(a=>day(a.at)===day(now())).length>=config().dailyDraftLimit){save({status:'预算暂停',error:'今日自动草稿调用已达上限，次日继续'});continue;}
       save({attempts:(get(id)?.attempts||0)+1});
       put('workflow-attempt',{id:randomUUID(),at:now(),leadId:target.id});
       save({status:'生成中'});
@@ -65,11 +71,18 @@ export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,publish
      }
      if(isBlocked(lead.userId)){save({status:'已跳过',error:'已停止触达'});continue;}
      if(!config().enabled){save({status:'已暂停',error:''});break;}
-     if(!canPrepare(target)){save({status:'等待任务额度',error:''});continue;}
-     const execution=await prepare({taskId:task.id,kind:'reply',content,evidenceVersion:version});
-     save({status:execution.autoPublish?'等待自动发布':'待审核',taskId:task.id,executionId:execution.id,error:'',nextAttemptAt:'',retryAllowed:false});
+     if(!canPrepare(target,campaignId)){save({status:'等待任务额度',error:''});continue;}
+     save({status:'准备中'});
+    const execution=await prepare({taskId:task.id,kind:'reply',content,evidenceVersion:version,campaignId});
+     save({status:execution.autoPublish?'等待自动发布':'待审核',taskId:task.id,executionId:execution.id,error:'',nextAttemptAt:'',prepareFailures:0,retryAllowed:false});
      if(execution.autoPublish)await publishPrepared(execution);
-    }catch(e){const attempts=get(id)?.attempts||0;save({status:attempts<3?'等待重试':'失败',error:e.message,nextAttemptAt:new Date(Date.parse(now())+60000*2**attempts).toISOString()});}
+    }catch(e){
+    const state=get(id);
+    const drafting=state?.status==='生成中';
+    const failures=drafting?state.attempts:(state?.prepareFailures||0)+1;
+    save({status:e.code==='CONTACT_CONFLICT'?'总部占用':failures<3?'等待重试':'失败',error:e.message,
+     ...(drafting?{}:{prepareFailures:failures}),nextAttemptAt:new Date(Date.parse(now())+60000*2**Math.min(failures,3)).toISOString()});
+   }
    }
   }finally{running=false;}
  }
@@ -84,5 +97,5 @@ export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,publish
   if(experience&&!get(accountId)?.platformId)throw Error('请先选择这段亲历所属的跟进账号');
   return put('config',{id:'workflow-config',enabled:b.enabled===true,accountId,dailyDraftLimit:limit,commentExperience:experience});
  }
- return {tick,state:()=>{reconcile();return {workflow:{...config(),running,jobs:all('workflow-job')}}},configure,retry(id){const j=get(id);if(!j||!all('workflow-job').some(x=>x.id===id))throw Error('流程记录不存在');if(all('execution').some(x=>x.taskId===j.taskId&&!['已取消','发送前失败'].includes(x.status)))throw Error('已有待审核、已发送或待核验记录，不能重复准备');return put('workflow-job',{...j,retryAllowed:true,status:'排队中',attempts:0,nextAttemptAt:'',error:''});}};
+ return {tick,state:()=>{reconcile();return {workflow:{...config(),running,jobs:all('workflow-job')}}},configure,retry(id){const j=get(id);if(!j||!all('workflow-job').some(x=>x.id===id))throw Error('流程记录不存在');if(all('execution').some(x=>x.taskId===j.taskId&&!['已取消','发送前失败'].includes(x.status)))throw Error('已有待审核、已发送或待核验记录，不能重复准备');return put('workflow-job',{...j,retryAllowed:true,status:'排队中',attempts:0,prepareFailures:0,nextAttemptAt:'',error:''});}};
 }

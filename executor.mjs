@@ -36,7 +36,7 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
  }finally{maintaining=false;}}
 
  const config=()=>managedConnection||get('executor-config')||{id:'executor-config',baseUrl:'http://127.0.0.1:18060',token:''};
- for(const x of all('execution').filter(x=>x.status==='发送中'))put('execution',{...x,status:x.sendPhase==='preflight'?'待发送':'结果未知',error:x.sendPhase==='preflight'?'发送前服务重启，恢复待发送':'执行期间服务重启，需核对平台结果，不自动重发'});
+ for(const x of all('execution').filter(x=>x.status==='发送中'))put('execution',{...x,status:x.sendPhase==='preflight'?'待发送':x.sendPhase==='coordinating'?'发送前失败':'结果未知',error:x.sendPhase==='preflight'?'发送前服务重启，恢复待发送':x.sendPhase==='coordinating'?'总部占用确认期间重启，请核对总部记录后处理':'执行期间服务重启，需核对平台结果，不自动重发'});
  const checkUrl=value=>{const u=new URL(value);if(u.protocol!=='http:'||!['127.0.0.1','localhost'].includes(u.hostname)||u.username||u.password||u.search||u.hash||u.pathname!=='/')throw Error('当前仅支持本机 HTTP 执行服务，如 http://127.0.0.1:18060');return u.origin};
  async function request(endpoint,body,retried=false){
   const c=config();let r;
@@ -56,6 +56,14 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
 
 
  const userId=x=>String(x?.user_id||x?.userId||'');
+ const targetId=c=>String(c.targetComment?.id||c.target_comment?.id||c.targetCommentId||c.target_comment_id||c.parentId||'');
+ const matchesTarget=(x,c)=>x.kind==='reply'?targetId(c)===x.commentId:!c.parentId;
+ function preflightHold(error,attempt){
+  if(error.code==='LOGIN_REQUIRED'||error.code==='ACCOUNT_MISMATCH')return 300000;
+  if(attempt<=5&&(/HTTP (?:408|425|429|5\d\d)|timeout|timed out|超时|连接|fetch failed|ECONN/i.test(error.message)||['TimeoutError','AbortError'].includes(error.name)))
+   return Math.min(600000,15000*2**attempt);
+  return 0;
+ }
  const verificationDelays=[15000,30000];
  const replyCache=new Map();
  const replyCacheKey=x=>JSON.stringify([config().baseUrl,config().token,x.accountId,x.feedId,x.xsecToken]);
@@ -75,8 +83,7 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
    replyCache.clear();replyCache.set(replyCacheKey(x),{at:Date.parse(now()),rows});
    const hits=rows.filter(c=>{
     const id=String(c.id||c.comment_id||''),stamp=Number(c.createTime||c.create_time||0),ms=stamp<1e12?stamp*1000:stamp;
-    const target=String(c.targetComment?.id||c.target_comment?.id||c.targetCommentId||c.target_comment_id||c.parentId||'');
-    return id&&c.content===x.content&&userId(c.userInfo||c.user_info)===expected&&ms>=Date.parse(x.startedAt)-5000&&ms<=Date.parse(x.finishedAt||now())+60000&&!(x.beforeIds||[]).includes(id)&&(x.kind!=='reply'||target===x.commentId);
+    return id&&c.content===x.content&&userId(c.userInfo||c.user_info)===expected&&ms>=Date.parse(x.startedAt)-5000&&ms<=Date.parse(x.finishedAt||now())+60000&&!(x.beforeIds||[]).includes(id)&&matchesTarget(x,c);
    });
    readCompleted=true;
    const observedAt=now();
@@ -134,10 +141,13 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
    if(all('execution').some(x=>x.taskId===task.id&&['待发送','发送中','执行器报告成功','已核验成功','结果未知'].includes(x.status)))throw Error('该任务已有评论执行记录，请先核对，不能重复提交');
    if(preparing.has(task.id))throw Error('任务正在准备，请稍后刷新');
    preparing.add(task.id);const reservation={id:'reservation:'+task.id,taskId:task.id,leadId:lead.id,accountId:task.accountId,pending:true};put('reservation',reservation);
-   try{await coordinator.reserve(lead,task.id,task.accountId);
+   try{await coordinator.reserve(lead,task.id,task.accountId).catch(error=>{
+    if(error.code==='CONTACT_CONFLICT')put('reservation',{...reservation,pending:false,error:error.message});
+    throw error;
+   });
    if(all('execution').some(x=>x.taskId===task.id&&['待发送','发送中','执行器报告成功','已核验成功','结果未知'].includes(x.status)))throw Error('该任务已准备，请刷新');
    checkLead(get(lead.id));if(version!==evidenceVersion(get(lead.id)))throw Error('客户信息已变化，请重新生成评论');
-   return put('execution',{evidenceVersion:version,id:randomUUID(),taskId:task.id,leadId:lead.id,accountId:task.accountId,feedId,xsecToken,commentId,kind,content,status:'待发送',createdAt:now(),...(automatic?{autoPublish:true,commentVersion:profile.version}:{})});
+   return put('execution',{evidenceVersion:version,id:randomUUID(),taskId:task.id,leadId:lead.id,accountId:task.accountId,feedId,xsecToken,commentId,kind,content,status:'待发送',createdAt:now(),...(automatic?{autoPublish:true,commentVersion:profile.version,campaignId:b.campaignId}:{})});
    }finally{preparing.delete(task.id);}
   }
   if(url==='/api/executor/edit'){const x=get(b.id),content=String(b.content||'').trim();if(x?.status!=='待发送')throw Error('只能编辑待发送评论');if(!content||content.length>1000)throw Error('评论需为1至1000字');if(b.evidenceVersion){checkLead(get(x.leadId));if(b.evidenceVersion!==evidenceVersion(get(x.leadId)))throw Error('客户信息已变化，请重新生成评论');}return put('execution',{...x,content,...(b.evidenceVersion?{evidenceVersion:b.evidenceVersion}:{})});}
@@ -149,9 +159,16 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
    const l=get(x.leadId);if((isBlocked(l.userId)||['已拒绝','已成交'].includes(l.status)))throw Error('该用户已停止触达');
    if(!automatic&&b.confirmedAccountId!==x.accountId)throw Error('请确认当前浏览器登录账号与任务账号一致');
    checkDraft(x);assertSend(x);replyCache.clear();const freshToken=get(x.leadId)?.xsecToken;if(freshToken&&get(x.leadId)?.feedId===x.feedId)x.xsecToken=freshToken;put('execution',{...x,status:'发送中',sendPhase:'preflight',startedAt:now()});
-   let sent=false,updated;
-   try{const login=await request('/api/v1/login/status');if(login?.is_logged_in!==true)throw Error('执行器未登录，请先扫码');const account=get(x.accountId),actual=userId(login);if(!actual)throw Error('执行器未返回平台账号 ID，无法安全校验账号，请升级执行器');if(actual!==account?.platformId)throw Error('当前登录账号与任务账号不一致，已阻止发送');put('account',{...account,status:'已验证登录',verifiedAt:now()});const before=await comments(x);if(before.some(c=>c.content===x.content&&userId(c.userInfo||c.user_info)===actual))throw Error('此账号已发布相同正文，请核对已有评论');put('execution',{...get(x.id),platformId:actual,beforeIds:before.map(c=>String(c.id||c.comment_id||''))});if(isBlocked(get(x.leadId).userId))throw Error('该用户已停止触达');checkDraft(get(x.id));assertSend(get(x.id));await coordinator.begin(get(x.leadId),x.taskId,x.accountId);checkDraft(get(x.id));assertSend(get(x.id));if(isBlocked(get(x.leadId).userId))throw Error('该用户已停止触达');put('execution',{...get(x.id),sendPhase:'submitting',submittedAt:now()});sent=true;const result=await request(x.kind==='reply'?'/api/v1/feeds/comment/reply':'/api/v1/feeds/comment',{feed_id:x.feedId,xsec_token:x.xsecToken,content:x.content,...(x.kind==='reply'?{comment_id:x.commentId,user_id:l.userId}:{})});updated=put('execution',{...get(x.id),status:'执行器报告成功',sendPhase:'submitted',finishedAt:now(),receipt:result});put('event',{id:randomUUID(),taskId:x.taskId,leadId:x.leadId,accountId:x.accountId,action:'评论提交回执',note:x.content,source:'本机执行器 · 页面校验，未独立确认归属',at:now()});}
-   catch(e){updated=put('execution',{...get(x.id),status:sent?'结果未知':'发送前失败',finishedAt:now(),error:e.message,releasePending:!sent});}
+   let sent=false,coordinating=false,updated;
+   try{const login=await request('/api/v1/login/status');if(login?.is_logged_in!==true)throw Object.assign(Error('执行器未登录，请先扫码'),{code:'LOGIN_REQUIRED'});const account=get(x.accountId),actual=userId(login);if(!actual)throw Error('执行器未返回平台账号 ID，无法安全校验账号，请升级执行器');if(actual!==account?.platformId)throw Object.assign(Error('当前登录账号与任务账号不一致，已阻止发送'),{code:'ACCOUNT_MISMATCH'});put('account',{...account,status:'已验证登录',verifiedAt:now()});const before=await comments(x);if(before.some(c=>c.content===x.content&&userId(c.userInfo||c.user_info)===actual&&matchesTarget(x,c)))throw Error('此账号已发布相同正文，请核对已有评论');put('execution',{...get(x.id),platformId:actual,beforeIds:before.map(c=>String(c.id||c.comment_id||''))});if(isBlocked(get(x.leadId).userId))throw Error('该用户已停止触达');checkDraft(get(x.id));assertSend(get(x.id));coordinating=true;put('execution',{...get(x.id),sendPhase:'coordinating'});await coordinator.begin(get(x.leadId),x.taskId,x.accountId);checkDraft(get(x.id));assertSend(get(x.id));if(isBlocked(get(x.leadId).userId))throw Error('该用户已停止触达');put('execution',{...get(x.id),sendPhase:'submitting',submittedAt:now(),nextSendAt:null,error:''});sent=true;const result=await request(x.kind==='reply'?'/api/v1/feeds/comment/reply':'/api/v1/feeds/comment',{feed_id:x.feedId,xsec_token:x.xsecToken,content:x.content,...(x.kind==='reply'?{comment_id:x.commentId,user_id:l.userId}:{})});updated=put('execution',{...get(x.id),status:'执行器报告成功',sendPhase:'submitted',finishedAt:now(),receipt:result});put('event',{id:randomUUID(),taskId:x.taskId,leadId:x.leadId,accountId:x.accountId,action:'评论提交回执',note:x.content,source:'本机执行器 · 页面校验，未独立确认归属',at:now()});}
+   catch(e){
+    const current=get(x.id),attempt=(current.preflightAttempts||0)+1;
+    const delay=automatic&&!sent&&!coordinating?preflightHold(e,attempt):0;
+    updated=put('execution',{...current,status:delay?'待发送':sent?'结果未知':'发送前失败',
+     finishedAt:now(),error:e.message,preflightAttempts:attempt,
+     nextSendAt:delay?new Date(Date.parse(now())+delay).toISOString():null,
+     releasePending:!sent&&!delay&&e.code!=='CONTACT_CONFLICT'});
+   }
    return sent?verifyPublication(updated):updated;
   }
   throw Error('执行器接口不存在');

@@ -34,7 +34,12 @@ function restoreNoteAuthors(all,put){
 export function installCollector({all,get,put,aiRoute,enqueueAnalysis,now,fetcher=fetch}){
  const config=()=>get('tikhub-config')||{id:'tikhub-config',apiKey:''};
  restoreNoteAuthors(all,put);
- for(const j of all('collection').filter(x=>x.status==='运行中'))put('collection',{...j,status:'已中断',error:'服务重启，可从已保存响应恢复；已入库数据保留'});
+ const retryable=error=>['TimeoutError','AbortError'].includes(error.name)||/HTTP (?:408|425|429|5\d\d)|fetch failed|ECONN|timeout/i.test(error.message);
+ const resumedAt=(failures=0)=>new Date(Date.parse(now())+Math.min(300000,30000*2**failures)).toISOString();
+ for(const j of all('collection').filter(x=>x.status==='运行中')){
+  put('collection',{...j,status:j.cancelRequested?'已停止':'已中断',
+   nextResumeAt:j.cancelRequested?null:now(),error:j.cancelRequested?'':'服务重启，等待从已保存响应继续'});
+ }
  async function run(job,key){
   job.notes=0;job.cachedNotes=0;
   const cached=all('raw').filter(r=>r.jobId===job.id);let replay=false;
@@ -47,6 +52,8 @@ export function installCollector({all,get,put,aiRoute,enqueueAnalysis,now,fetche
    try{const r=await fetcher(url,{headers:{Authorization:`Bearer ${key}`},signal:AbortSignal.timeout(45000)});if(!r.ok)throw Error(`TikHub HTTP ${r.status}`);
    const raw=await r.json();const parsed=payload(raw);put('raw',{id:randomUUID(),jobId:job.id,endpoint,params,at:now(),response:raw});put('check',{id:'tikhub-connection',success:true,at:now()});return parsed;}catch(e){put('check',{id:'tikhub-connection',success:false,at:now(),error:'数据接口调用失败，请联系管理员检查服务或额度'});throw e;}
   }
+  const associate=(lead,metadata={})=>put('lead',{...lead,...metadata,
+   collectionIds:[...new Set([...(lead.collectionIds||[]),lead.collectionId,job.id].filter(Boolean))]});
   async function add(item,note,kind,parent=''){
    if(get(job.id)?.cancelRequested)throw Error('已停止采集');
    const user=authorOf(item),userId=authorIdOf(item),noteAuthorId=authorIdOf(note);const source=item.comment_id||item.id||item.note_id;const content=kind==='note'?[item.title||item.display_title,item.desc||item.content].filter(Boolean).join('\n'):item.content||item.text;
@@ -54,7 +61,7 @@ export function installCollector({all,get,put,aiRoute,enqueueAnalysis,now,fetche
    if(job.commentersOnly&&(!noteAuthorId||userId===noteAuthorId)){job.skipped++;return}
    const sourceId=`xhs:${kind}:${source}`,existing=all('lead').find(l=>l.sourceId===sourceId);if(existing){if(!replay)job.duplicates++;const context=[note.title||note.display_title,note.desc,parent].filter(Boolean).join('\n');const changed=existing.content!==String(content)||existing.context!==context;
     if(changed&&existing.analysis)put('analysis-history',{id:randomUUID(),leadId:existing.id,analysis:existing.analysis,analyzedAt:existing.analyzedAt,replacedAt:now(),reason:'来源原文更新'});
-    put('lead',{...existing,content:String(content),context,collectionIds:[...new Set([...(existing.collectionIds||[]),existing.collectionId,job.id].filter(Boolean))],...(changed?{analysis:null,analyzedAt:null,reviewed:false,comment:'',commentVersion:null}:{}),sourcePublishedAt:existing.sourcePublishedAt||sourceTime(item),lastSeenAt:now(),xsecToken:note.xsec_token||note.xsecToken||existing.xsecToken,noteAuthorId:noteAuthorId||existing.noteAuthorId});if(changed&&enqueueAnalysis)enqueueAnalysis(existing.id,{force:true});return}
+    associate(existing,{content:String(content),context,...(changed?{analysis:null,analyzedAt:null,reviewed:false,comment:'',commentVersion:null}:{}),sourcePublishedAt:existing.sourcePublishedAt||sourceTime(item),lastSeenAt:now(),xsecToken:note.xsec_token||note.xsecToken||existing.xsecToken,noteAuthorId:noteAuthorId||existing.noteAuthorId});if(changed&&enqueueAnalysis)enqueueAnalysis(existing.id,{force:true});return}
    const l={id:randomUUID(),userId,name:user.nickname||user.nick_name||userId,sourceId,content:String(content),context:[note.title||note.display_title,note.desc,parent].filter(Boolean).join('\n'),url:`https://www.xiaohongshu.com/explore/${note.id||note.note_id}`,sourcePublishedAt:sourceTime(item),firstSeenAt:now(),createdAt:now(),status:'待处理',analysis:null,keyword:job.keyword,collectionId:job.id,feedId:String(note.id||note.note_id),xsecToken:note.xsec_token||note.xsecToken||'',commentId:kind==='comment'?String(source):'',sourceType:kind,noteAuthorId,collectionGoal:job.goal,excludeCriteria:job.exclude};put('lead',l);job.added++;save();
    if(job.autoAI&&enqueueAnalysis){const paused=(job.aiQueued||0)>=job.maxAI;enqueueAnalysis(l.id,{paused,reason:paused?'首批分析已入队，剩余原文按每日预算自动处理':''});if(!paused)job.aiQueued=(job.aiQueued||0)+1;save();return;}
    if(job.autoAI&&job.analyzed+job.aiErrors<job.maxAI){try{await aiRoute('POST','/api/ai',{scene:'classify',leadId:l.id});job.analyzed++}catch(e){job.aiErrors++;job.lastAIError=e.message}save()}
@@ -65,7 +72,16 @@ export function installCollector({all,get,put,aiRoute,enqueueAnalysis,now,fetche
     const d=await request('search_notes',{keyword:job.keyword,page,sort_type:job.sort,time_filter:job.timeFilter,note_type:job.noteType,search_id:searchId,search_session_id:sessionId});
     const list=Array.isArray(d)?d:d.items||d.notes;if(!Array.isArray(list))throw Error('搜索响应中未找到笔记列表，原始响应已保存');
     searchId=d.search_id||searchId;sessionId=d.search_session_id||sessionId;
-    for(const item of list){const note=item.note_card||item.note||item;const id=note.note_id||note.id||item.id;if(!id||seen.has(id)||job.notes>=job.maxNotes)continue;if(item.model_type&&item.model_type!=='note')continue;seen.add(id);note.id=id;note.xsec_token=note.xsec_token||item.xsec_token||item.xsecToken;job.notes++;const checkpoint=get('note-scan:'+id);if(job.incremental&&checkpoint&&checkpoint.jobId!==job.id&&checkpoint.commentSort===job.commentSort&&checkpoint.commentPages>=job.commentPages&&Date.parse(checkpoint.at)>Date.parse(now())-job.refreshHours*3600000){job.cachedNotes=(job.cachedNotes||0)+1;continue;}if(job.includeAuthors&&!job.commentersOnly)await add(note,note,'note');
+    for(const item of list){const note=item.note_card||item.note||item;const id=note.note_id||note.id||item.id;if(!id||seen.has(id)||job.notes>=job.maxNotes)continue;if(item.model_type&&item.model_type!=='note')continue;seen.add(id);note.id=id;note.xsec_token=note.xsec_token||item.xsec_token||item.xsecToken;job.notes++;const checkpoint=get('note-scan:'+id);if(job.incremental&&checkpoint&&checkpoint.jobId!==job.id&&checkpoint.commentSort===job.commentSort&&checkpoint.commentPages>=job.commentPages&&Date.parse(checkpoint.at)>Date.parse(now())-job.refreshHours*3600000){job.cachedNotes=(job.cachedNotes||0)+1;
+     const sourceIds=checkpoint.sourceIds&&new Set(checkpoint.sourceIds);
+     for(const lead of all('lead')){
+      const wasScanned=sourceIds?sourceIds.has(lead.id):lead.collectionId===checkpoint.jobId||lead.collectionIds?.includes(checkpoint.jobId);
+      if(lead.feedId===String(id)&&lead.sourceType==='comment'&&wasScanned){
+       associate(lead,{lastSeenAt:now(),xsecToken:note.xsec_token||lead.xsecToken,noteAuthorId:authorIdOf(note)||lead.noteAuthorId});
+       job.duplicates++;
+      }
+     }
+     continue;}if(job.includeAuthors&&!job.commentersOnly)await add(note,note,'note');
      let cursor='',index=0,pageArea='UNFOLDED';
      for(let cp=0;cp<job.commentPages;cp++){
       const comments=await request('get_note_comments',{note_id:id,cursor,index,pageArea,sort_strategy:job.commentSort});const rows=Array.isArray(comments)?comments:comments.comments;if(!Array.isArray(rows))throw Error('评论响应中未找到评论列表，原始响应已保存');
@@ -78,12 +94,17 @@ export function installCollector({all,get,put,aiRoute,enqueueAnalysis,now,fetche
     if(page<job.pages&&(!searchId||!sessionId))throw Error('缺少搜索分页标识，已停止翻页避免重复计费');
    }
    job.status = get(job.id)?.cancelRequested ? '已停止' : job.aiErrors ? '完成 · AI 部分失败' : '已完成';
+   job.nextResumeAt=null;
+   job.resumeFailures=0;
   } catch (error) {
    if (get(job.id)?.cancelRequested) {
+    job.nextResumeAt=null;
     job.status = '已停止';
    } else {
     job.status = job.added ? '部分完成' : '失败';
     job.error = error.message;
+    job.resumeFailures=(job.resumeFailures||0)+1;
+    job.nextResumeAt=retryable(error)&&job.resumeFailures<=3&&job.requests<job.maxRequests?resumedAt(job.resumeFailures):null;
    }
   } finally {
    job.finishedAt = now();
@@ -92,9 +113,18 @@ export function installCollector({all,get,put,aiRoute,enqueueAnalysis,now,fetche
  }
  return {
   state:()=>({tikhub:{hasKey:!!config().apiKey,lastCall:get('tikhub-connection')||null},collections:all('collection').map(j=>{const leads=all('lead').filter(l=>l.collectionId===j.id||l.collectionIds?.includes(j.id)),jobs=all('analysis-job').filter(a=>leads.some(l=>l.id===a.leadId));return {...j,autoAnalyzed:j.analyzed,analyzed:leads.filter(l=>l.analysis).length,pending:leads.filter(l=>!l.analysis).length,aiErrors:jobs.length?jobs.filter(a=>a.status==='失败'&&!get(a.leadId)?.analysis).length:j.aiErrors};})}),
+  async recover(){
+   if(!config().apiKey||all('collection').some(x=>x.status==='运行中'))return;
+   const job=all('collection').find(j=>{
+    const campaign=get('campaign:'+j.id);
+    return campaign&&!campaign.paused&&j.nextResumeAt&&!j.cancelRequested&&
+     ['已中断','部分完成','失败'].includes(j.status)&&j.requests<j.maxRequests&&Date.parse(j.nextResumeAt)<=Date.parse(now());
+   });
+   if(job)return this.route('/api/collect-resume',{id:job.id,automatic:true});
+  },
   async route(url,b){
    if(url==='/api/collect-extend'){const j=get(b.id);if(!j||!['已完成','完成 · AI 部分失败'].includes(j.status))throw Error('采集尚未完成');if(j.requests>=j.maxRequests||j.pages>=3)throw Error('补采达到预算或页数上限');put('collection',{...j,pages:j.pages+1,maxNotes:Math.min(100,j.maxNotes+10),status:'已中断'});return this.route('/api/collect-resume',{id:j.id});}
-   if(url==='/api/collect-resume'){const j=get(b.id),key=config().apiKey;if(!key)throw Error('请先配置 TikHub');if(!j||!['已中断','部分完成','失败','已停止'].includes(j.status))throw Error('该采集不能恢复');if(all('collection').some(x=>x.status==='运行中'))throw Error('已有采集运行中');if(j.requests>=j.maxRequests)throw Error('本轮请求预算已耗尽，请建立新计划');const commentersOnly=j.commentersOnly===true||!!get('campaign:'+j.id);const resumed=put('collection',{...j,commentersOnly,includeAuthors:!commentersOnly&&j.includeAuthors,status:'运行中',cancelRequested:false,error:'',finishedAt:null});setImmediate(()=>run(resumed,key));return {id:j.id};}
+   if(url==='/api/collect-resume'){const j=get(b.id),key=config().apiKey;if(!key)throw Error('请先配置 TikHub');if(!j||!['已中断','部分完成','失败','已停止'].includes(j.status))throw Error('该采集不能恢复');if(all('collection').some(x=>x.status==='运行中'))throw Error('已有采集运行中');if(j.requests>=j.maxRequests)throw Error('本轮请求预算已耗尽，请建立新计划');const commentersOnly=j.commentersOnly===true||!!get('campaign:'+j.id);const resumed=put('collection',{...j,commentersOnly,includeAuthors:!commentersOnly&&j.includeAuthors,status:'运行中',cancelRequested:false,error:'',finishedAt:null,nextResumeAt:null,resumeFailures:b.automatic?(j.resumeFailures||0):0});setImmediate(()=>run(resumed,key));return {id:j.id};}
    if(url==='/api/collect-stop'){const j=get(b.id);if(!j||j.status!=='运行中')throw Error('任务未在运行');put('collection',{...j,cancelRequested:true});return {ok:true}}
    if(url==='/api/tikhub/config'){const old=config();put('config',{id:'tikhub-config',apiKey:b.clearKey?'':String(b.apiKey||old.apiKey).trim()});return {ok:true}}
    if(url==='/api/collect'){

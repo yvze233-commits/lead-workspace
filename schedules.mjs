@@ -8,7 +8,7 @@ export function installSchedules({all,get,put,now,collector}){
   return put('collection-schedule',{...old,id:old?.id||randomUUID(),plan,intervalMinutes,enabled:b.enabled===true,nextRunAt:old?.nextRunAt||now(),updatedAt:now()});
  },async tick(){if(busy)return;busy=true;try{
   if(all('collection').some(j=>j.status==='运行中'))return;
-  const s=all('collection-schedule').filter(s=>s.enabled&&Date.parse(s.nextRunAt)<=Date.parse(now())).sort((a,b)=>a.nextRunAt.localeCompare(b.nextRunAt))[0];if(!s)return;
+  const s=all('collection-schedule').filter(s=>s.enabled&&(!Number.isFinite(Date.parse(s.nextRunAt))||Date.parse(s.nextRunAt)<=Date.parse(now()))).sort((a,b)=>String(a.nextRunAt||'').localeCompare(String(b.nextRunAt||'')))[0];if(!s)return;
   // Reserve the next slot before dispatch. Restart never replays missed intervals in a burst.
   put('collection-schedule',{...s,nextRunAt:new Date(Date.parse(now())+s.intervalMinutes*60000).toISOString(),lastRunAt:now()});
   try{const r=await collector.route('/api/collect',s.plan);put('collection-schedule',{...get(s.id),lastCollectionId:r.id,error:'',dispatchFailures:0});}catch(e){put('collection-schedule',{...get(s.id),error:e.message,dispatchFailures:(s.dispatchFailures||0)+1,nextRunAt:new Date(Date.parse(now())+Math.min(s.intervalMinutes*60000,60000*2**Math.min((s.dispatchFailures||0)+1,8))).toISOString()});}

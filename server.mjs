@@ -19,6 +19,7 @@ import {installExecutor} from './executor.mjs';
 import {readIndependentReply} from './independent-verification.mjs';
 import {capabilities,validatePlan} from './collection-plan.mjs';
 import {installCollector} from './collector.mjs';
+import packageInfo from './package.json' with {type:'json'};
 import http from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync,readFileSync,readdirSync,statSync } from 'node:fs';
@@ -33,7 +34,7 @@ const all=kind=>db.prepare('SELECT body FROM records WHERE kind=?').all(kind).ma
 const get=id=>{const r=db.prepare('SELECT body FROM records WHERE id=?').get(id);return r?JSON.parse(r.body):null};
 const put=(kind,x)=>{db.prepare('INSERT INTO records VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body').run(x.id,kind,JSON.stringify(x));return x};
 db.exec('CREATE INDEX IF NOT EXISTS records_kind ON records(kind)');
-bootstrapConfig({root,get,put});
+if(process.env.NODE_ENV!=='test')bootstrapConfig({root,get,put});
 const startedAt=new Date().toISOString();
 function health(){let backups=[];try{backups=readdirSync(path.join(dir,'backups')).filter(f=>f.endsWith('.db')).sort().map(f=>({name:f,bytes:statSync(path.join(dir,'backups',f)).size}));}catch{}return {startedAt,uptimeSeconds:Math.floor(process.uptime()),backups,queues:{analysis:all('analysis-job').reduce((a,j)=>(a[j.status]=(a[j.status]||0)+1,a),{}),collections:all('collection').filter(j=>j.status==='运行中').length,followups:all('followup').filter(j=>j.status==='待处理').length},capabilities:{accountHistory:false,privateMessages:false,trackedComments:true,incrementalSync:true}};}
 const now=()=>new Date().toISOString();
@@ -68,8 +69,8 @@ const executor=installExecutor({all,get,put,now,isBlocked,coordinator,managedCon
 const analysisQueue=installAnalysisQueue({all,get,put,now,autoBacklog:true,eligible:lead=>campaigns.eligible(lead),configured:()=>!!(settings().apiKey&&settings().model),analyze:leadId=>route('POST','/api/ai',{leadId,scene:'classify',fromQueue:true})});
 if(process.env.NODE_ENV!=='test')setInterval(()=>analysisQueue.tick().catch(()=>{}),15000).unref();
 const collector=installCollector({all,get,put,enqueueAnalysis:(id,options)=>analysisQueue.enqueue(id,{...options,automatic:true}),aiRoute:(...args)=>route(...args),now});
-const campaigns=installCampaigns({all,get,put,now,collector});
-if(process.env.NODE_ENV!=='test')setInterval(()=>campaigns.tick().catch(e=>console.error('任务补采失败：'+e.message)),15000).unref();
+const campaigns=installCampaigns({all,get,put,now,collector,isBlocked});
+if(process.env.NODE_ENV!=='test')setInterval(()=>collector.recover().then(()=>campaigns.tick()).catch(e=>console.error('采集恢复或补采失败：'+e.message)),15000).unref();
 const schedules=installSchedules({all,get,put,now,collector:{route:(_url,b)=>campaigns.start(b)}});
 if(process.env.NODE_ENV!=='test')setInterval(()=>schedules.tick().catch(()=>{}),15000).unref();
 const automation=installAutomation({all,get,put,now,executor});
@@ -88,7 +89,7 @@ if(process.env.NODE_ENV!=='test')setInterval(()=>executor.maintain().catch(()=>{
 const autoReview=installAutoReview({all,get,put,now,review:async x=>{const result=await ai('audit',{content:x.content,lead:get(x.leadId),instruction:commentInstruction});return {...JSON.parse(result.content.replace(/^```(?:json)?\s*|\s*```$/g,'')),model:result.model};}});
 if(process.env.NODE_ENV!=='test')setInterval(()=>autoReview.tick().catch(()=>{}),15000).unref();
 const automatic={automatic:true};
-const workflow=installWorkflow({all,get,put,now,isBlocked,canPrepare:campaigns.canPrepare,eligible:campaigns.eligible,draft:(leadId,accountId)=>route('POST','/api/ai',{leadId,scene:'comment'},{...automatic,commentAccountId:accountId}),prepare:b=>executor.route('/api/executor/prepare',b,automatic),publish:id=>executor.route('/api/executor/send',{id},automatic)});
+const workflow=installWorkflow({all,get,put,now,isBlocked,canPrepare:campaigns.canPrepare,eligible:campaigns.eligible,selectCampaign:campaigns.selectCampaign,draft:(leadId,accountId)=>route('POST','/api/ai',{leadId,scene:'comment'},{...automatic,commentAccountId:accountId}),prepare:b=>executor.route('/api/executor/prepare',b,automatic),publish:id=>executor.route('/api/executor/send',{id},automatic)});
 
 function bindLogin(login,operator){
  must(login.connected&&login.loggedIn&&login.platformId,'尚未读取到真实登录账号，请先扫码再检查登录');
@@ -157,8 +158,8 @@ async function route(method,url,b,{automatic:automaticComment=false,commentAccou
  if(method==='POST'&&url.startsWith('/api/executor/'))return executor.route(url,b);
  if(method==='POST'&&url==='/api/collection-plan'){must(typeof b.goal==='string'&&b.goal.trim()&&b.goal.length<=2000,'请输入不超过2000字的目标');const result=await ai('plan',{goal:b.goal,capabilities});let parsed;try{parsed=JSON.parse(result.content.replace(/^```(?:json)?\s*|\s*```$/g,''))}catch{throw Error('AI计划格式错误，请重试')}const plan={...validatePlan(parsed),includeAuthors:false};put('plan',{id:randomUUID(),...plan,model:result.model,at:result.at});return {plan,capabilities}}
  if(method==='POST'&&(url==='/api/collect'||url==='/api/collect-stop'||url==='/api/collect-resume'||url==='/api/tikhub/config'))return collector.route(url,b);
- if(method==='GET'&&url==='/api/health')return {app:'tikhub-leads',version:'2.0.5',workspace:root};
- if(method==='GET'&&url==='/api/state'){const s=settings();feedback.sync();return {version:'2.0.5',...campaigns.state(),health:health(),...feedback.state(),...schedules.state(),...workflow.state(),...automation.state(),...reporting.state(),customers:customers.state(),...executor.state(),...collector.state(),analysisConfig:analysisQueue.configuration(),analysisJobs:analysisQueue.state(),analysisHistory:all('analysis-history'),metrics:metrics({leads:all('lead'),events:all('event'),accounts:all('account'),executions:all('execution')}),leads:all('lead'),accounts:all('account'),tasks:all('task'),events:all('event'),calls:all('calls'),settings:{...s,apiKey:undefined,hasKey:!!s.apiKey}}}
+if(method==='GET'&&url==='/api/health')return {app:'tikhub-leads',version:packageInfo.version,workspace:root};
+if(method==='GET'&&url==='/api/state'){const s=settings();feedback.sync();return {version:packageInfo.version,...campaigns.state(),health:health(),...feedback.state(),...schedules.state(),...workflow.state(),...automation.state(),...reporting.state(),customers:customers.state(),...executor.state(),...collector.state(),analysisConfig:analysisQueue.configuration(),analysisJobs:analysisQueue.state(),analysisHistory:all('analysis-history'),metrics:metrics({leads:all('lead'),events:all('event'),accounts:all('account'),executions:all('execution')}),leads:all('lead'),accounts:all('account'),tasks:all('task'),events:all('event'),calls:all('calls'),settings:{...s,apiKey:undefined,hasKey:!!s.apiKey}}}
  if(method==='POST'&&url==='/api/settings'){const old=settings();must(typeof b.baseUrl==='string'&&typeof b.model==='string','缺少模型配置');const u=new URL(b.baseUrl);must(['http:','https:'].includes(u.protocol),'接口地址无效');put('settings',{id:'settings',baseUrl:b.baseUrl,model:b.model,business:String(b.business||''),apiKey:b.clearKey?'':b.apiKey||old.apiKey});return {ok:true}}
  if(method==='POST'&&url==='/api/leads'){const rows=Array.isArray(b)?b:[b];must(rows.length<=500,'每批最多 500 条');for(const x of rows)must(x.userId&&x.content&&x.sourceId,'每条线索需要用户ID、来源ID和原文');let added=0;for(const x of rows){if(all('lead').some(l=>l.sourceId===String(x.sourceId)))continue;put('lead',{id:randomUUID(),userId:String(x.userId),name:String(x.name||x.userId),sourceId:String(x.sourceId),content:String(x.content),context:String(x.context||''),url:String(x.url||''),createdAt:now(),status:'待处理',analysis:null});added++}return {added}}
  if(method==='POST'&&url==='/api/accounts'){must(b.operator&&b.platformId,'请填写运营和平台账号ID');must(!all('account').some(x=>x.platformId===b.platformId),'该账号已登记');return put('account',{id:randomUUID(),operator:b.operator,platformId:b.platformId,name:b.name||b.platformId,status:'已登记 · 登录待验证'})}
