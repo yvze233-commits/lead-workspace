@@ -142,16 +142,16 @@ function navIcon(key){
 
 function renderNavigation(){
  const navItems=[
-  ['collect','获客任务',['collect','overview'],(state.campaigns||[]).length],
-  ['customers','客户与原文',['customers','sources','leads'],(state.customers||[]).length||(state.leads||[]).length],
-  ['deliveries','评论与互动',['deliveries','feedback','executor','tasks'],(state.followups||[]).filter(x=>x.status==='待处理').length||(state.executions||[]).length],
-  ['automation','系统设置',['automation','accounts','ai','health','reports','sync'],0]
+  ['collect','获客任务','AI 规划与漏斗',['collect','overview'],(state.campaigns||[]).length,'indigo'],
+  ['customers','客户与原文','意向分级与原话',['customers','sources','leads'],(state.customers||[]).length||(state.leads||[]).length,'emerald'],
+  ['deliveries','评论与互动','核验与回复收件箱',['deliveries','feedback','executor','tasks'],(state.followups||[]).filter(x=>x.status==='待处理').length||(state.executions||[]).length,'rose'],
+  ['automation','系统设置','规则、账号与引擎',['automation','accounts','ai','health','reports','sync'],0,'amber']
  ];
  const nav=$('#nav');
  const navScrollTop=nav?.scrollTop||0;
- nav.innerHTML='<section class="nav-section">'+navItems.map(([key,label,matches,count])=>{
+ nav.innerHTML='<section class="nav-section">'+navItems.map(([key,label,desc,matches,count,theme])=>{
   const active=matches.includes(page);
-  return '<button data-page="'+key+'" title="'+label+'" '+(active?'aria-current="page"':'')+' class="'+(active?'active':'')+'">'+navIcon(key)+'<span class="nav-label">'+label+'</span>'+(count?'<span class="nav-count">'+count+'</span>':'')+'</button>';
+  return '<button data-page="'+key+'" data-theme="'+theme+'" title="'+label+'" '+(active?'aria-current="page"':'')+' class="orb-btn '+(active?'active':'')+'"><span class="orb-cube"><span class="orb-shine"></span>'+navIcon(key)+'</span><span class="nav-label orb-tooltip"><b>'+label+'</b><small>'+desc+'</small></span>'+(count?'<span class="nav-count">'+count+'</span>':'')+'</button>';
  }).join('')+'</section>';
  nav.scrollTop=navScrollTop;
  $('#nav').querySelectorAll('[data-page]').forEach(b=>b.addEventListener('click',()=>{
@@ -174,7 +174,7 @@ function customerAnalysisStatus(c){
 
 function customerAnalysisLabel(a){
  if(a?.value==='待复核')return '证据不足 · 待复核';
- return a?esc(a.intent==='未知'?'意向未知':a.intent+'意向')+' · '+esc(a.value):'尚未分析';
+ return a?[a.intent==='未知'?'意向未知':a.intent+'意向',a.value].filter(Boolean).map(esc).join(' · '):'尚未分析';
 }
 
 function originalNoteUrl(row){
@@ -284,7 +284,25 @@ function productDataPage(kind){
  const rows=all.filter(x=>(!records||(!dashboardExecutionId||x.id===dashboardExecutionId)&&(!executionScope||(state.campaigns||[]).find(c=>c.id===executionScope)?.executionIds?.includes(x.id)))&&(sources||records||!campaignScope||(x.signals||[]).some(l=>l.collectionId===campaignScope||l.collectionIds?.includes(campaignScope)))&&(!productSearch||[x.name,x.keyword,records?(state.leads||[]).find(l=>l.id===x.leadId)?.name:'',text(x)].join(' ').toLowerCase().includes(productSearch.toLowerCase()))&&(!productStatus||status(x)===productStatus));
  const heading=sources?'采集数据':records?'发布记录':'客户工作台';
  const descriptions=sources?'保留评论原话、所属笔记和采集来源。':records?'每次提交单独记录。':'先看客户需求和跟进阶段。';
- return title(heading,descriptions)+(records&&(executionScope||dashboardExecutionId)?'<div class="scope-banner"><span>当前仅显示选定任务或记录</span><button data-page="deliveries">查看全部发布</button></div>':'')+(!sources&&!records&&campaignScope?'<div class="scope-banner"><span>当前仅显示本轮任务客户</span><button data-clear-customer-scope>查看全部客户</button></div>':'')+'<div class="product-toolbar"><form id="product-filter"><input name="query" aria-label="搜索原文或用户" placeholder="搜索昵称、关键词或原话…" value="'+esc(productSearch)+'"><select name="status" aria-label="筛选状态"><option value="">全部状态</option>'+[...new Set(all.map(status))].map(s=>'<option '+(s===productStatus?'selected':'')+'>'+esc(s)+'</option>').join('')+'</select><button>筛选</button>'+(productSearch||productStatus?'<button type="button" data-reset-product-filter>重置</button>':'')+'</form><div class="toolbar-meta">'+(!sources&&!records?'<button class="primary" data-analyze-customers>分析未判断客户</button>':'')+'<span class="record-total">共 <b>'+rows.length+'</b> 条</span></div></div>'+dataRecordList(kind,rows.slice(0,productLimit))+(rows.length>productLimit?'<button class="load-more" data-product-more>继续显示 50 条</button>':'')+(sources?collectionRegister():'');
+ const kpis=sources?[
+  ['累计原文信号',all.length,'#6366f1'],
+  ['可跟进高价值',all.filter(l=>l.analysis?.value==='可跟进').length,'#10b981'],
+  ['待 AI 分析',all.filter(l=>!l.analysis).length,'#f59e0b'],
+  ['已排除水词/非目标',all.filter(l=>l.analysis?.value==='无效').length,'#94a3b8']
+ ]:records?[
+  ['累计提交评论',all.length,'#6366f1'],
+  ['平台核验成功',all.filter(x=>x.status==='已核验成功').length,'#10b981'],
+  ['自动回读核验中',all.filter(x=>['结果未知','执行器报告成功'].includes(x.status)&&!x.verificationClosedAt).length,'#f59e0b'],
+  ['待发送草稿',all.filter(x=>x.status==='待发送').length,'#ec4899']
+ ]:[
+  ['去重客户总数',all.length,'#6366f1'],
+  ['高意向可跟进',all.filter(c=>customerSignal(c)?.analysis?.value==='可跟进').length,'#10b981'],
+  ['已触达 / 已回复',all.filter(c=>['已触达','已回复','有效咨询','预约试听','已成交'].includes(c.stage)).length,'#ec4899'],
+  ['待 AI 判断',all.filter(c=>!customerSignal(c)?.analysis).length,'#f59e0b']
+ ];
+ const totalKpi=Math.max(1,all.length);
+ const ribbon='<div class="data-kpi-ribbon">'+kpis.map(([k,v,c])=>'<div class="kpi-tile" style="--tile-color:'+c+'"><div class="kpi-top"><span>'+k+'</span><strong>'+v+'</strong></div><div class="kpi-bar"><i style="width:'+Math.min(100,Math.max(v?10:3,Math.round(v/totalKpi*100)))+'%;background:'+c+'"></i></div></div>').join('')+'</div>';
+ return title(heading,descriptions)+ribbon+(records&&(executionScope||dashboardExecutionId)?'<div class="scope-banner"><span>当前仅显示选定任务或记录</span><button data-page="deliveries">查看全部发布</button></div>':'')+(!sources&&!records&&campaignScope?'<div class="scope-banner"><span>当前仅显示本轮任务客户</span><button data-clear-customer-scope>查看全部客户</button></div>':'')+'<div class="product-toolbar"><form id="product-filter"><input name="query" aria-label="搜索原文或用户" placeholder="搜索昵称、关键词或原话…" value="'+esc(productSearch)+'"><select name="status" aria-label="筛选状态"><option value="">全部状态</option>'+[...new Set(all.map(status))].map(s=>'<option '+(s===productStatus?'selected':'')+'>'+esc(s)+'</option>').join('')+'</select><button>筛选</button>'+(productSearch||productStatus?'<button type="button" data-reset-product-filter>重置</button>':'')+'</form><div class="toolbar-meta">'+(!sources&&!records?'<button class="primary" data-analyze-customers>分析未判断客户</button>':'')+'<span class="record-total">共 <b>'+rows.length+'</b> 条</span></div></div>'+dataRecordList(kind,rows.slice(0,productLimit))+(rows.length>productLimit?'<button class="load-more" data-product-more>继续显示 50 条</button>':'')+(sources?collectionRegister():'');
 }
 function productHome(){const xs=state.executions||[],jobs=state.campaigns||[],pending=(state.followups||[]).filter(x=>x.status==='待处理'),unresolved=xs.filter(x=>['结果未知','执行器报告成功'].includes(x.status));return title('工作台','累计运行指标与近期任务表')+'<div class="product-summary">'+[['待跟进',pending.length,'feedback'],['结果待确认',unresolved.length,'deliveries'],['已核验匹配',xs.filter(x=>x.status==='已核验成功'&&x.lastCommentVisible!==false).length,'deliveries'],['采集原文',(state.leads||[]).length,'sources']].map(([label,n,p])=>'<button data-page="'+p+'"><small>'+label+'</small><strong>'+n+'</strong><span>查看 →</span></button>').join('')+'</div><div class="register-heading"><h2>最近任务</h2><button class="primary" data-page="collect">＋ 新建任务</button></div>'+productTable(['任务关键词 / 目标','状态','已核验 / 目标','操作'],jobs.slice().sort((a,b)=>String(b.createdAt||'').localeCompare(String(a.createdAt||''))).slice(0,10).map(j=>'<tr><td><b>'+esc(j.keyword)+'</b> <small>'+esc(j.goal)+'</small></td><td><span class="state-chip '+(j.status==='目标已完成'?'state-success':j.paused?'state-warning':'state-neutral')+'">'+esc(j.status)+'</span></td><td class="cell-mono"><strong>'+j.verified+'</strong> / '+(j.targetCount||'未设')+'</td><td><div class="record-row-actions"><button data-campaign-review="'+esc(j.id)+'">评论</button><button data-campaign-customers="'+esc(j.id)+'">客户</button></div></td></tr>'));}
 document.addEventListener('submit',e=>{if(e.target.id!=='product-filter')return;e.preventDefault();const f=new FormData(e.target);productSearch=String(f.get('query')||'');productStatus=String(f.get('status')||'');productLimit=50;render();});
