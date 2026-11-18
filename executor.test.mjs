@@ -8,6 +8,8 @@ test('评论规则只陈述亲历，入门问题允许起步建议，禁止主�
  const experience='我现在跟着一位早稻田的老师学日语。';
  assert.doesNotThrow(()=>assertCommentStyle('找到了！'+experience,{automatic:true,experience,leadContent:'宝宝你最后找到了吗，我也想找个班'}));
  assert.doesNotThrow(()=>assertCommentStyle('零基础先把五十音和发音练准，我现在跟着一位早稻田的老师学日语。',{automatic:true,experience,leadContent:'怎么开始学日语呢'}));
+ const rich='我系统学过日语；我现在跟着一位早稻田的老师学日语；我刚开始也乱学；目前学得还挺顺';
+ assert.doesNotThrow(()=>assertCommentStyle('找到了！我现在跟着一位早稻田的老师学日语，目前学得还挺顺。',{automatic:true,experience:rich,leadContent:'宝宝你最后找到了吗，我也想找个班'}));
  assert.throws(()=>assertCommentStyle('我现在跟着一位早稻田的老师学日语，推荐给你。',{automatic:true,experience,leadContent:'求推荐线上课'}),/推销/);
  assert.throws(()=>assertCommentStyle('我现在跟着一位早稻田的老师学日语，先看课程安排。',{automatic:true,experience,leadContent:'求推荐线上课'}),/起步建议/);
 });
