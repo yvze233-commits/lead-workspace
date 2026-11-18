@@ -56,7 +56,9 @@ const promotion=/推给你|推荐给你|给你推荐|我推荐|推荐你|介绍�
 const serviceTone=/暂时没有可报|暂无报价|具体条目|方便的话说下|别光|你得|先确定|报名前问清|[？?]$/;
 const advice=/建议|先练|前两周|你可以先|先看|先问|再选|起步|先把|先花|先从|千万别|别直接|最好先/;
 const howToStartAsk=/怎么开始|如何开始|从哪(?:里)?开始|零基础|入门|怎么学|如何学|小白|没基础/;
-const foundAsk=/找到了吗|最后找到|找到没|定了吗|报了吗|选好了吗|后来呢/;
+const foundAsk=/找到了吗|最后找到|找到没|定了吗|报(?:班|课)?了吗|选好了吗|后来呢|求推|求指路|有.{0,6}(?:推荐|靠谱)|想找.{0,6}(?:班|课|老师|机构)|还在纠结|哪个好/;
+const foundOpener=/^(?:(?:宝|姐妹)[，,！!]?)?(?:我?(?:刚|也)?(?:定下来|找到|选好|定)(?:啦|了)?(?:姐妹|宝)?(?:没多久)?)/u;
+const empathyClause=/^(?:(?:宝|姐妹)[，,！!]?)?(?:太懂|真的太懂|我?(?:当初|之前|那时候)?也(?:是)?(?:挑花眼|看花眼|纠结|头大|迷茫))(?:了|啦|过)?$/u;
 // 高风险事实：出现即要求 commentExperience 中有同样的说法。
 const hardFacts=[
  /早稻田|东大|東大|东京大学|京大|京都大学|庆应|慶應|阪大|大阪大学|名校|海归|留学|日本人|外教|母语|毕业/gu,
@@ -68,11 +70,11 @@ const hardFacts=[
 ];
 // 自述或评价自己老师/机构的分句，必须能在 commentExperience 中找到依据；中性提及老师不算。
 const personalClause=/我|本人|咱|跟(?:了|着|的)|(?:老师|机构).{0,6}(?:带得|带我|教得|对路|靠谱|专业)|比.{0,4}(?:机构|老师)/;
-const filler=/我|自己|现在|目前|也|就|都|还|真的|其实|当时|后来|之前|总算|感觉|的|了|着|呀|啦|哈/g;
+const filler=/我|自己|现在|目前|当初|那时候|也|是|就|都|还|真的|特别|挺|很|其实|当时|后来|之前|总算|感觉|帮|的|了|着|呀|啦|哈/g;
 const ratio=(part,whole)=>{if(!part.size)return 1;let hit=0;for(const g of part)if(whole.has(g))hit++;return hit/part.size;};
 const chars=value=>new Set([...compact(value).replace(/[\p{P}\p{S}]/gu,'')]);
-// 换说法容忍：字组大面积重合，或字组部分重合且几乎每个字都出自亲历。
-const grounded=(clause,source)=>{const c=clause.replace(filler,''),s=source.replace(filler,'');const pairs=ratio(bigrams(c),bigrams(s));return pairs>=0.6||(pairs>=0.35&&ratio(chars(c),chars(s))>=0.9);};
+// 换说法容忍：字组大面积重合，或字组部分重合且主要用字都出自亲历。
+const grounded=(clause,source)=>{const c=clause.replace(filler,''),s=source.replace(filler,'');const pairs=ratio(bigrams(c),bigrams(s));return pairs>=0.55||(pairs>=0.3&&ratio(chars(c),chars(s))>=0.85);};
 
 export function assertCommentStyle(content,{automatic=false,experience='',leadContent='',recent=[]}={}){
  const text=compact(content);
@@ -89,11 +91,12 @@ export function assertCommentStyle(content,{automatic=false,experience='',leadCo
   if(!exp.includes(token))throw Error(`自动回复只能使用当前账号已确认的个人经历（未确认：${token}）`);
  const asksFound=foundAsk.test(lead);
  for(let clause of text.split(/[，,。！!~～…；;、]+/u).filter(Boolean)){
-  if(asksFound)clause=clause.replace(/^(?:宝|姐妹)?我?刚(?:定下来|找到|选好|定)(?:没多久)?/u,'');
+  if(asksFound)clause=clause.replace(foundOpener,'');
+  if(!clause||empathyClause.test(clause))continue;
   if(advice.test(clause)&&howToStartAsk.test(lead)&&!/我|本人|咱/.test(clause))continue;
   if(!personalClause.test(clause))continue;
   if(!exp||!grounded(clause,exp))throw Error('自动回复只能使用当前账号已确认的个人经历');
  }
- if(!asksFound&&/^(?:宝|姐妹)?[，,]?(?:找到了|定啦)/.test(text))throw Error('对方没有问是否找到，不要用“找到了/定啦”开头');
+ if(!asksFound&&/^(?:(?:宝|姐妹)[，,！!]?)?(?:找到了|找到啦|定啦)/.test(text))throw Error('对方没有问是否找到，不要用“找到了/定啦”开头');
  for(const previous of recent)if(similarity(text,previous)>=0.75)throw Error('与当前账号近期评论过于相似，请换个开头和说法');
 }

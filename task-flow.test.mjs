@@ -42,4 +42,18 @@ test('原文时间解析与采集时间分离，缺失日期保持未知',()=>{
 
 test('候选耗尽自动补采，预算、暂停和并发限制有效',async()=>{const d=fixture();let calls=0;const c=installCampaigns({...d,collector:{route:async()=>{calls++;}}});d.put('config',{id:'workflow-config',enabled:true});d.put('collection',{id:'c',status:'已完成',pages:1,requests:2,maxRequests:10});d.put('campaign',{id:'campaign:c',collectionId:'c',autoTopUp:true,targetCount:3});await Promise.all([c.tick(),c.tick()]);assert.equal(calls,1);d.put('collection',{...d.get('c'),requests:10});await c.tick();assert.equal(calls,1);d.put('collection',{...d.get('c'),requests:2});d.put('campaign',{...d.get('campaign:c'),paused:true});await c.tick();assert.equal(calls,1);});
 test('补采不会被失败分析或已停止客户永久阻塞',async()=>{const d=fixture();let calls=0;const c=installCampaigns({...d,isBlocked:id=>id==='blocked',collector:{route:async()=>{calls++;}}});d.put('config',{id:'workflow-config',enabled:true});d.put('collection',{id:'c',status:'已完成',pages:1,requests:2,maxRequests:10});d.put('campaign',{id:'campaign:c',collectionId:'c',autoTopUp:true,targetCount:3});for(const [id,userId] of [['failed','failed'],['blocked','blocked']]){d.put('lead',{id,userId,collectionId:'c',sourceType:'comment',content:'求推荐日语班',analysis:id==='failed'?null:{value:'可跟进',intent:'高',demandType:'寻找机构'}});}d.put('analysis-job',{id:'analysis:failed',leadId:'failed',status:'失败'});await c.tick();assert.equal(calls,1);});
-test('口语询价通过意向门槛，普通感叹不会绕过AI判断',async()=>{const {hasCourseIntent}=await import('./contact-policy.mjs');assert.equal(hasCourseIntent({content:'好多钱哦',analysis:{value:'可跟进',intent:'高',demandType:'费用试听'}}),true);assert.equal(hasCourseIntent({content:'好多钱哦',analysis:{value:'无效',intent:'无',demandType:'非目标'}}),false);});
+test('口语询价通过意向门槛，普通感叹不会绕过AI判断',async()=>{const {hasCourseIntent,isLowValueComment,leadPriorityScore}=await import('./contact-policy.mjs');assert.equal(hasCourseIntent({content:'好多钱哦',analysis:{value:'可跟进',intent:'高',demandType:'费用试听'}}),true);assert.equal(hasCourseIntent({content:'好多钱哦',analysis:{value:'无效',intent:'无',demandType:'非目标'}}),false);
+ assert.equal(hasCourseIntent({content:'姐妹跟的哪个老师呀，想找人带',analysis:{value:'可跟进',intent:'高',demandType:'寻找机构',identity:'潜在学员'}}),true);
+ assert.equal(hasCourseIntent({content:'有没有靠谱的一对一私教',analysis:{value:'可跟进',intent:'高',demandType:'寻找机构',identity:'潜在学员'}}),true);
+ assert.equal(hasCourseIntent({content:'求推荐日语老师',analysis:{value:'可跟进',intent:'高',demandType:'寻找机构',identity:'老师机构'}}),false);
+ assert.equal(hasCourseIntent({content:'我已经报了早道，还不错',analysis:{value:'可跟进',intent:'高',demandType:'寻找机构',identity:'潜在学员'}}),false);
+ assert.equal(isLowValueComment('[泣不成声R][飞吻R]'),true);
+ assert.equal(isLowValueComment('蹲一个'),true);
+ assert.equal(isLowValueComment('求一份电子版资料谢谢'),true);
+ assert.equal(isLowValueComment('出二手日语网课剩余课时'),true);
+ assert.equal(isLowValueComment('姐妹跟的哪个老师呀'),false);
+ const now='2026-11-18T06:00:00Z';
+ const freshHigh={content:'求推荐日语老师',sourcePublishedAt:'2026-11-18T04:00:00Z',analysis:{value:'可跟进',intent:'高',demandType:'寻找机构',identity:'潜在学员'}};
+ const staleMedium={content:'多少钱',sourcePublishedAt:'2026-09-01T04:00:00Z',analysis:{value:'可跟进',intent:'中',demandType:'费用试听',identity:'潜在学员'}};
+ assert.ok(leadPriorityScore(freshHigh,now)>leadPriorityScore(staleMedium,now));
+});

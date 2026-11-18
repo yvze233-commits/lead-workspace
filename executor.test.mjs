@@ -26,6 +26,9 @@ test('运营示范话术全部放行，越界事实、错场景建议、问句�
   '太懂这种没头绪的感觉了！建议前两周专攻五十音和纠音，我自己跟着一位早稻田的老师把基础打牢的，比自己瞎啃省力太多了。',
   '先花一两周把五十音啃下来，有人带一遍纠发音会快很多。我现在跟的早稻田老师带入门挺细的，可以先从发音开始练~'
  ])assert.doesNotThrow(()=>assertCommentStyle(text,{automatic:true,experience,leadContent:start}),text);
+ assert.doesNotThrow(()=>assertCommentStyle('宝我定下来啦，跟了一位早稻田毕业的老师，专门带零基础挺有耐心的，帮我把发音顺了一遍，基础打牢后轻松多了~',{automatic:true,experience,leadContent:'求推荐宝子，有靠谱的日语老师吗'}));
+ assert.doesNotThrow(()=>assertCommentStyle('姐妹太懂这种纠结了！我当初也看花眼，后来跟了一位早稻田毕业的老师把发音顺了一遍，专门带零基础特别有耐心，打牢基础后轻松多啦~',{automatic:true,experience,leadContent:'冲鸭和早道哪个好呀，还在纠结报哪家'}));
+ assert.doesNotThrow(()=>assertCommentStyle('定啦！之前自学背五十音老忘，后来找了位留日回来的老师带入门，纠音挺细的还会带着练口语，目前刚把基础顺下来~',{automatic:true,experience:'之前自学背五十音老忘；后来找了位留日回来的老师带入门；老师纠音很细，还会带着练口语；目前刚把基础顺下来',leadContent:'宝你最后报班了吗？我也零基础想找个老师带'}));
  const reject=(text,lead,pattern,recent=[])=>assert.throws(()=>assertCommentStyle(text,{automatic:true,experience,leadContent:lead,recent}),pattern,text);
  reject('找到了！跟着一位早稻田的老师，三个月就考过N2了。',found,/个人经历/);
  reject('定啦，现在跟一位外教老师在学，挺有耐心的。',found,/个人经历/);

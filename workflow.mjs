@@ -1,4 +1,4 @@
-import {evidenceVersion,hasCourseIntent,isCommentReplyTarget} from './contact-policy.mjs';
+import {evidenceVersion,hasCourseIntent,isCommentReplyTarget,leadPriorityScore} from './contact-policy.mjs';
 import {commentProfile,experienceMaxLength} from './comment-style.mjs';
 import {randomUUID} from 'node:crypto';
 export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,publish,canPrepare=()=>true,eligible=()=>true,selectCampaign=()=>undefined}) {
@@ -29,7 +29,7 @@ export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,publish
   reconcile();if(running||!config().enabled)return;running=true;
   try{
    for(const x of all('execution').filter(x=>x.autoPublish&&x.status==='待发送'))await publishPrepared(x);
-   for(const lead of all('lead').filter(l=>isCommentReplyTarget(l)&&hasCourseIntent(l))){
+   for(const lead of all('lead').filter(l=>isCommentReplyTarget(l)&&hasCourseIntent(l)).sort((a,b)=>leadPriorityScore(b,now())-leadPriorityScore(a,now()))){
     if(!config().enabled)break;
     const id='workflow:'+lead.userId,old=get(id);
     if(isBlocked(lead.userId)||get('customer:'+lead.userId)?.stage==='已流失'||['待审核','等待自动发布','已准备','已跳过','已触达','等待核验','发送中'].includes(old?.status))continue;
