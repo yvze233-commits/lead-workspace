@@ -66,12 +66,12 @@ const badge=s=>`<span class="state-chip ${statusTone(s)}">${esc(s||'未记录')}
 
 function setupNotice(){
  const missing=[];
- if(!state.settings?.hasKey||!state.settings?.model)missing.push('AI 未配置');
- if(!state.tikhub?.hasKey)missing.push('TikHub 未配置');
- if(!state.workflow?.enabled||!state.workflow?.accountId)missing.push('自动发布未启用');
- if(!state.executor?.lastCheck?.loggedIn)missing.push('小红书未扫码');
- if(!missing.length)return '';
- return `<div class="setup-pill-bar" role="status"><span class="state-chip state-warning">待就绪 ${missing.length} 项：${esc(missing.join(' / '))}</span><button type="button" class="btn-xs" data-page="accounts">去配置 →</button></div>`;
+ if(!state.settings?.hasKey||!state.settings?.model)missing.push('AI 模型');
+ if(!state.tikhub?.hasKey)missing.push('TikHub');
+ if(!state.workflow?.enabled||!state.workflow?.accountId)missing.push('自动发布');
+ if(!state.executor?.lastCheck?.loggedIn)missing.push('小红书扫码');
+ if(!missing.length)return '<div class="header-status-ok"><span class="live-dot"></span><span>全链路已就绪</span></div>';
+ return `<button type="button" class="setup-trigger" data-page="accounts" title="点击前往配置：${esc(missing.join('、'))}"><span class="warn-dot"></span><span><b>${missing.length}</b> 项待配置</span><small>${esc(missing.slice(0,2).join(' · '))}${missing.length>2?' 等':''}</small><span class="setup-arrow">→</span></button>`;
 }
 
 function sheetTabsFor(currentPage){
@@ -86,7 +86,7 @@ function sheetTabsFor(currentPage){
  return '<div class="sheet-tabs" role="tablist">'+g.map(([k,label])=>`<button type="button" data-page="${k}" class="sheet-tab ${normalized===k?'active':''}">${label}</button>`).join('')+'</div>';
 }
 
-const title=(t,p)=>`<div class="title"><div class="sheet-header-left"><h1>${t}</h1>${sheetTabsFor(page)}</div>${setupNotice()}<p class="sr-only">${p}</p></div>`;
+const title=(t,p)=>`<div class="title"><div class="sheet-header-left"><h1>${t}</h1>${sheetTabsFor(page)}</div><div class="sheet-header-right">${setupNotice()}</div><p class="sr-only">${p}</p></div>`;
 
 function eventsTable(events){
  return events.length?`<table><thead><tr><th>时间</th><th>账号</th><th>动作</th><th>备注 / 来源</th></tr></thead><tbody>${events.slice().reverse().map(e=>`<tr><td class="cell-mono">${time(e.at)}</td><td>${esc(name(e.accountId))}</td><td>${badge(e.action)}</td><td>${esc(e.note)} <small>${esc(e.source)}</small></td></tr>`).join('')}</tbody></table>`:empty('暂无操作事件');
@@ -321,7 +321,7 @@ function publicationDetail(id){
 
 function policyWorkspace(){
  const tabs=[['rules','执行规则'],['publish','自动发布与经历'],['budget','AI 预算'],['monitor','核验与巡检'],['schedule','定时采集']];
- return title('规则与自动化','规则说明、账号经历和运行预算。')+'<div class="subtab-bar" role="tablist" aria-label="自动化设置">'+tabs.map(([id,label])=>'<button data-settings-tab="'+id+'" class="'+(settingsTab===id?'active':'')+'">'+label+'</button>').join('')+'</div><div class="settings-main">'+({rules:rulesPanel,publish:workflowPanel,budget:analysisSettingsPanel,monitor:automationPanel,schedule:schedulesPanel}[settingsTab])()+'</div>';
+ return title('系统设置','规则说明、账号经历和运行预算。')+'<div class="subtab-bar" role="tablist" aria-label="自动化设置">'+tabs.map(([id,label])=>'<button data-settings-tab="'+id+'" class="'+(settingsTab===id?'active':'')+'">'+label+'</button>').join('')+'</div><div class="settings-main">'+({rules:rulesPanel,publish:workflowPanel,budget:analysisSettingsPanel,monitor:automationPanel,schedule:schedulesPanel}[settingsTab])()+'</div>';
 }
 
 function accountWorkspace(){
