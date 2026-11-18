@@ -4,14 +4,14 @@ let state={},page='collect',query='',filter='',leadView='all';
 const $=s=>document.querySelector(s);
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const labels={
- overview:'运行总览',
+ overview:'统计总览',
  collect:'获客任务',
  sources:'采集原文',
- customers:'客户表',
+ customers:'客户工作台',
  deliveries:'发布记录',
  feedback:'互动收件箱',
  automation:'规则与自动化',
- accounts:'运营账号',
+ accounts:'账号与扫码',
  executor:'待发队列',
  health:'运行与备份',
  ai:'接口状态',
@@ -29,10 +29,10 @@ async function api(url,body){
 }
 
 function toast(t){
- const el=$('#toast');
+ const el=$('#toast');if(!el)return;
  el.textContent=t;
  el.style.display='block';
- setTimeout(()=>el.style.display='none',3500);
+ setTimeout(()=>el.style.display='none',3600);
 }
 
 let refreshInFlight=null,dataUpdatedAt='';
@@ -53,26 +53,16 @@ async function refreshState(){
 const name=id=>(state.accounts||[]).find(a=>a.id===id)?.name||'未分配';
 const today=x=>new Date(x).toLocaleDateString('en-CA',{timeZone:'Asia/Shanghai'})===new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Shanghai'});
 const time=x=>x?new Date(x).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}):'—';
-const empty=t=>`<div class="empty-state">${t}</div>`;
+const empty=t=>`<div class="empty-state"><b>${t}</b></div>`;
 
 function statusTone(s){
  const v=String(s||'');
- if(/已核验成功|已完成|评论成功|已登录|已配置|可跟进|最近成功|均匹配|已连接|成功|通过|已启用|开启|运行中/.test(v))return 'state-success';
+ if(/已核验成功|已完成|评论成功|已登录|已配置|可跟进|最近成功|均匹配|已连接|成功|通过|已启用|开启|在线|运行中/.test(v))return 'state-success';
  if(/待发送|结果未知|执行器报告成功|进行中|待处理|待核验|自动确认中|自动审核中|尚未登录|待验证|潜在|部分完成|等待|暂停/.test(v))return 'state-warning';
- if(/失败|错误|未配置|已拒绝|未通过|未确认成功|未匹配|已中断/.test(v))return 'state-danger';
+ if(/失败|错误|未配置|已拒绝|未通过|未确认成功|未匹配|已中断|无效/.test(v))return 'state-danger';
  return 'state-neutral';
 }
 const badge=s=>`<span class="state-chip ${statusTone(s)}">${esc(s||'未记录')}</span>`;
-
-function setupNotice(){
- const missing=[];
- if(!state.settings?.hasKey||!state.settings?.model)missing.push('AI 模型');
- if(!state.tikhub?.hasKey)missing.push('TikHub');
- if(!state.workflow?.enabled||!state.workflow?.accountId)missing.push('自动发布');
- if(!state.executor?.lastCheck?.loggedIn)missing.push('小红书扫码');
- if(!missing.length)return '<div class="header-status-ok"><span class="live-dot"></span><span>全链路已就绪</span></div>';
- return `<button type="button" class="setup-trigger" data-page="accounts" title="点击前往配置：${esc(missing.join('、'))}"><span class="warn-dot"></span><span><b>${missing.length}</b> 项待配置</span><small>${esc(missing.slice(0,2).join(' · '))}${missing.length>2?' 等':''}</small><span class="setup-arrow">→</span></button>`;
-}
 
 function sheetTabsFor(currentPage){
  const groups=[
@@ -84,6 +74,16 @@ function sheetTabsFor(currentPage){
  const normalized=currentPage==='leads'?'sources':currentPage;
  const g=groups.find(list=>list.some(([k])=>k===normalized))||groups[0];
  return '<div class="sheet-tabs" role="tablist">'+g.map(([k,label])=>`<button type="button" data-page="${k}" class="sheet-tab ${normalized===k?'active':''}">${label}</button>`).join('')+'</div>';
+}
+
+function setupNotice(){
+ const missing=[];
+ if(!state.settings?.hasKey||!state.settings?.model)missing.push('AI 模型');
+ if(!state.tikhub?.hasKey)missing.push('TikHub');
+ if(!state.workflow?.enabled||!state.workflow?.accountId)missing.push('自动发布');
+ if(!state.executor?.lastCheck?.loggedIn)missing.push('小红书扫码');
+ if(!missing.length)return '<div class="header-status-ok"><span class="live-dot"></span><span>服务已就绪</span></div>';
+ return `<button type="button" class="setup-trigger" data-page="accounts" title="待配置：${esc(missing.join('、'))}"><span class="warn-dot"></span><span><b>${missing.length}</b> 项待就绪</span><small>${esc(missing.slice(0,2).join(' · '))}</small><span class="setup-arrow">→</span></button>`;
 }
 
 const title=(t,p)=>`<div class="title"><div class="sheet-header-left"><h1>${t}</h1>${sheetTabsFor(page)}</div><div class="sheet-header-right">${setupNotice()}</div><p class="sr-only">${p}</p></div>`;
@@ -98,7 +98,7 @@ let settingsTab='rules',campaignPreview=null,analysisPoll;
 
 function render(){
  renderNavigation();
- $('#crumb').textContent=labels[page]||'工作台';
+ const crumb=$('#crumb');if(crumb)crumb.textContent=labels[page]||'工作台';
  const stamp=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',month:'2-digit',day:'2-digit',weekday:'short'}).format(new Date());
  const headerBadge=document.querySelector('header .badge');
  if(headerBadge)headerBadge.textContent=stamp;
@@ -125,6 +125,7 @@ function render(){
   content.innerHTML=direct[page]();
   if(page==='collect'&&$('#campaign-goal-text'))$('#campaign-goal-text').value=goalText;
   labelWorkspaceForms();
+  animateNumbers();
   return;
  }
  content.innerHTML=title('页面不存在','请从左侧导航选择工作区。');
@@ -133,30 +134,39 @@ function render(){
 function navIcon(key){
  const paths={
   collect:'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14z M20 20l-3.5-3.5',
-  customers:'M3 5h18v14H3z M3 10h18 M9 10v9',
-  deliveries:'M4 4h16v12H8l-4 4z',
+  customers:'M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0 M4 20v-1.5a6 4 0 0 1 16 0V20',
+  deliveries:'M4 5h16v11H8l-4 4V5z',
   automation:'M4 7h16 M4 17h16 M8 4v6 M16 14v6'
  };
- return `<span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[key]||paths.customers}"></path></svg></span>`;
+ return `<span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[key]||paths.customers}"></path></svg></span>`;
 }
 
 function renderNavigation(){
  const navItems=[
-  ['collect','获客任务',['collect','overview'],(state.campaigns||[]).length],
-  ['customers','客户与原文',['customers','sources','leads'],(state.customers||[]).length||(state.leads||[]).length],
-  ['deliveries','评论与互动',['deliveries','feedback','executor','tasks'],(state.followups||[]).filter(x=>x.status==='待处理').length||(state.executions||[]).length],
-  ['automation','系统设置',['automation','accounts','ai','health','reports','sync'],0]
+  ['collect','获客任务','规划与漏斗',['collect','overview'],(state.campaigns||[]).length],
+  ['customers','客户与原文','意向与信号',['customers','sources','leads'],(state.customers||[]).length||(state.leads||[]).length],
+  ['deliveries','评论与互动','核验与回复',['deliveries','feedback','executor','tasks'],(state.followups||[]).filter(x=>x.status==='待处理').length||(state.executions||[]).length],
+  ['automation','系统设置','规则与连接',['automation','accounts','ai','health','reports','sync'],0]
  ];
  const nav=$('#nav');
  const navScrollTop=nav?.scrollTop||0;
- nav.innerHTML='<section class="nav-section"><div class="nav-group">工作台菜单</div>'+navItems.map(([key,label,matches,count])=>{
+ nav.innerHTML='<section class="nav-section"><div class="nav-group">工作空间</div>'+navItems.map(([key,label,sub,matches,count])=>{
   const active=matches.includes(page);
-  return '<button data-page="'+key+'" title="'+label+'" '+(active?'aria-current="page"':'')+' class="ant-menu-item '+(active?'active':'')+'">'+navIcon(key)+'<span class="nav-label">'+label+'</span>'+(count?'<span class="nav-count">'+count+'</span>':'')+'</button>';
+  return '<button data-page="'+key+'" title="'+label+'" '+(active?'aria-current="page"':'')+' class="nav-item '+(active?'active':'')+'">'+navIcon(key)+'<span class="nav-copy"><span class="nav-label">'+label+'</span><small>'+sub+'</small></span>'+(count?'<span class="nav-count">'+count+'</span>':'')+'</button>';
  }).join('')+'</section>';
  nav.scrollTop=navScrollTop;
+ const rail=$('#rail-status');
+ if(rail){
+  const items=[
+   ['AI 引擎',!!(state.settings?.hasKey&&state.settings?.model)],
+   ['TikHub',!!state.tikhub?.hasKey],
+   ['执行器',!!state.executor?.lastCheck?.loggedIn]
+  ];
+  rail.innerHTML='<div class="rail-card"><div class="rail-head"><span>运行底座</span><button type="button" class="link" data-page="ai">状态 →</button></div>'+items.map(([k,ok])=>`<div class="rail-row"><span class="dot ${ok?'ok':'warn'}"></span><span>${k}</span><small>${ok?'就绪':'待配'}</small></div>`).join('')+'</div>';
+ }
  $('#nav').querySelectorAll('[data-page]').forEach(b=>b.addEventListener('click',()=>{
   document.body.classList.remove('nav-open');
-  $('#nav-toggle').setAttribute('aria-expanded','false');
+  $('#nav-toggle')?.setAttribute('aria-expanded','false');
   sessionStorage.setItem('lead-page',b.dataset.page);
  }));
 }
@@ -239,30 +249,30 @@ function analysisHistory(c){
 
 function reportingPage(){
  const c=state.reporting||{};
- return title('数据上报','本机独立运营，总控制台仅接收增量同步。')+'<div class="split"><form id="reporting-form" class="panel"><h2>总部同步配置</h2><div class="form-grid"><label>本机设备名<input name="deviceName" required value="'+esc(c.deviceName||'')+'"></label><label>接收地址<input name="url" type="url" required value="'+esc(c.url||'')+'"></label></div><label>设备凭证<input type="password" name="token" autocomplete="new-password" placeholder="留空保留原凭证"></label><label class="check-line"><input type="checkbox" name="enabled" '+(c.enabled?'checked':'')+'>启用每 30 秒自动增量上报</label><div class="form-actions"><button class="primary">保存配置</button></div></form><section class="panel"><div class="panel-head"><h2>同步状态</h2>'+badge(c.status||'未同步')+'</div><dl class="evidence-list"><div><dt>当前状态</dt><dd>'+esc(c.status||'尚未上报')+'</dd></div><div><dt>最近成功</dt><dd>'+(c.sentAt?time(c.sentAt):'尚无记录')+'</dd></div>'+(c.error?'<div><dt>错误信息</dt><dd class="text-danger">'+esc(c.error)+'</dd></div>':'')+'</dl><div class="form-actions"><button data-report-now class="primary">立即上报</button></div></section></div>';
+ return title('数据上报','本机独立运营，总控制台仅接收增量同步。')+'<div class="split"><form id="reporting-form" class="panel spot"><h2>总部同步配置</h2><div class="form-grid"><label>本机设备名<input name="deviceName" required value="'+esc(c.deviceName||'')+'"></label><label>接收地址<input name="url" type="url" required value="'+esc(c.url||'')+'"></label></div><label>设备凭证<input type="password" name="token" autocomplete="new-password" placeholder="留空保留原凭证"></label><label class="check-line"><input type="checkbox" name="enabled" '+(c.enabled?'checked':'')+'>启用每 30 秒自动增量上报</label><div class="form-actions"><button class="primary">保存配置</button></div></form><section class="panel spot"><div class="panel-head"><h2>同步状态</h2>'+badge(c.status||'未同步')+'</div><dl class="evidence-list"><div><dt>当前状态</dt><dd>'+esc(c.status||'尚未上报')+'</dd></div><div><dt>最近成功</dt><dd>'+(c.sentAt?time(c.sentAt):'尚无记录')+'</dd></div>'+(c.error?'<div><dt>错误信息</dt><dd class="text-danger">'+esc(c.error)+'</dd></div>':'')+'</dl><div class="form-actions"><button data-report-now class="primary">立即上报</button></div></section></div>';
 }
 
 function automationPanel(){
  const a=state.automation||{exceptions:[]};
- return '<section class="panel"><div class="panel-head"><h2>平台结果自动回收</h2>'+badge(a.enabled?'巡检已启用':'巡检已暂停')+'</div><form id="automation-form"><label class="check-line"><input type="checkbox" name="enabled" '+(a.enabled?'checked':'')+'>启用已核验评论的回复自动巡检</label><div class="form-grid"><label>巡检间隔（分钟）<input name="intervalMinutes" type="number" min="2" max="1440" value="'+(a.intervalMinutes||10)+'"></label><label>每轮最多检查条数<input name="maxPerRun" type="number" min="1" max="20" value="'+(a.maxPerRun||3)+'"></label><label>回看天数范围<input name="lookbackDays" type="number" min="1" max="30" value="'+(a.lookbackDays||7)+'"></label></div><div class="form-actions"><button class="primary">保存设置</button><button type="button" data-run-monitor>立即读取一次</button></div></form><div class="subsection-heading"><h3>最近巡检：'+(a.lastRun?time(a.lastRun.at)+'（检查 '+a.lastRun.checked+' / 新回复 '+a.lastRun.replies+' / 异常 '+a.lastRun.errors+'）':'尚未执行')+'</h3></div>'+((a.exceptions||[]).length?(a.exceptions||[]).map(x=>'<div class="record-error"><b>'+esc(name(x.accountId))+'</b> · '+esc(x.error)+'（下次：'+(x.nextAttemptAt?time(x.nextAttemptAt):'已结束')+'）</div>').join(''):'<div class="empty-state">无巡检异常</div>')+'</section>';
+ return '<section class="panel spot"><div class="panel-head"><h2>平台结果自动回收</h2>'+badge(a.enabled?'巡检已启用':'巡检已暂停')+'</div><form id="automation-form"><label class="check-line"><input type="checkbox" name="enabled" '+(a.enabled?'checked':'')+'>启用已核验评论的回复自动巡检</label><div class="form-grid"><label>巡检间隔（分钟）<input name="intervalMinutes" type="number" min="2" max="1440" value="'+(a.intervalMinutes||10)+'"></label><label>每轮最多检查条数<input name="maxPerRun" type="number" min="1" max="20" value="'+(a.maxPerRun||3)+'"></label><label>回看天数范围<input name="lookbackDays" type="number" min="1" max="30" value="'+(a.lookbackDays||7)+'"></label></div><div class="form-actions"><button class="primary">保存设置</button><button type="button" data-run-monitor>立即读取一次</button></div></form><div class="subsection-heading"><h3>最近巡检：'+(a.lastRun?time(a.lastRun.at)+'（检查 '+a.lastRun.checked+' / 新回复 '+a.lastRun.replies+' / 异常 '+a.lastRun.errors+'）':'尚未执行')+'</h3></div>'+((a.exceptions||[]).length?(a.exceptions||[]).map(x=>'<div class="record-error"><b>'+esc(name(x.accountId))+'</b> · '+esc(x.error)+'（下次：'+(x.nextAttemptAt?time(x.nextAttemptAt):'已结束')+'）</div>').join(''):'<div class="empty-state">无巡检异常</div>')+'</section>';
 }
 
 function workflowPanel(){
  const w=state.workflow||{jobs:[]};
- return `<section class="panel"><div class="panel-head"><h2>自动分配与发布</h2>${badge(w.enabled?'已开启':'已暂停')}</div><form id="workflow-form"><label class="check-line"><input type="checkbox" name="enabled" ${w.enabled?'checked':''}>启用自动生成与发布</label><div class="form-grid"><label>默认跟进账号<select name="accountId"><option value="">请选择账号</option>${(state.accounts||[]).map(a=>`<option value="${esc(a.id)}" ${w.accountId===a.id?'selected':''}>${esc(a.name)}</option>`).join('')}</select></label><label>每日自动草稿上限（0 不限）<input name="dailyDraftLimit" type="number" min="0" max="200" value="${w.dailyDraftLimit??30}"></label></div><label>所选账号可公开使用的真实经历（最多 300 字，分号隔开）<textarea name="commentExperience" maxlength="300" rows="3" placeholder="例：我系统学过日语；之前挑花眼了，后来跟了一位早稻田毕业的老师；老师专门带零基础，挺有耐心；入门阶段带得特别细，节奏带得挺稳；我刚开始也乱学，后来跟老师把发音顺了一遍，基础打牢后轻松多了；没踩什么坑，目前学得还挺顺">${esc(w.commentExperience||'')}</textarea></label><div class="form-actions"><button class="primary">保存策略</button><button type="button" data-workflow-run>立即处理</button><button type="button" data-page="executor">查看待发队列 →</button></div></form></section>`;
+ return `<section class="panel spot"><div class="panel-head"><h2>自动分配与发布</h2>${badge(w.enabled?'已开启':'已暂停')}</div><form id="workflow-form"><label class="check-line"><input type="checkbox" name="enabled" ${w.enabled?'checked':''}>启用自动生成与发布</label><div class="form-grid"><label>默认跟进账号<select name="accountId"><option value="">请选择账号</option>${(state.accounts||[]).map(a=>`<option value="${esc(a.id)}" ${w.accountId===a.id?'selected':''}>${esc(a.name)}</option>`).join('')}</select></label><label>每日自动草稿上限（0 不限）<input name="dailyDraftLimit" type="number" min="0" max="200" value="${w.dailyDraftLimit??30}"></label></div><label>所选账号可公开使用的真实经历（最多 300 字，分号隔开）<textarea name="commentExperience" maxlength="300" rows="3" placeholder="例：我系统学过日语；之前挑花眼了，后来跟了一位早稻田毕业的老师；老师专门带零基础，挺有耐心；入门阶段带得特别细，节奏带得挺稳；我刚开始也乱学，后来跟老师把发音顺了一遍，基础打牢后轻松多了；没踩什么坑，目前学得还挺顺">${esc(w.commentExperience||'')}</textarea></label><div class="form-actions"><button class="primary">保存策略</button><button type="button" data-workflow-run>立即处理</button><button type="button" data-page="executor">查看待发队列 →</button></div></form></section>`;
 }
 
 function schedulesPanel(){
- return `<section class="panel"><div class="panel-head"><h2>定时采集</h2></div><form id="schedule-form"><div class="form-grid"><label>复用采集批次<select name="collectionId" required>${(state.collections||[]).length?(state.collections||[]).map(j=>`<option value="${esc(j.id)}">${esc(j.keyword)} · ${j.maxRequests} 请求 / ${j.maxAI} AI</option>`).join(''):'<option value="">暂无可选采集批次</option>'}</select></label><label>间隔（分钟，≥30）<input name="intervalMinutes" type="number" min="30" max="10080" value="1440"></label></div><div class="row"><label class="check-line"><input name="incremental" type="checkbox" checked>跳过 6 小时内扫过的笔记</label><label class="check-line"><input type="checkbox" name="enabled">启用定时任务</label></div><div class="form-actions"><button class="primary">保存定时策略</button></div></form>${(state.schedules||[]).length?(state.schedules||[]).map(s=>`<div class="action-line"><div><b>${esc(s.plan.keyword)}</b> ${badge(s.enabled?'已启用':'已暂停')} <small>下次：${time(s.nextRunAt)}</small></div><button data-schedule-toggle="${esc(s.id)}">${s.enabled?'暂停':'启用'}</button></div>`).join(''):'<div class="empty-state">暂无定时采集计划</div>'}<div class="subsection-heading"><h3>可恢复采集</h3></div>${(state.collections||[]).filter(j=>['已中断','部分完成','失败','已停止'].includes(j.status)&&j.requests<j.maxRequests).map(j=>`<div class="action-line"><div><b>${esc(j.keyword)}</b> ${badge(j.status)}</div><button data-collect-resume="${esc(j.id)}">恢复采集</button></div>`).join('')||'<div class="empty-state">无中断待恢复批次</div>'}</section>`;
+ return `<section class="panel spot"><div class="panel-head"><h2>定时采集</h2></div><form id="schedule-form"><div class="form-grid"><label>复用采集批次<select name="collectionId" required>${(state.collections||[]).length?(state.collections||[]).map(j=>`<option value="${esc(j.id)}">${esc(j.keyword)} · ${j.maxRequests} 请求 / ${j.maxAI} AI</option>`).join(''):'<option value="">暂无可选采集批次</option>'}</select></label><label>间隔（分钟，≥30）<input name="intervalMinutes" type="number" min="30" max="10080" value="1440"></label></div><div class="row"><label class="check-line"><input name="incremental" type="checkbox" checked>跳过 6 小时内扫过的笔记</label><label class="check-line"><input type="checkbox" name="enabled">启用定时任务</label></div><div class="form-actions"><button class="primary">保存定时策略</button></div></form>${(state.schedules||[]).length?(state.schedules||[]).map(s=>`<div class="action-line"><div><b>${esc(s.plan.keyword)}</b> ${badge(s.enabled?'已启用':'已暂停')} <small>下次：${time(s.nextRunAt)}</small></div><button data-schedule-toggle="${esc(s.id)}">${s.enabled?'暂停':'启用'}</button></div>`).join(''):'<div class="empty-state">暂无定时采集计划</div>'}<div class="subsection-heading"><h3>可恢复采集</h3></div>${(state.collections||[]).filter(j=>['已中断','部分完成','失败','已停止'].includes(j.status)&&j.requests<j.maxRequests).map(j=>`<div class="action-line"><div><b>${esc(j.keyword)}</b> ${badge(j.status)}</div><button data-collect-resume="${esc(j.id)}">恢复采集</button></div>`).join('')||'<div class="empty-state">无中断待恢复批次</div>'}</section>`;
 }
 
 function analysisSettingsPanel(){
  const c=state.analysisConfig||{};
- return `<section class="panel"><div class="panel-head"><h2>AI 队列与预算</h2><span class="muted">今日已用 ${c.usedToday||0} / ${c.dailyLimit===0?'不限':c.dailyLimit??200}</span></div><form id="analysis-settings"><div class="form-grid"><label>并发分析数（1–5）<input name="concurrency" type="number" min="1" max="5" value="${c.concurrency||2}"></label><label>每日分类上限（0 不限）<input name="dailyLimit" type="number" min="0" max="2000" value="${c.dailyLimit??200}"></label></div><div class="form-actions"><button class="primary">保存队列配置</button></div></form></section>`;
+ return `<section class="panel spot"><div class="panel-head"><h2>AI 队列与预算</h2><span class="muted">今日已用 ${c.usedToday||0} / ${c.dailyLimit===0?'不限':c.dailyLimit??200}</span></div><form id="analysis-settings"><div class="form-grid"><label>并发分析数（1–5）<input name="concurrency" type="number" min="1" max="5" value="${c.concurrency||2}"></label><label>每日分类上限（0 不限）<input name="dailyLimit" type="number" min="0" max="2000" value="${c.dailyLimit??200}"></label></div><div class="form-actions"><button class="primary">保存队列配置</button></div></form></section>`;
 }
 
 function rulesPanel(){
- return `<section class="panel"><div class="panel-head"><h2>当前执行规则</h2></div><div class="product-table"><table><thead><tr><th style="width:160px">规则模块</th><th>执行标准</th></tr></thead><tbody><tr><td><b>筛选对象与预筛</b></td><td>仅回复评论区非作者留言；0 评论笔记、纯表情、打卡水词、求资料及二手转课在入库时本地直接过滤，0 消耗 AI 额度。</td></tr><tr><td><b>意向与优先级</b></td><td>要求潜在学员/家长身份、中高意向、寻找机构/比较课程/费用试听且命中选课信号词；按意向强度与评论发布新鲜度优先派单。</td></tr><tr><td><b>关键词职责</b></td><td>搜索关键词负责定位选课/避雷笔记；意向词负责筛选真实买家留言；禁用词负责拦截我方推销话术。</td></tr><tr><td><b>回复人设（90字内）</b></td><td>正在学日语的普通学员口吻，只陈述「真实经历」中已确认的事实，留白等对方追问；仅在问“怎么开始”时给一句入门建议。</td></tr><tr><td><b>正文拦截红线</b></td><td>拦截“推给你/推荐给你/需要的话”、微信号、私聊、二维码、主页引流及未确认的学校/考级/时长/价格；同账号近期近似重复自动拦截。</td></tr><tr><td><b>自动发布与核验</b></td><td>发送前核对浏览器登录 ID 与任务账号一致；提交后立即读取评论核验（未匹配时 15s、30s 重试，三次未确认记为未确认成功，不重发）。</td></tr></tbody></table></div></section>`;
+ return `<section class="panel spot"><div class="panel-head"><h2>当前执行规则</h2><span class="muted">全链路安全与风控契约</span></div><div class="rules-grid"><div class="rule-card"><b>01 · 筛选对象与预筛</b><p>仅回复评论区非作者留言；0 评论笔记、纯表情、打卡水词、求免费资料及二手转课在入库时本地直接过滤，0 消耗 AI 额度。</p></div><div class="rule-card"><b>02 · 意向与新鲜度优先</b><p>要求潜在学员/家长身份、中高意向、寻找机构/比较课程/费用试听且命中选课信号词；按意向强度与评论发布新鲜度优先派单。</p></div><div class="rule-card"><b>03 · 关键词职责分离</b><p>搜索关键词负责定位选课/避雷笔记；意向词负责筛选真实买家留言；禁用词负责拦截我方推销话术。</p></div><div class="rule-card"><b>04 · 回复人设（90字内）</b><p>正在学日语的普通学员口吻，只陈述「真实经历」中已确认的事实，留白等对方追问；仅在问“怎么开始”时给一句入门建议。</p></div><div class="rule-card"><b>05 · 正文拦截红线</b><p>拦截“推给你/推荐给你/需要的话”、微信号、私聊、二维码、主页引流及未确认的学校/考级/时长/价格；同账号近期近似重复自动拦截。</p></div><div class="rule-card"><b>06 · 自动发布与回读核验</b><p>发送前核对浏览器登录 ID 与任务账号一致；提交后立即读取评论核验（未匹配时 15s、30s 重试，三次未确认记为未确认成功，绝不重发）。</p></div></div></section>`;
 }
 function productTable(headers,rows){return '<div class="product-table"><table><thead><tr>'+headers.map(x=>'<th>'+esc(x)+'</th>').join('')+'</tr></thead><tbody>'+rows.join('')+'</tbody></table>'+(rows.length?'':'<div class="empty-state">暂无符合条件的数据</div>')+'</div>';}
 function sourceLink(l){const url=originalNoteUrl(l);return /^https:\/\/(www\.)?xiaohongshu\.com\//.test(url)?'<a class="source-link" href="'+esc(url)+'" target="_blank" rel="noopener noreferrer">原帖 ↗</a>':'<small class="muted">原帖链接缺失</small>';}
@@ -285,26 +295,26 @@ function productDataPage(kind){
  const heading=sources?'采集数据':records?'发布记录':'客户工作台';
  const descriptions=sources?'保留评论原话、所属笔记和采集来源。':records?'每次提交单独记录。':'先看客户需求和跟进阶段。';
  const kpis=sources?[
-  ['累计原文信号',all.length,'#1677ff'],
-  ['可跟进高价值',all.filter(l=>l.analysis?.value==='可跟进').length,'#52c41a'],
-  ['待 AI 分析',all.filter(l=>!l.analysis).length,'#faad14'],
-  ['已排除水词/非目标',all.filter(l=>l.analysis?.value==='无效').length,'#8c8c8c']
+  ['累计原文信号',all.length,'#1b1a17'],
+  ['可跟进高价值',all.filter(l=>l.analysis?.value==='可跟进').length,'#e5484d'],
+  ['待 AI 分析',all.filter(l=>!l.analysis).length,'#d9902f'],
+  ['已排除水词/非目标',all.filter(l=>l.analysis?.value==='无效').length,'#8a847c']
  ]:records?[
-  ['累计提交评论',all.length,'#1677ff'],
-  ['平台核验成功',all.filter(x=>x.status==='已核验成功').length,'#52c41a'],
-  ['自动回读核验中',all.filter(x=>['结果未知','执行器报告成功'].includes(x.status)&&!x.verificationClosedAt).length,'#faad14'],
-  ['待发送草稿',all.filter(x=>x.status==='待发送').length,'#eb2f96']
+  ['累计提交评论',all.length,'#1b1a17'],
+  ['平台核验成功',all.filter(x=>x.status==='已核验成功').length,'#4f8a69'],
+  ['自动回读核验中',all.filter(x=>['结果未知','执行器报告成功'].includes(x.status)&&!x.verificationClosedAt).length,'#d9902f'],
+  ['待发送草稿',all.filter(x=>x.status==='待发送').length,'#e5484d']
  ]:[
-  ['去重客户总数',all.length,'#1677ff'],
-  ['高意向可跟进',all.filter(c=>customerSignal(c)?.analysis?.value==='可跟进').length,'#52c41a'],
-  ['已触达 / 已回复',all.filter(c=>['已触达','已回复','有效咨询','预约试听','已成交'].includes(c.stage)).length,'#eb2f96'],
-  ['待 AI 判断',all.filter(c=>!customerSignal(c)?.analysis).length,'#faad14']
+  ['去重客户总数',all.length,'#1b1a17'],
+  ['高意向可跟进',all.filter(c=>customerSignal(c)?.analysis?.value==='可跟进').length,'#e5484d'],
+  ['已触达 / 已回复',all.filter(c=>['已触达','已回复','有效咨询','预约试听','已成交'].includes(c.stage)).length,'#4f8a69'],
+  ['待 AI 判断',all.filter(c=>!customerSignal(c)?.analysis).length,'#d9902f']
  ];
  const totalKpi=Math.max(1,all.length);
- const ribbon='<div class="data-kpi-ribbon">'+kpis.map(([k,v,c])=>'<div class="kpi-tile" style="--tile-color:'+c+'"><div class="kpi-top"><span>'+k+'</span><strong>'+v+'</strong></div><div class="kpi-bar"><i style="width:'+Math.min(100,Math.max(v?10:3,Math.round(v/totalKpi*100)))+'%;background:'+c+'"></i></div></div>').join('')+'</div>';
+ const ribbon='<div class="data-kpi-ribbon">'+kpis.map(([k,v,c])=>'<div class="kpi-tile spot" style="--tile-color:'+c+'"><div class="kpi-top"><span>'+k+'</span><strong data-count="'+v+'">'+v+'</strong></div><div class="kpi-bar"><i style="width:'+Math.min(100,Math.max(v?10:3,Math.round(v/totalKpi*100)))+'%;background:'+c+'"></i></div></div>').join('')+'</div>';
  return title(heading,descriptions)+ribbon+(records&&(executionScope||dashboardExecutionId)?'<div class="scope-banner"><span>当前仅显示选定任务或记录</span><button data-page="deliveries">查看全部发布</button></div>':'')+(!sources&&!records&&campaignScope?'<div class="scope-banner"><span>当前仅显示本轮任务客户</span><button data-clear-customer-scope>查看全部客户</button></div>':'')+'<div class="product-toolbar"><form id="product-filter"><input name="query" aria-label="搜索原文或用户" placeholder="搜索昵称、关键词或原话…" value="'+esc(productSearch)+'"><select name="status" aria-label="筛选状态"><option value="">全部状态</option>'+[...new Set(all.map(status))].map(s=>'<option '+(s===productStatus?'selected':'')+'>'+esc(s)+'</option>').join('')+'</select><button>筛选</button>'+(productSearch||productStatus?'<button type="button" data-reset-product-filter>重置</button>':'')+'</form><div class="toolbar-meta">'+(!sources&&!records?'<button class="primary" data-analyze-customers>分析未判断客户</button>':'')+'<span class="record-total">共 <b>'+rows.length+'</b> 条</span></div></div>'+dataRecordList(kind,rows.slice(0,productLimit))+(rows.length>productLimit?'<button class="load-more" data-product-more>继续显示 50 条</button>':'')+(sources?collectionRegister():'');
 }
-function productHome(){const xs=state.executions||[],jobs=state.campaigns||[],pending=(state.followups||[]).filter(x=>x.status==='待处理'),unresolved=xs.filter(x=>['结果未知','执行器报告成功'].includes(x.status));return title('工作台','累计运行指标与近期任务表')+'<div class="product-summary">'+[['待跟进',pending.length,'feedback'],['结果待确认',unresolved.length,'deliveries'],['已核验匹配',xs.filter(x=>x.status==='已核验成功'&&x.lastCommentVisible!==false).length,'deliveries'],['采集原文',(state.leads||[]).length,'sources']].map(([label,n,p])=>'<button data-page="'+p+'"><small>'+label+'</small><strong>'+n+'</strong><span>查看 →</span></button>').join('')+'</div><div class="register-heading"><h2>最近任务</h2><button class="primary" data-page="collect">＋ 新建任务</button></div>'+productTable(['任务关键词 / 目标','状态','已核验 / 目标','操作'],jobs.slice().sort((a,b)=>String(b.createdAt||'').localeCompare(String(a.createdAt||''))).slice(0,10).map(j=>'<tr><td><b>'+esc(j.keyword)+'</b> <small>'+esc(j.goal)+'</small></td><td><span class="state-chip '+(j.status==='目标已完成'?'state-success':j.paused?'state-warning':'state-neutral')+'">'+esc(j.status)+'</span></td><td class="cell-mono"><strong>'+j.verified+'</strong> / '+(j.targetCount||'未设')+'</td><td><div class="record-row-actions"><button data-campaign-review="'+esc(j.id)+'">评论</button><button data-campaign-customers="'+esc(j.id)+'">客户</button></div></td></tr>'));}
+function productHome(){const xs=state.executions||[],jobs=state.campaigns||[],pending=(state.followups||[]).filter(x=>x.status==='待处理'),unresolved=xs.filter(x=>['结果未知','执行器报告成功'].includes(x.status));return title('工作台','累计运行指标与近期任务表')+'<div class="product-summary">'+[['待跟进',pending.length,'feedback'],['结果待确认',unresolved.length,'deliveries'],['已核验匹配',xs.filter(x=>x.status==='已核验成功'&&x.lastCommentVisible!==false).length,'deliveries'],['采集原文',(state.leads||[]).length,'sources']].map(([label,n,p])=>'<button class="spot" data-page="'+p+'"><small>'+label+'</small><strong data-count="'+n+'">'+n+'</strong><span>查看 →</span></button>').join('')+'</div><div class="register-heading"><h2>最近任务</h2><button class="primary" data-page="collect">＋ 新建任务</button></div>'+productTable(['任务关键词 / 目标','状态','已核验 / 目标','操作'],jobs.slice().sort((a,b)=>String(b.createdAt||'').localeCompare(String(a.createdAt||''))).slice(0,10).map(j=>'<tr><td><b>'+esc(j.keyword)+'</b> <small>'+esc(j.goal)+'</small></td><td><span class="state-chip '+(j.status==='目标已完成'?'state-success':j.paused?'state-warning':'state-neutral')+'">'+esc(j.status)+'</span></td><td class="cell-mono"><strong>'+j.verified+'</strong> / '+(j.targetCount||'未设')+'</td><td><div class="record-row-actions"><button data-campaign-review="'+esc(j.id)+'">评论</button><button data-campaign-customers="'+esc(j.id)+'">客户</button></div></td></tr>'));}
 document.addEventListener('submit',e=>{if(e.target.id!=='product-filter')return;e.preventDefault();const f=new FormData(e.target);productSearch=String(f.get('query')||'');productStatus=String(f.get('status')||'');productLimit=50;render();});
 document.addEventListener('change',e=>{if(e.target.closest('#product-filter')&&e.target.name==='status'){productStatus=e.target.value;productLimit=50;render();}if(e.target.closest('#feedback-filter')&&e.target.name==='account'){feedbackAccount=e.target.value;render();}});
 document.addEventListener('click',e=>{
@@ -327,12 +337,12 @@ function policyWorkspace(){
 function accountWorkspace(){
  const check=state.executor?.lastCheck;
  const loginState=check?(check.loggedIn?'已扫码登录':check.connected?'已连接 · 待扫码':'执行器未连接'):'尚未检查';
- return title('账号与登录','发布前核对平台用户 ID。')+'<div class="admin-layout"><div>'+productTable(['账号名称','运营人','平台用户 ID','状态'],(state.accounts||[]).map(a=>'<tr><td><b>'+esc(a.name)+'</b></td><td>'+esc(a.operator)+'</td><td><code>'+esc(a.platformId)+'</code></td><td>'+badge(a.status)+'</td></tr>'))+'<details><summary>＋ 手动登记账号</summary><form id="account-form"><div class="form-grid"><label>运营人<input name="operator" required placeholder="如：雨泽"></label><label>平台用户 ID<input name="platformId" required placeholder="小红书 ID"></label><label>显示名称<input name="name" placeholder="如：雨泽的日语日常"></label></div><div class="form-actions"><button class="primary">登记账号</button></div></form></details></div><aside class="panel admin-aside"><div class="panel-head"><h2>小红书扫码登录</h2>'+badge(loginState)+'</div><div class="form-actions"><button data-exec-action="status" class="primary">检查登录</button><button data-exec-action="qrcode">获取二维码</button></div><div id="login-qr" role="status"></div>'+(check?.error?'<div class="record-error">'+esc(check.error)+'</div>':'')+'<small class="field-hint">最近检查：'+(check?.at?time(check.at):'未记录')+'</small></aside></div>';
+ return title('账号与登录','发布前核对平台用户 ID。')+'<div class="admin-layout"><div>'+productTable(['账号名称','运营人','平台用户 ID','状态'],(state.accounts||[]).map(a=>'<tr><td><b>'+esc(a.name)+'</b></td><td>'+esc(a.operator)+'</td><td><code>'+esc(a.platformId)+'</code></td><td>'+badge(a.status)+'</td></tr>'))+'<details><summary>＋ 手动登记账号</summary><form id="account-form"><div class="form-grid"><label>运营人<input name="operator" required placeholder="如：雨泽"></label><label>平台用户 ID<input name="platformId" required placeholder="小红书 ID"></label><label>显示名称<input name="name" placeholder="如：雨泽的日语日常"></label></div><div class="form-actions"><button class="primary">登记账号</button></div></form></details></div><aside class="panel admin-aside spot"><div class="panel-head"><h2>小红书扫码登录</h2>'+badge(loginState)+'</div><div class="form-actions"><button data-exec-action="status" class="primary">检查登录</button><button data-exec-action="qrcode">获取二维码</button></div><div id="login-qr" role="status"></div>'+(check?.error?'<div class="record-error">'+esc(check.error)+'</div>':'')+'<small class="field-hint">最近检查：'+(check?.at?time(check.at):'未记录')+'</small></aside></div>';
 }
 
 function runtimeWorkspace(){
  const h=state.health||{},q=h.queues||{};
- return title('运行与诊断','队列、同步及备份状态。')+'<div class="admin-layout"><div><div class="register-heading"><h2>处理队列</h2><button data-feedback-refresh>刷新状态</button></div>'+productTable(['队列名称','当前数量'],[['正在采集任务',q.collections??0],['待处理跟进',q.followups??0],...Object.entries(q.analysis||{}).map(([k,v])=>['AI 分析 · '+k,v])].map(([k,v])=>'<tr><td>'+esc(k)+'</td><td class="cell-mono"><strong>'+esc(v??0)+'</strong></td></tr>'))+'<div class="register-heading"><h2>数据库备份</h2></div>'+productTable(['备份文件名','大小'],(h.backups||[]).map(b=>'<tr><td><code>'+esc(b.name)+'</code></td><td class="cell-mono">'+Math.round(b.bytes/1024)+' KB</td></tr>'))+'</div><aside class="panel admin-aside"><div class="panel-head"><h2>本机服务</h2>'+badge('在线')+'</div><dl class="evidence-list"><div><dt>启动时间</dt><dd>'+(h.startedAt?time(h.startedAt):'未记录')+'</dd></div><div><dt>已运行</dt><dd>'+Math.floor((h.uptimeSeconds||0)/60)+' 分钟</dd></div><div><dt>总部同步</dt><dd>'+badge(state.reporting?.status||'尚未上报')+'</dd></div></dl>'+(state.reporting?.error?'<div class="record-error">'+esc(state.reporting.error)+'</div>':'')+'</aside></div>';
+ return title('运行与诊断','队列、同步及备份状态。')+'<div class="admin-layout"><div><div class="register-heading"><h2>处理队列</h2><button data-feedback-refresh>刷新状态</button></div>'+productTable(['队列名称','当前数量'],[['正在采集任务',q.collections??0],['待处理跟进',q.followups??0],...Object.entries(q.analysis||{}).map(([k,v])=>['AI 分析 · '+k,v])].map(([k,v])=>'<tr><td>'+esc(k)+'</td><td class="cell-mono"><strong>'+esc(v??0)+'</strong></td></tr>'))+'<div class="register-heading"><h2>数据库备份</h2></div>'+productTable(['备份文件名','大小'],(h.backups||[]).map(b=>'<tr><td><code>'+esc(b.name)+'</code></td><td class="cell-mono">'+Math.round(b.bytes/1024)+' KB</td></tr>'))+'</div><aside class="panel admin-aside spot"><div class="panel-head"><h2>本机服务</h2>'+badge('在线')+'</div><dl class="evidence-list"><div><dt>启动时间</dt><dd>'+(h.startedAt?time(h.startedAt):'未记录')+'</dd></div><div><dt>已运行</dt><dd>'+Math.floor((h.uptimeSeconds||0)/60)+' 分钟</dd></div><div><dt>总部同步</dt><dd>'+badge(state.reporting?.status||'尚未上报')+'</dd></div></dl>'+(state.reporting?.error?'<div class="record-error">'+esc(state.reporting.error)+'</div>':'')+'</aside></div>';
 }
 
 function serviceWorkspace(){
@@ -367,7 +377,7 @@ function followupWorkspace(){
 
 function conversationWorkspace(){
  const pending=(state.followups||[]).filter(x=>x.status==='待处理'),rows=(state.feedback||[]).filter(x=>(!feedbackAccount||x.accountId===feedbackAccount)&&(!feedbackQuery||[x.content,x.targetName,...(x.replies||[]).map(r=>r.content)].join(' ').includes(feedbackQuery)));
- return title('互动收件箱','客户回复与到期跟进。')+'<div class="inbox-layout"><aside class="inbox-tasks"><div class="register-heading"><h2>待办跟进 <span class="record-count">'+pending.length+'</span></h2></div>'+pending.map(t=>'<article class="followup-card"><div class="row"><b>'+esc(t.reason||'跟进')+'</b><small>'+esc(name(t.accountId))+'</small></div><p class="text-preview">'+esc(t.content||'跟进已到期')+'</p><div class="form-actions"><button data-customer="'+esc(t.userId)+'">客户档案 →</button></div><details><summary>完成待办</summary><form class="feedback-done row" data-id="'+esc(t.id)+'"><input name="note" aria-label="跟进结果" placeholder="处理结果"><button class="primary">完成</button></form></details></article>').join('')+(pending.length?'':empty('无待办事项'))+'</aside><section class="inbox-stream"><div class="product-toolbar"><form id="feedback-filter"><input name="query" aria-label="搜索互动" placeholder="搜索客户或对话…" value="'+esc(feedbackQuery)+'"><select name="account" aria-label="发言账号"><option value="">全部账号</option>'+(state.accounts||[]).map(a=>'<option value="'+esc(a.id)+'" '+(feedbackAccount===a.id?'selected':'')+'>'+esc(a.name)+'</option>').join('')+'</select><input type="hidden" name="status" value=""><button>筛选</button></form><div class="record-actions"><span class="record-total">共 <b>'+rows.length+'</b> 组</span><button data-feedback-refresh>刷新</button><button class="primary" data-run-monitor>读取平台回复</button></div></div><div class="conversation-list">'+rows.map(x=>{const replies=x.replies||[],last=replies.at(-1);return '<details class="conversation-item" data-keep="conversation:'+esc(x.id)+'"><summary><span class="person-mark" aria-hidden="true">'+esc(Array.from(x.targetName||'?')[0])+'</span><span class="conversation-preview"><b>'+esc(x.targetName||'目标客户')+'</b><span class="text-preview">'+esc(last?.content||x.content||'暂无正文')+'</span></span><span class="state-chip '+(replies.length?'state-success':'state-neutral')+'">'+(replies.length?replies.length+' 条回复':'暂无新回复')+'</span></summary><div class="conversation-body"><div class="record-meta"><span>账号：'+esc(x.accountName)+'</span><span>'+esc(x.status)+'</span></div><div class="message-out"><small>我方评论</small><p>'+esc(x.content)+'</p></div>'+replies.map(r=>'<div class="message-in"><b>'+esc(r.name)+'</b><p>'+esc(r.content)+'</p><small>'+time(r.at)+'</small></div>').join('')+(!replies.length?'<p class="muted">暂未发现直接关联回复</p>':'')+'<div class="record-footer"><small>最近读取：'+(x.lastReadAt?time(x.lastReadAt):'尚未读取')+'</small><div class="record-actions">'+sourceLink(x)+(x.status==='已核验成功'?'<button data-feedback-read="'+esc(x.id)+'">读取此条回复</button>':'')+'</div></div></div></details>';}).join('')+(rows.length?'':empty('暂无互动对话'))+'</div></section></div>';
+ return title('互动收件箱','客户回复与到期跟进。')+'<div class="inbox-layout"><aside class="inbox-tasks"><div class="register-heading"><h2>待办跟进 <span class="record-count">'+pending.length+'</span></h2></div>'+pending.map(t=>'<article class="followup-card spot"><div class="row"><b>'+esc(t.reason||'跟进')+'</b><small>'+esc(name(t.accountId))+'</small></div><p class="text-preview">'+esc(t.content||'跟进已到期')+'</p><div class="form-actions"><button data-customer="'+esc(t.userId)+'">客户档案 →</button></div><details><summary>完成待办</summary><form class="feedback-done row" data-id="'+esc(t.id)+'"><input name="note" aria-label="跟进结果" placeholder="处理结果"><button class="primary">完成</button></form></details></article>').join('')+(pending.length?'':empty('无待办事项'))+'</aside><section class="inbox-stream"><div class="product-toolbar"><form id="feedback-filter"><input name="query" aria-label="搜索互动" placeholder="搜索客户或对话…" value="'+esc(feedbackQuery)+'"><select name="account" aria-label="发言账号"><option value="">全部账号</option>'+(state.accounts||[]).map(a=>'<option value="'+esc(a.id)+'" '+(feedbackAccount===a.id?'selected':'')+'>'+esc(a.name)+'</option>').join('')+'</select><input type="hidden" name="status" value=""><button>筛选</button></form><div class="record-actions"><span class="record-total">共 <b>'+rows.length+'</b> 组</span><button data-feedback-refresh>刷新</button><button class="primary" data-run-monitor>读取平台回复</button></div></div><div class="conversation-list">'+rows.map(x=>{const replies=x.replies||[],last=replies.at(-1);return '<details class="conversation-item" data-keep="conversation:'+esc(x.id)+'"><summary><span class="person-mark" aria-hidden="true">'+esc(Array.from(x.targetName||'?')[0])+'</span><span class="conversation-preview"><b>'+esc(x.targetName||'目标客户')+'</b><span class="text-preview">'+esc(last?.content||x.content||'暂无正文')+'</span></span><span class="state-chip '+(replies.length?'state-success':'state-neutral')+'">'+(replies.length?replies.length+' 条回复':'暂无新回复')+'</span></summary><div class="conversation-body"><div class="record-meta"><span>账号：'+esc(x.accountName)+'</span><span>'+esc(x.status)+'</span></div><div class="message-out"><small>我方评论</small><p>'+esc(x.content)+'</p></div>'+replies.map(r=>'<div class="message-in"><b>'+esc(r.name)+'</b><p>'+esc(r.content)+'</p><small>'+time(r.at)+'</small></div>').join('')+(!replies.length?'<p class="muted">暂未发现直接关联回复</p>':'')+'<div class="record-footer"><small>最近读取：'+(x.lastReadAt?time(x.lastReadAt):'尚未读取')+'</small><div class="record-actions">'+sourceLink(x)+(x.status==='已核验成功'?'<button data-feedback-read="'+esc(x.id)+'">读取此条回复</button>':'')+'</div></div></div></details>';}).join('')+(rows.length?'':empty('暂无互动对话'))+'</div></section></div>';
 }
 
 function labelWorkspaceForms(){
@@ -379,6 +389,30 @@ function labelWorkspaceForms(){
   }
  }
 }
+
+function animateNumbers(){
+ if(typeof requestAnimationFrame!=='function')return;
+ for(const el of document.querySelectorAll('[data-count]')){
+  const target=Number(el.dataset.count);
+  if(!Number.isFinite(target)||target<=0)continue;
+  const start=performance.now(),dur=420;
+  const step=now=>{
+   const p=Math.min(1,(now-start)/dur),eased=1-(1-p)**3;
+   el.textContent=String(Math.round(target*eased));
+   if(p<1)requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+ }
+}
+
+// Mouse-tracking spotlight aura on .spot cards
+document.addEventListener('pointermove',e=>{
+ const card=e.target.closest?.('.spot');
+ if(!card||!card.getBoundingClientRect)return;
+ const r=card.getBoundingClientRect();
+ card.style.setProperty('--mx',`${e.clientX-r.left}px`);
+ card.style.setProperty('--my',`${e.clientY-r.top}px`);
+});
 
 function watchCustomerAnalysis(){
  clearTimeout(analysisPoll);
@@ -411,29 +445,41 @@ document.addEventListener('input',e=>{
 document.addEventListener('keydown',e=>{
  if(e.key==='Escape'&&document.body.classList.contains('nav-open')){
   document.body.classList.remove('nav-open');
-  $('#nav-toggle').setAttribute('aria-expanded','false');
-  $('#nav-toggle').focus();
+  $('#nav-toggle')?.setAttribute('aria-expanded','false');
+  $('#nav-toggle')?.focus();
+ }
+ if((e.metaKey||e.ctrlKey)&&e.key==='Enter'&&e.target.id==='campaign-goal-text'){
+  e.preventDefault();
+  $('#campaign-goal')?.requestSubmit?.();
  }
 });
 
 document.addEventListener('click',async e=>{
  if(e.target.closest('#nav-toggle')){
   const open=document.body.classList.toggle('nav-open');
-  $('#nav-toggle').setAttribute('aria-expanded',String(open));
+  $('#nav-toggle')?.setAttribute('aria-expanded',String(open));
   if(open)$('#nav button.active')?.focus();
   return;
  }
  if(e.target.closest('#nav-dismiss')){
   document.body.classList.remove('nav-open');
-  $('#nav-toggle').setAttribute('aria-expanded','false');
-  $('#nav-toggle').focus();
+  $('#nav-toggle')?.setAttribute('aria-expanded','false');
+  $('#nav-toggle')?.focus();
   return;
  }
  const b=e.target.closest('button');if(!b)return;
  if(b.hasAttribute('data-close')){$('#detail').close();return;}
+ if(b.dataset.goalExample){
+  goalText=b.dataset.goalExample;
+  const input=$('#campaign-goal-text');
+  if(input){input.value=goalText;input.focus();}
+  return;
+ }
  if(b.dataset.page){
   productSearch='';productStatus='';productLimit=50;dashboardScope='';dashboardExecutionId='';campaignScope='';executionScope='';
-  page=b.dataset.page;window.scrollTo(0,0);render();return;
+  page=b.dataset.page;window.scrollTo(0,0);render();
+  if(b.hasAttribute('data-focus-composer'))$('#campaign-goal-text')?.focus?.();
+  return;
  }
  if(b.dataset.settingsTab){settingsTab=b.dataset.settingsTab;render();return;}
  if(b.dataset.detail){detail(b.dataset.detail);return;}
@@ -475,7 +521,7 @@ document.addEventListener('click',async e=>{
      const img=d?.img||d?.image,areaNow=$('#login-qr');if(!areaNow)return;
      areaNow.replaceChildren();
      if(typeof img==='string'&&/^data:image\/(png|jpeg|webp);base64,/.test(img)){
-      const el=document.createElement('img');el.src=img;el.style.maxWidth='180px';el.style.borderRadius='6px';
+      const el=document.createElement('img');el.src=img;el.style.maxWidth='180px';el.style.borderRadius='8px';
       areaNow.append(el);
      }else areaNow.textContent=d?.is_logged_in?'已登录':'未返回二维码';
     }else await refresh();
@@ -539,7 +585,7 @@ document.addEventListener('submit',async e=>{
  }
  e.preventDefault();
  const b=Object.fromEntries(new FormData(f));
- const btn=f.querySelector('button:not([type="button"])')||f.querySelector('button');
+ const btn=f.querySelector('button:not([type="button"]):not(.chip)')||f.querySelector('button.primary');
  if(btn)btn.disabled=true;
  try{
   if(f.id==='campaign-goal'){
@@ -576,7 +622,7 @@ document.addEventListener('submit',async e=>{
   else if(f.matches('.feedback-done')&&$('#detail').open&&$('#detail').dataset.customerId)customerDetail($('#detail').dataset.customerId);
   toast('已保存');
  }catch(err){toast(err.message);}
- finally{if(btn){btn.disabled=false;if(f.id==='campaign-goal')btn.textContent='生成查找方案';}}
+ finally{if(btn){btn.disabled=false;if(f.id==='campaign-goal')btn.innerHTML='生成查找方案 <span class="kbd">↵</span>';}}
 });
 
 setInterval(async()=>{
