@@ -2,6 +2,16 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {installExecutor} from './executor.mjs';
 import {installWorkflow} from './workflow.mjs';
+import {assertCommentStyle} from './comment-style.mjs';
+
+test('评论规则只陈述亲历，入门问题允许起步建议，禁止主动推荐',()=>{
+ const experience='我现在跟着一位早稻田的老师学日语。';
+ assert.doesNotThrow(()=>assertCommentStyle('找到了！'+experience,{automatic:true,experience,leadContent:'宝宝你最后找到了吗，我也想找个班'}));
+ assert.doesNotThrow(()=>assertCommentStyle('零基础先把五十音和发音练准，我现在跟着一位早稻田的老师学日语。',{automatic:true,experience,leadContent:'怎么开始学日语呢'}));
+ assert.throws(()=>assertCommentStyle('我现在跟着一位早稻田的老师学日语，推荐给你。',{automatic:true,experience,leadContent:'求推荐线上课'}),/推销/);
+ assert.throws(()=>assertCommentStyle('我现在跟着一位早稻田的老师学日语，先看课程安排。',{automatic:true,experience,leadContent:'求推荐线上课'}),/起步建议/);
+});
+
 test('同帖子多条回复巡检复用读取，账号隔离且缓存到期重新读取',async()=>{
  let calls=0,time=Date.now();const f=fixture({now:()=>new Date(time).toISOString(),fetcher:async()=>{calls++;return {ok:true,json:async()=>({success:true,data:{feed_id:'feed',comments:[]}})};}});
  for(const id of ['x','y'])f.put('execution',{id,accountId:'a',feedId:'feed',xsecToken:'token',status:'已核验成功',verifiedCommentId:id});
@@ -84,7 +94,7 @@ test('自动任务直接发布并回读，反复运行不会再次发布',async(
  const automatic={automatic:true};
  const workflow=installWorkflow({
   all,get,put,now:()=>new Date().toISOString(),isBlocked:()=>false,
-  draft:async()=>({content:'可以先问一下每周几次课和课后有没有作业反馈。'}),
+  draft:async()=>({content:'帖子里没写具体课程安排。'}),
   prepare:body=>service.route('/api/executor/prepare',body,automatic),
   publish:id=>service.route('/api/executor/send',{id},automatic)
  });

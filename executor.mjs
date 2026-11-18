@@ -16,7 +16,7 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
   const lead=get(x.leadId);
   const profile=commentProfile(get('workflow-config'),x.accountId);
   if(x.autoPublish)checkAutomaticReply(x,lead,profile);
-  assertCommentStyle(x.content,{automatic:x.autoPublish,experience:profile.experience});
+  assertCommentStyle(x.content,{automatic:x.autoPublish,experience:profile.experience,leadContent:lead.content});
   checkLead(lead);
   if(x.evidenceVersion!==evidenceVersion(lead))throw Error('客户信息或意向已变化，请重新生成评论');
  }
@@ -136,7 +136,7 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
    if(all('execution').some(x=>x.taskId===task.id&&x.releasePending))throw Error('总部占用正在释放，请稍后重新准备');
    const content=String(b.content||'').trim();if(!content||content.length>1000)throw Error('评论需为1至1000字');
    const profile=commentProfile(get('workflow-config'),task.accountId);
-   assertCommentStyle(content,{automatic,experience:profile.experience});
+   assertCommentStyle(content,{automatic,experience:profile.experience,leadContent:lead.content});
    const feedId=String(b.feedId||lead.feedId||'').trim(),xsecToken=String(b.xsecToken||lead.xsecToken||'').trim();if(!feedId||!xsecToken)throw Error('缺少笔记ID或xsec_token，请从有效笔记链接补充');
    const kind=b.kind==='reply'?'reply':'comment';const commentId=String(b.commentId||lead.commentId||'');if(kind==='reply'&&!commentId)throw Error('回复评论需要目标评论ID');
    if(automatic)checkAutomaticReply({kind,commentId,feedId,commentVersion:profile.version},lead,profile);
