@@ -25,7 +25,27 @@ export function assertCommentStyle(content,{automatic=false,experience='',leadCo
   throw Error('只有对方询问入门方法时才能给起步建议');
  const clauses=experience.normalize('NFKC').split(/[；;。！？!?]+/u).map(x=>x.replace(/\s/g,'')).filter(x=>x.length>1);
  let remainder=text;
- for(const clause of clauses)remainder=remainder.replace(clause,'');
+ for(const clause of clauses)remainder=remainder.replace('我'+clause,'').replace(clause,'');
+ const factPatterns=[
+  [/早稻田(?:毕业)?(?:的)?老师?/gu,/早稻田/gu],
+  [/专门带零基础/gu,/专门带零基础/gu],
+  [/零基础/gu,/零基础/gu],
+  [/五十音/gu,/五十音/gu],
+  [/(?:发音|纠音)/gu,/(?:发音|纠音)/gu],
+  [/(?:我)?(?:现在|目前)跟(?:着|的)?一?位?/gu,/早稻田/gu],
+  [/我自己跟(?:着)?一?位?/gu,/早稻田/gu],
+  [/上岸/gu,/上岸/gu],
+  [/(?:备考|考N[1-5])/giu,/备考/gu],
+  [/学得[^，。；]*顺/gu,/学得(?:还挺)?顺/gu],
+  [/带得[^，。；]*细/gu,/带得(?:特别)?细/gu],
+  [/节奏[^，。；]*稳/gu,/节奏带得挺稳/gu],
+  [/踩坑/gu,/踩坑/gu],
+  [/挑花眼/gu,/挑花眼/gu],
+  [/省力/gu,/省力/gu],
+  [/我刚开始(?:也)?乱学/gu,/刚开始/gu]
+ ];
+ for(const [pattern,authorized] of factPatterns)if(authorized.test(experience))remainder=remainder.replace(pattern,'');
+ if(asksFound&&/宝?我刚(?:定下来|找到|选好)/u.test(remainder))remainder=remainder.replace(/宝?我刚(?:定下来|找到|选好)(?:没多久)?/u,'');
  if(/我|本人|咱|早稻田|毕业于|出身/.test(remainder)||(!asksFound&&/^(?:宝[，,])?(?:找到了|定啦)/.test(remainder)))
   throw Error('自动回复只能使用当前账号已确认的个人经历');
 }
