@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {installExecutor} from './executor.mjs';
 import {installWorkflow} from './workflow.mjs';
-import {assertCommentStyle} from './comment-style.mjs';
+import {assertCommentStyle,experienceExample} from './comment-style.mjs';
 
 test('评论规则只陈述亲历，入门问题允许起步建议，禁止主动推荐',()=>{
  const experience='我现在跟着一位早稻田的老师学日语。';
@@ -12,6 +12,30 @@ test('评论规则只陈述亲历，入门问题允许起步建议，禁止主�
  assert.doesNotThrow(()=>assertCommentStyle('找到了！我现在跟着一位早稻田的老师学日语，目前学得还挺顺。',{automatic:true,experience:rich,leadContent:'宝宝你最后找到了吗，我也想找个班'}));
  assert.throws(()=>assertCommentStyle('我现在跟着一位早稻田的老师学日语，推荐给你。',{automatic:true,experience,leadContent:'求推荐线上课'}),/推销/);
  assert.throws(()=>assertCommentStyle('我现在跟着一位早稻田的老师学日语，先看课程安排。',{automatic:true,experience,leadContent:'求推荐线上课'}),/起步建议/);
+});
+
+test('运营示范话术全部放行，越界事实、错场景建议、问句和近似重复被拦截',()=>{
+ const experience=experienceExample,found='宝宝你最后找到了吗，我也想找个班',start='怎么开始呢';
+ for(const text of [
+  '找到了！之前挑花眼了，后来跟了一位早稻田的老师，节奏带得挺稳的，没有那些乱七八糟的套路，目前学得还挺顺。',
+  '宝我刚定下来没多久，目前跟的一位早稻田毕业的老师，专门带零基础，挺有耐心的。',
+  '定啦，跟着一位早稻田的老师在学，入门阶段带得特别细，总算没踩坑。'
+ ])assert.doesNotThrow(()=>assertCommentStyle(text,{automatic:true,experience,leadContent:found}),text);
+ for(const text of [
+  '零基础先把五十音和发音练准就行，千万别直接背单词。我刚开始也乱学，后来跟了一位早稻田的老师把发音顺了一遍，后面就轻松多了。',
+  '太懂这种没头绪的感觉了！建议前两周专攻五十音和纠音，我自己跟着一位早稻田的老师把基础打牢的，比自己瞎啃省力太多了。',
+  '先花一两周把五十音啃下来，有人带一遍纠发音会快很多。我现在跟的早稻田老师带入门挺细的，可以先从发音开始练~'
+ ])assert.doesNotThrow(()=>assertCommentStyle(text,{automatic:true,experience,leadContent:start}),text);
+ const reject=(text,lead,pattern,recent=[])=>assert.throws(()=>assertCommentStyle(text,{automatic:true,experience,leadContent:lead,recent}),pattern,text);
+ reject('找到了！跟着一位早稻田的老师，三个月就考过N2了。',found,/个人经历/);
+ reject('定啦，现在跟一位外教老师在学，挺有耐心的。',found,/个人经历/);
+ reject('找到了，感觉比大机构对路子多了。',found,/个人经历/);
+ reject('找到了！建议你先把五十音练好。',found,/起步建议/);
+ reject('找到了，跟着一位早稻田的老师在学，你想学哪种？',found,/客服或指导/);
+ reject('找到了，跟着一位早稻田的老师在学，需要的话推荐给你~',found,/推销/);
+ reject('找到了！'+'跟着一位早稻田的老师在学，入门阶段带得特别细，'.repeat(4),found,/字以内/);
+ reject('定啦，跟着一位早稻田的老师在学，入门阶段带得特别细，总算没踩坑~',found,/近期评论/,['定啦，跟着一位早稻田的老师在学，入门阶段带得特别细，总算没踩坑。']);
+ reject('找到了，跟着一位早稻田的老师在学。','这家怎么收费',/找到了/);
 });
 
 test('同帖子多条回复巡检复用读取，账号隔离且缓存到期重新读取',async()=>{

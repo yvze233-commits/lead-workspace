@@ -1,5 +1,5 @@
 import {evidenceVersion,hasCourseIntent,isCommentReplyTarget} from './contact-policy.mjs';
-import {commentProfile} from './comment-style.mjs';
+import {commentProfile,experienceMaxLength} from './comment-style.mjs';
 import {randomUUID} from 'node:crypto';
 export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,publish,canPrepare=()=>true,eligible=()=>true,selectCampaign=()=>undefined}) {
  let running=false;
@@ -93,7 +93,7 @@ export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,publish
   const submitted=String(b.commentExperience??'').trim();
   const experience=accountId===current.accountId?(b.commentExperience===undefined?current.commentExperience||'':submitted)
    :submitted===current.commentExperience?'':submitted;
-  if(experience.length>120)throw Error('可公开的亲历最多120字');
+  if(experience.length>experienceMaxLength)throw Error(`可公开的亲历最多${experienceMaxLength}字`);
   if(experience&&!get(accountId)?.platformId)throw Error('请先选择这段亲历所属的跟进账号');
   return put('config',{id:'workflow-config',enabled:b.enabled===true,accountId,dailyDraftLimit:limit,commentExperience:experience});
  }
