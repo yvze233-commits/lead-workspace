@@ -142,16 +142,16 @@ function navIcon(key){
 
 function renderNavigation(){
  const navItems=[
-  ['collect','获客任务','AI 规划与漏斗',['collect','overview'],(state.campaigns||[]).length,'indigo'],
-  ['customers','客户与原文','意向分级与原话',['customers','sources','leads'],(state.customers||[]).length||(state.leads||[]).length,'emerald'],
-  ['deliveries','评论与互动','核验与回复收件箱',['deliveries','feedback','executor','tasks'],(state.followups||[]).filter(x=>x.status==='待处理').length||(state.executions||[]).length,'rose'],
-  ['automation','系统设置','规则、账号与引擎',['automation','accounts','ai','health','reports','sync'],0,'amber']
+  ['collect','获客任务',['collect','overview'],(state.campaigns||[]).length],
+  ['customers','客户与原文',['customers','sources','leads'],(state.customers||[]).length||(state.leads||[]).length],
+  ['deliveries','评论与互动',['deliveries','feedback','executor','tasks'],(state.followups||[]).filter(x=>x.status==='待处理').length||(state.executions||[]).length],
+  ['automation','系统设置',['automation','accounts','ai','health','reports','sync'],0]
  ];
  const nav=$('#nav');
  const navScrollTop=nav?.scrollTop||0;
- nav.innerHTML='<section class="nav-section">'+navItems.map(([key,label,desc,matches,count,theme])=>{
+ nav.innerHTML='<section class="nav-section"><div class="nav-group">工作台菜单</div>'+navItems.map(([key,label,matches,count])=>{
   const active=matches.includes(page);
-  return '<button data-page="'+key+'" data-theme="'+theme+'" title="'+label+'" '+(active?'aria-current="page"':'')+' class="orb-btn '+(active?'active':'')+'"><span class="orb-cube"><span class="orb-shine"></span>'+navIcon(key)+'</span><span class="nav-label orb-tooltip"><b>'+label+'</b><small>'+desc+'</small></span>'+(count?'<span class="nav-count">'+count+'</span>':'')+'</button>';
+  return '<button data-page="'+key+'" title="'+label+'" '+(active?'aria-current="page"':'')+' class="ant-menu-item '+(active?'active':'')+'">'+navIcon(key)+'<span class="nav-label">'+label+'</span>'+(count?'<span class="nav-count">'+count+'</span>':'')+'</button>';
  }).join('')+'</section>';
  nav.scrollTop=navScrollTop;
  $('#nav').querySelectorAll('[data-page]').forEach(b=>b.addEventListener('click',()=>{
@@ -285,20 +285,20 @@ function productDataPage(kind){
  const heading=sources?'采集数据':records?'发布记录':'客户工作台';
  const descriptions=sources?'保留评论原话、所属笔记和采集来源。':records?'每次提交单独记录。':'先看客户需求和跟进阶段。';
  const kpis=sources?[
-  ['累计原文信号',all.length,'#6366f1'],
-  ['可跟进高价值',all.filter(l=>l.analysis?.value==='可跟进').length,'#10b981'],
-  ['待 AI 分析',all.filter(l=>!l.analysis).length,'#f59e0b'],
-  ['已排除水词/非目标',all.filter(l=>l.analysis?.value==='无效').length,'#94a3b8']
+  ['累计原文信号',all.length,'#1677ff'],
+  ['可跟进高价值',all.filter(l=>l.analysis?.value==='可跟进').length,'#52c41a'],
+  ['待 AI 分析',all.filter(l=>!l.analysis).length,'#faad14'],
+  ['已排除水词/非目标',all.filter(l=>l.analysis?.value==='无效').length,'#8c8c8c']
  ]:records?[
-  ['累计提交评论',all.length,'#6366f1'],
-  ['平台核验成功',all.filter(x=>x.status==='已核验成功').length,'#10b981'],
-  ['自动回读核验中',all.filter(x=>['结果未知','执行器报告成功'].includes(x.status)&&!x.verificationClosedAt).length,'#f59e0b'],
-  ['待发送草稿',all.filter(x=>x.status==='待发送').length,'#ec4899']
+  ['累计提交评论',all.length,'#1677ff'],
+  ['平台核验成功',all.filter(x=>x.status==='已核验成功').length,'#52c41a'],
+  ['自动回读核验中',all.filter(x=>['结果未知','执行器报告成功'].includes(x.status)&&!x.verificationClosedAt).length,'#faad14'],
+  ['待发送草稿',all.filter(x=>x.status==='待发送').length,'#eb2f96']
  ]:[
-  ['去重客户总数',all.length,'#6366f1'],
-  ['高意向可跟进',all.filter(c=>customerSignal(c)?.analysis?.value==='可跟进').length,'#10b981'],
-  ['已触达 / 已回复',all.filter(c=>['已触达','已回复','有效咨询','预约试听','已成交'].includes(c.stage)).length,'#ec4899'],
-  ['待 AI 判断',all.filter(c=>!customerSignal(c)?.analysis).length,'#f59e0b']
+  ['去重客户总数',all.length,'#1677ff'],
+  ['高意向可跟进',all.filter(c=>customerSignal(c)?.analysis?.value==='可跟进').length,'#52c41a'],
+  ['已触达 / 已回复',all.filter(c=>['已触达','已回复','有效咨询','预约试听','已成交'].includes(c.stage)).length,'#eb2f96'],
+  ['待 AI 判断',all.filter(c=>!customerSignal(c)?.analysis).length,'#faad14']
  ];
  const totalKpi=Math.max(1,all.length);
  const ribbon='<div class="data-kpi-ribbon">'+kpis.map(([k,v,c])=>'<div class="kpi-tile" style="--tile-color:'+c+'"><div class="kpi-top"><span>'+k+'</span><strong>'+v+'</strong></div><div class="kpi-bar"><i style="width:'+Math.min(100,Math.max(v?10:3,Math.round(v/totalKpi*100)))+'%;background:'+c+'"></i></div></div>').join('')+'</div>';
