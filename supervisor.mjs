@@ -5,6 +5,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {existsSync, mkdirSync, appendFileSync, writeFileSync, unlinkSync, readFileSync, openSync, closeSync} from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {networkInterfaces} from 'node:os';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const data = path.join(root, 'data');
@@ -74,9 +75,13 @@ function runBackup() {
 
 function startServer() {
  runBackup();
+ const lanHosts=Object.values(networkInterfaces()).flat().filter(x=>x&&x.family==='IPv4'&&!x.internal).map(x=>x.address);
+ const lanEnabled=process.env.LEAD_LAN==='1';
+ const bindHost=lanEnabled?(process.env.LEAD_BIND_HOST||'0.0.0.0'):(process.env.LEAD_BIND_HOST||'127.0.0.1');
+ const allowedHosts=[...new Set([...(process.env.LEAD_ALLOWED_HOSTS||'').split(',').map(x=>x.trim()).filter(Boolean),...lanHosts])];
  child = spawn(process.execPath, [path.join(root, 'server.mjs')], {
   cwd: root, stdio: 'inherit', windowsHide: true,
-  env: {...process.env, LEAD_EXECUTOR_URL: bundled.connection.baseUrl, LEAD_EXECUTOR_TOKEN: bundled.connection.token}
+  env: {...process.env, LEAD_LAN:lanEnabled?'1':'0', LEAD_BIND_HOST:bindHost, LEAD_ALLOWED_HOSTS:allowedHosts.join(','), LEAD_EXECUTOR_URL: bundled.connection.baseUrl, LEAD_EXECUTOR_TOKEN: bundled.connection.token}
  });
  child.once('error', error => {console.error('工作台启动失败：' + error.message); stop(1);});
  child.once('exit', code => {
