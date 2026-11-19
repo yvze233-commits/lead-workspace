@@ -179,11 +179,18 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
    '--no-first-run',
    '--no-default-browser-check',
    '--disable-blink-features=AutomationControlled',
-   ...(visible ? [] : ['--headless=new']),
-   'about:blank'
+   ...(visible ? ['--new-window', '--window-size=1180,820', 'https://www.douyin.com/'] : ['--headless=new', 'about:blank'])
   ];
-  browserProc = spawn(exe, args, {stdio: 'ignore', windowsHide: !visible, detached: false});
-  browserProc.once('exit', () => { browserProc = null; debugPort = 0; });
+  if (visible && process.platform === 'win32') {
+   // 通过 cmd start 以 SW_SHOWNORMAL 弹出可见桌面窗口，避免继承 supervisor 的 windowsHide
+   const q = s => '"' + String(s).replaceAll('"', '\\"') + '"';
+   const cmdLine = 'start "" ' + [q(exe), ...args.map(q)].join(' ');
+   browserProc = spawn('cmd.exe', ['/d', '/s', '/c', cmdLine], {stdio: 'ignore', windowsHide: true, detached: true});
+   browserProc.unref();
+  } else {
+   browserProc = spawn(exe, args, {stdio: 'ignore', windowsHide: !visible, detached: false});
+   browserProc.once('exit', () => { browserProc = null; debugPort = 0; });
+  }
   const deadline = Date.now() + 15000;
   while (Date.now() < deadline) {
    if (await isPortAlive(port)) {
