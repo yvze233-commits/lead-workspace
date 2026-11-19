@@ -1,6 +1,13 @@
+import {disqualifyReason} from './contact-policy.mjs';
+
 const compact=value=>String(value||'').normalize('NFKC').replace(/\s+/g,'');
+
 export function groundIntent(lead,analysis){
  if(!['高','中'].includes(analysis.intent)&&analysis.value!=='可跟进')return analysis;
+ const blocked=disqualifyReason(lead.content);
+ if(blocked){
+  return {...analysis,intent:'无',value:'无效',demandType:'非目标',reason:'规则复核排除：'+blocked};
+ }
  const evidence=compact(analysis.evidence).replace(/^[“”"「『]+|[“”"」』]+$/g,'');
  const own=compact(lead.content);
  if(evidence&&own.includes(evidence)&&!/^(?:d+|顶+|来了|哈哈+|[^\p{L}\p{N}]+)$/iu.test(evidence))return analysis;

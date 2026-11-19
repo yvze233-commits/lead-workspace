@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {installCollector} from './collector.mjs';
 import {installWorkflow} from './workflow.mjs';
+import {hasCourseIntent,isLowValueComment} from './contact-policy.mjs';
+import {groundIntent} from './customer-intent.mjs';
 
 function store(){
  const rows=new Map();
@@ -110,4 +112,23 @@ test('拟人发布节奏：单轮只发一条并在冷却与静默时段自动�
  currentTime='2026-11-19T02:01:05.000Z';
  await workflow.tick();
  assert.deepEqual(published,['ex-1','ex-2']);
+});
+
+test('精准度优化：减少漏判（踩坑换课/口语追问）并拦截假阳性（同行/劝退/纯自学工具）',()=>{
+ const high={value:'可跟进',intent:'高',demandType:'寻找机构',identity:'潜在学员'};
+ // 防漏判：踩坑想换课不再被「之前报了」误杀
+ assert.equal(isLowValueComment('我之前报了个大班听不懂，现在想换个一对一老师'),false);
+ assert.equal(hasCourseIntent({content:'我之前报了个大班听不懂，现在想换个一对一老师',analysis:high}),true);
+ // 防漏判：口语化高意向表达（同问/私一下/在职晚班/自然表述锚定证据）
+ assert.equal(hasCourseIntent({content:'同问！上班族零基础晚上有课吗',analysis:high}),true);
+ assert.equal(hasCourseIntent({content:'今年想系统学一下，准备花钱找人盯着学',analysis:{...high,evidence:'准备花钱找人盯着学'}}),true);
+ // 防误判：同行自荐、劝退反报班、纯问自学APP/UP主
+ assert.equal(isLowValueComment('我是日语老师，可以教你，需要的话私信我'),true);
+ assert.equal(isLowValueComment('报班都是智商税，千万别报网课'),true);
+ assert.equal(isLowValueComment('求推荐好用的背单词APP和B站UP主'),true);
+ assert.equal(hasCourseIntent({content:'报班都是智商税，千万别报网课',analysis:high}),false);
+ // AI 幻觉二次兜底拦截
+ const grounded=groundIntent({content:'报班都是智商税，千万别报网课'},{...high,evidence:'报班都是智商税'});
+ assert.equal(grounded.value,'无效');
+ assert.equal(grounded.intent,'无');
 });
