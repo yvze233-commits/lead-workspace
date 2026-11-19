@@ -91,6 +91,7 @@ export function assertCommentStyle(content,{automatic=false,experience='',leadCo
  for(const pattern of hardFacts)for(const [token] of text.matchAll(pattern))
   if(!exp.includes(token))throw Error(`自动回复只能使用当前账号已确认的个人经历（未确认：${token}）`);
  const asksFound=foundAsk.test(lead);
+ const fabricatedTeacher=/跟(?:了|着|的).{0,8}(?:老师|私教|外教|机构)|(?:老师|机构).{0,6}(?:带得|带我|教得|对路|靠谱|专业)|比.{0,4}(?:机构|老师)/;
  if(exp){
   for(let clause of text.split(/[，,。！!~～…；;、]+/u).filter(Boolean)){
    if(asksFound)clause=clause.replace(foundOpener,'');
@@ -99,6 +100,8 @@ export function assertCommentStyle(content,{automatic=false,experience='',leadCo
    if(!personalClause.test(clause))continue;
    if(!grounded(clause,exp))throw Error('自动回复只能使用当前账号已确认的个人经历');
   }
+ }else if(fabricatedTeacher.test(text)){
+  throw Error('自动回复只能使用当前账号已确认的个人经历');
  }
  if(!asksFound&&/^(?:(?:宝|姐妹)[，,！!]?)?(?:找到了|找到啦|定啦)/.test(text))throw Error('对方没有问是否找到，不要用“找到了/定啦”开头');
  for(const previous of recent)if(similarity(text,previous)>=0.75)throw Error('与当前账号近期评论过于相似，请换个开头和说法');
