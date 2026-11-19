@@ -12,7 +12,7 @@ New-Item -ItemType Directory -Force -Path $pkgDir | Out-Null
 Write-Host '[2/5] 复制前后端业务代码与启动脚本...' -ForegroundColor Cyan
 Get-ChildItem -Path $root -File | Where-Object {
  ($_.Extension -eq '.mjs' -and $_.Name -notlike '*.test.mjs') -or
- $_.Name -in @('package.json','start.cmd','start-visible.cmd','stop.cmd','stop.ps1','admin-setup.cmd','admin-maintain.cmd','restore.cmd','upgrade.cmd','upgrade.ps1','README.md','THIRD-PARTY-NOTICES.md')
+ $_.Name -in @('package.json','start.cmd','start-visible.cmd','stop.cmd','stop.ps1','admin-setup.cmd','admin-maintain.cmd','restore.cmd','upgrade.cmd','upgrade.ps1','启动抖音浏览器.cmd','README.md','THIRD-PARTY-NOTICES.md')
 } | ForEach-Object { Copy-Item $_.FullName (Join-Path $pkgDir $_.Name) -Force }
 
 Copy-Item (Join-Path $root 'public') (Join-Path $pkgDir 'public') -Recurse -Force
@@ -47,14 +47,15 @@ $guide = @"
    双击【stop.cmd】即可安全关闭工作台和内置执行器。
 
 3. 首次使用建议
-   - 打开「系统设置 → 账号与扫码」点击「获取二维码」扫码登录小红书。
+   - 小红书：打开「系统设置 → 账号与扫码」点击「获取二维码」扫码登录。
+   - 抖音：在「账号与扫码」右侧点击「获取抖音登录二维码」直接扫码，或双击本目录【启动抖音浏览器.cmd】在可见 Edge 窗口扫码登录。
    - 打开「系统设置 → 自动化策略」点击「安全养号（推荐）」一键应用推荐参数。
-   - 无需购买 TikHub 也可直接选择「仅本机执行器采集（0 数据费）」跑通全流程。
+   - 无需购买 TikHub 也可直接选择「小红书 · 本机执行器采集」或「抖音 · 本机 Edge 采集」（均 0 数据费）跑通全流程。
 
 4. 网络注意事项
    - 请勿手动双击外部的 xiaohongshu-mcp.exe，避免端口与浏览器冲突。
    - 如果电脑开启了 VPN / 代理软件（如 Clash 等），请切换为规则模式并将
-     xiaohongshu.com 与 xhscdn.com 设为直连（DIRECT），否则扫码可能超时。
+     xiaohongshu.com、xhscdn.com、douyin.com 设为直连（DIRECT），否则扫码或抖音首次发评可能触发安全验证。
 "@
 Set-Content -Path (Join-Path $pkgDir '使用说明.txt') -Value $guide -Encoding UTF8
 

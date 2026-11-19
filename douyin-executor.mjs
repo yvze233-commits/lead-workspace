@@ -89,6 +89,22 @@ class CDPClient {
  }
 }
 
+// 解析标准 JSON 或抖音流式分块（HTTP chunked stream）响应
+export function parseDouyinJsonChunks(rawText) {
+ const text = String(rawText || '').trim();
+ if (!text) return [];
+ try {
+  return [JSON.parse(text)];
+ } catch {}
+ const list = [];
+ for (const line of text.split(/\r?\n/)) {
+  const s = line.trim();
+  if (!s.startsWith('{') && !s.startsWith('[')) continue;
+  try { list.push(JSON.parse(s)); } catch {}
+ }
+ return list;
+}
+
 // 标准化抖音搜索接口响应为 collector 通用笔记结构
 export function normalizeDouyinSearchPayload(payload) {
  const raw = payload?.data || payload?.aweme_list || [];
@@ -176,6 +192,12 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
  }
 
  async function ensureBrowser({visible = true} = {}) {
+  const fixedPort = Number(process.env.LEAD_DOUYIN_DEBUG_PORT || 9222);
+  if (await isPortAlive(fixedPort)) {
+   debugPort = fixedPort;
+   savePort(fixedPort);
+   return fixedPort;
+  }
   if (await isPortAlive(debugPort)) return debugPort;
   const savedPort = readSavedPort();
   if (await isPortAlive(savedPort)) {
@@ -205,7 +227,7 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
    }
    await new Promise(r => setTimeout(r, 300));
   }
-  throw Error('抖音 Edge 浏览器启动超时，请先关闭已打开的抖音 Edge 窗口后重试');
+  throw Error('抖音 Edge 浏览器启动超时，请先双击项目目录的「启动抖音浏览器.cmd」后重试');
  }
 
  async function getPageTarget(port) {
@@ -291,125 +313,164 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
   return withPage(async cdp => {
    await cdp.send('Page.bringToFront').catch(() => {});
    await cdp.send('Page.navigate', {url: 'https://www.douyin.com/user/self'});
-   await new Promise(r => setTimeout(r, 4500));
-   const status = await readLoginInfo(cdp, false);
-   if (status.loggedIn) return {...status, qrImage: ''};
-   // 精准定位顶部「登录 / Login」<button> 并用 CDP 真实鼠标点击
-   const btnPos = await cdp.send('Runtime.evaluate', {
-    expression: `(() => {
-     const el = Array.from(document.querySelectorAll('button')).find(b => {
-      const t = (b.innerText || '').trim();
-      if (!/login|登录/i.test(t)) return false;
-      const r = b.getBoundingClientRect();
-      return r.width > 30 && r.height > 20 && r.top >= 0 && r.top < 120;
-     });
-     if (!el) return null;
-     const r = el.getBoundingClientRect();
-     return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
-    })()`,
-    returnByValue: true
-   }).catch(() => null);
-   const pos = btnPos?.result?.value;
-   if (pos && Number.isFinite(pos.x)) {
-    await cdp.send('Input.dispatchMouseEvent', {type: 'mouseMoved', x: pos.x, y: pos.y}).catch(() => {});
-    await cdp.send('Input.dispatchMouseEvent', {type: 'mousePressed', x: pos.x, y: pos.y, button: 'left', clickCount: 1}).catch(() => {});
-    await cdp.send('Input.dispatchMouseEvent', {type: 'mouseReleased', x: pos.x, y: pos.y, button: 'left', clickCount: 1}).catch(() => {});
-    await new Promise(r => setTimeout(r, 3800));
-   }
-   // 精准裁剪登录弹窗或高清二维码图片
-   let qrImage = '';
-   try {
-    const evalQr = await cdp.send('Runtime.evaluate', {
+   const clickLogin = async () => {
+    const res = await cdp.send('Runtime.evaluate', {
      expression: `(() => {
-      const imgs = Array.from(document.querySelectorAll('img'));
-      const qr = imgs.find(i => {
-       const r = i.getBoundingClientRect();
-       return r.width >= 100 && r.width <= 340 && Math.abs(r.width - r.height) < 25 && r.left > 200 && (
-        (i.src && i.src.startsWith('data:image/')) ||
-        /二维码|qrcode|qr/i.test((i.alt || '') + ' ' + (i.className || '') + ' ' + (i.parentElement?.className || ''))
-       );
+      const el = Array.from(document.querySelectorAll('button')).find(b => {
+       const t = (b.innerText || '').trim();
+       if (!/login|登录/i.test(t)) return false;
+       const r = b.getBoundingClientRect();
+       return r.width > 30 && r.height > 20 && r.top >= 0 && r.top < 120;
       });
-      if (!qr) return null;
-      const r = qr.getBoundingClientRect();
-      return { src: qr.src?.startsWith('data:image/') ? qr.src : '', rect: { x: Math.max(0, r.left - 14), y: Math.max(0, r.top - 14), width: r.width + 28, height: r.height + 28 } };
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
      })()`,
      returnByValue: true
-    });
-    const found = evalQr?.result?.value;
-    if (found?.src) {
-     qrImage = found.src;
-    } else if (found?.rect) {
-     const shot = await cdp.send('Page.captureScreenshot', {format: 'png', clip: {...found.rect, scale: 1}});
-     if (shot?.data) qrImage = 'data:image/png;base64,' + shot.data;
-    }
-   } catch {}
+    }).catch(() => null);
+    const p = res?.result?.value;
+    if (!p || !Number.isFinite(p.x)) return false;
+    await cdp.send('Input.dispatchMouseEvent', {type: 'mouseMoved', x: p.x, y: p.y}).catch(() => {});
+    await cdp.send('Input.dispatchMouseEvent', {type: 'mousePressed', x: p.x, y: p.y, button: 'left', clickCount: 1}).catch(() => {});
+    await cdp.send('Input.dispatchMouseEvent', {type: 'mouseReleased', x: p.x, y: p.y, button: 'left', clickCount: 1}).catch(() => {});
+    return true;
+   };
+   // 先等待顶部「登录 / Login」按钮出现且页面加载稳定
+   let foundBtn = false;
+   const waitBtnUntil = Date.now() + 14000;
+   while (Date.now() < waitBtnUntil) {
+    await new Promise(r => setTimeout(r, 800));
+    const statusNow = await readLoginInfo(cdp, false);
+    if (statusNow.loggedIn) return {...statusNow, qrImage: ''};
+    const readyRes = await cdp.send('Runtime.evaluate', {
+     expression: `document.readyState === 'complete' && Array.from(document.querySelectorAll('button')).some(b => /login|登录/i.test((b.innerText || '').trim()) && b.getBoundingClientRect().top < 120 && b.getBoundingClientRect().width > 30)`,
+     returnByValue: true
+    }).catch(() => null);
+    if (readyRes?.result?.value) { foundBtn = true; break; }
+   }
+   if (foundBtn) {
+    await new Promise(r => setTimeout(r, 1200));
+    await clickLogin();
+   }
+   // 智能等待高清二维码渲染完成（最多 12 秒；若 4 秒仍未弹出登录框则自动补点一次）
+   let qrImage = '';
+   let retriedClick = false;
+   const waitQrStart = Date.now();
+   const waitQrUntil = waitQrStart + 12000;
+   while (Date.now() < waitQrUntil && !qrImage) {
+    await new Promise(r => setTimeout(r, 800));
+    try {
+     const evalQr = await cdp.send('Runtime.evaluate', {
+      expression: `(() => {
+       const modalVisible = /Scan to Log In|扫码登录|抖音App/i.test(document.body?.innerText || '');
+       const imgs = Array.from(document.querySelectorAll('img'));
+       const qrImg = imgs.find(i => {
+        const r = i.getBoundingClientRect();
+        return i.complete && i.naturalWidth >= 100 && r.width >= 110 && r.width <= 340 && Math.abs(r.width - r.height) < 25 && r.left > 180 && r.top > 120 && (
+         (i.src && i.src.startsWith('data:image/')) ||
+         /二维码|qrcode|qr/i.test((i.alt || '') + ' ' + (i.className || '') + ' ' + (i.parentElement?.className || ''))
+        );
+       });
+       if (qrImg) {
+        const r = qrImg.getBoundingClientRect();
+        return { modalVisible, src: qrImg.src?.startsWith('data:image/') ? qrImg.src : '', rect: { x: Math.max(0, r.left - 14), y: Math.max(0, r.top - 14), width: r.width + 28, height: r.height + 28 } };
+       }
+       const canvases = Array.from(document.querySelectorAll('canvas'));
+       const qrCanvas = canvases.find(c => {
+        const r = c.getBoundingClientRect();
+        return r.width >= 110 && r.width <= 340 && Math.abs(r.width - r.height) < 25 && r.left > 180 && r.top > 120;
+       });
+       if (qrCanvas) {
+        const r = qrCanvas.getBoundingClientRect();
+        return { modalVisible, src: '', rect: { x: Math.max(0, r.left - 14), y: Math.max(0, r.top - 14), width: r.width + 28, height: r.height + 28 } };
+       }
+       return { modalVisible, src: '', rect: null };
+      })()`,
+      returnByValue: true
+     });
+     const found = evalQr?.result?.value;
+     if (!found?.modalVisible && !retriedClick && Date.now() - waitQrStart > 3500) {
+      retriedClick = true;
+      await clickLogin();
+      continue;
+     }
+     if (found?.src) {
+      qrImage = found.src;
+     } else if (found?.rect) {
+      await new Promise(r => setTimeout(r, 600));
+      const shot = await cdp.send('Page.captureScreenshot', {format: 'png', clip: {...found.rect, scale: 1}});
+      if (shot?.data) qrImage = 'data:image/png;base64,' + shot.data;
+     }
+    } catch {}
+   }
    if (!qrImage) {
     try {
      const shot = await cdp.send('Page.captureScreenshot', {format: 'png'});
      if (shot?.data) qrImage = 'data:image/png;base64,' + shot.data;
     } catch {}
    }
-   return {...status, qrImage};
+   const finalStatus = await readLoginInfo(cdp, false);
+   return {...finalStatus, qrImage};
   }, {visible: true});
  }
 
  async function checkLogin() {
-  const activePort = (await isPortAlive(debugPort)) ? debugPort : readSavedPort();
-  if (!(await isPortAlive(activePort))) {
-   return put('check', {id: 'douyin-check', connected: false, loggedIn: false, platformId: '', username: '', error: '请先点击「打开抖音登录窗口」启动本机 Edge', at: now()});
+  const fixedPort = Number(process.env.LEAD_DOUYIN_DEBUG_PORT || 9222);
+  let activePort = 0;
+  if (await isPortAlive(fixedPort)) activePort = fixedPort;
+  else if (await isPortAlive(debugPort)) activePort = debugPort;
+  else if (await isPortAlive(readSavedPort())) activePort = readSavedPort();
+  if (!activePort) {
+   return put('check', {id: 'douyin-check', connected: false, loggedIn: false, platformId: '', username: '', error: '请双击项目目录的「启动抖音浏览器.cmd」打开可见 Edge 窗口后，再点检查登录', at: now()});
   }
   debugPort = activePort;
+  savePort(activePort);
   return withPage(cdp => readLoginInfo(cdp, false), {visible: true});
  }
 
  async function searchVideos({keyword, maxNotes = 8} = {}) {
   return withPage(async cdp => {
+   // 确保当前页面在 douyin.com 域下，复用页面内字节官方 bdms 运行时自动签名 fetch
+   const hostRes = await cdp.send('Runtime.evaluate', {expression: 'location.hostname', returnByValue: true}).catch(() => null);
+   if (!/douyin\.com$/i.test(hostRes?.result?.value || '')) {
+    await cdp.send('Page.navigate', {url: 'https://www.douyin.com/'});
+    await new Promise(r => setTimeout(r, 3800));
+   }
+   const kw = JSON.stringify(String(keyword || '').trim());
+   const count = Math.min(20, Math.max(8, Number(maxNotes) || 8));
    const captured = [];
-   const pendingBodies = [];
-   const off = cdp.on('Network.responseReceived', params => {
-    const u = params.response?.url || '';
-    if (/\/aweme\/v1\/web\/(?:general\/search\/single|search\/item)\//.test(u)) {
-     pendingBodies.push(params.requestId);
-    }
-   });
-   try {
-    const searchUrl = `https://www.douyin.com/search/${encodeURIComponent(keyword)}?type=video`;
-    await cdp.send('Page.navigate', {url: searchUrl});
-    const deadline = Date.now() + 14000;
-    while (Date.now() < deadline && pendingBodies.length === 0) {
-     await new Promise(r => setTimeout(r, 500));
-    }
-    await new Promise(r => setTimeout(r, 1500));
-    for (const reqId of pendingBodies) {
-     try {
-      const body = await cdp.send('Network.getResponseBody', {requestId: reqId}, 5000);
-      const parsed = JSON.parse(body.base64Encoded ? Buffer.from(body.body, 'base64').toString('utf8') : body.body);
-      captured.push(...normalizeDouyinSearchPayload(parsed));
-     } catch {}
-    }
-    // 兜底：若页面使用了 SSR / 首屏内嵌链接，直接从 DOM 提取视频链接
-    if (!captured.length) {
-     const domRes = await cdp.send('Runtime.evaluate', {
-      expression: `Array.from(document.querySelectorAll('a[href*="/video/"]')).slice(0, 20).map(a => {
-       const m = (a.getAttribute('href') || '').match(/\\/video\\/(\\d+)/);
-       return m ? { id: m[1], title: (a.innerText || a.getAttribute('title') || '').trim().slice(0, 100) } : null;
-      }).filter(Boolean)`,
-      returnByValue: true
-     });
-     const seen = new Set();
-     for (const row of domRes?.result?.value || []) {
-      if (seen.has(row.id)) continue;
-      seen.add(row.id);
-      captured.push({
-       id: row.id, model_type: 'note', xsec_token: '',
-       note_card: {note_id: row.id, id: row.id, display_title: row.title || keyword, desc: row.title || keyword, user: {user_id: '', nickname: ''}, interact_info: {}}
-      });
+   const seenIds = new Set();
+   const evalRes = await cdp.send('Runtime.evaluate', {
+    expression: `(async () => {
+     const kw = encodeURIComponent(${kw});
+     const urls = [
+      '/aweme/v1/web/search/item/?device_platform=webapp&aid=6383&channel=channel_pc_web&search_channel=aweme_video_web&keyword=' + kw + '&search_source=normal_search&query_correct_type=1&is_filter_search=0&offset=0&count=${count}',
+      '/aweme/v1/web/general/search/single/?device_platform=webapp&aid=6383&channel=channel_pc_web&search_channel=aweme_general&enable_history=1&keyword=' + kw + '&search_source=normal_search&query_correct_type=1&is_filter_search=0&offset=0&count=${count}'
+     ];
+     const bodies = [];
+     for (const u of urls) {
+      try {
+       const r = await fetch(u, { credentials: 'include' });
+       const txt = await r.text();
+       if (txt && txt.length > 50) bodies.push(txt);
+       if (bodies.length && txt.includes('aweme_id')) break;
+      } catch {}
+     }
+     return bodies;
+    })()`,
+    awaitPromise: true,
+    returnByValue: true
+   }, 20000);
+   for (const rawText of evalRes?.result?.value || []) {
+    for (const parsed of parseDouyinJsonChunks(rawText)) {
+     for (const item of normalizeDouyinSearchPayload(parsed)) {
+      if (!item?.id || seenIds.has(item.id)) continue;
+      seenIds.add(item.id);
+      captured.push(item);
      }
     }
-   } finally {
-    off();
    }
-   if (!captured.length) throw Error('抖音搜索未获取到视频列表（可能触发了登录或滑块验证，请先点击「打开抖音登录窗口」在 Edge 中完成验证）');
+   if (!captured.length) throw Error('抖音搜索未获取到视频列表（可能登录态失效或触发了风控验证，请重新扫码登录）');
    return {items: captured.slice(0, maxNotes), has_more: false};
   }, {visible: true});
  }
@@ -418,97 +479,138 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
   return withPage(async cdp => {
    const comments = [];
    let noteInfo = {id: String(awemeId), title: '', desc: '', user_info: {user_id: '', nickname: ''}};
-   const commentReqIds = [];
-   const detailReqIds = [];
-   const off = cdp.on('Network.responseReceived', params => {
-    const u = params.response?.url || '';
-    if (/\/aweme\/v1\/web\/comment\/list\//.test(u)) commentReqIds.push(params.requestId);
-    else if (/\/aweme\/v1\/web\/aweme\/detail\//.test(u)) detailReqIds.push(params.requestId);
-   });
-   try {
-    await cdp.send('Page.navigate', {url: `https://www.douyin.com/video/${encodeURIComponent(awemeId)}`});
-    const deadline = Date.now() + 14000;
-    while (Date.now() < deadline && commentReqIds.length === 0) {
-     await new Promise(r => setTimeout(r, 500));
-    }
-    // 轻滚一下评论区触发加载更多
-    await cdp.send('Runtime.evaluate', {expression: 'window.scrollBy(0, 500);'}).catch(() => {});
-    await new Promise(r => setTimeout(r, 1800));
-    for (const reqId of detailReqIds) {
-     try {
-      const body = await cdp.send('Network.getResponseBody', {requestId: reqId}, 5000);
-      const parsed = JSON.parse(body.base64Encoded ? Buffer.from(body.body, 'base64').toString('utf8') : body.body);
-      const aweme = parsed?.aweme_detail;
-      if (aweme) {
-       noteInfo = {
-        id: String(aweme.aweme_id || awemeId),
-        title: String(aweme.desc || '').slice(0, 120),
-        desc: String(aweme.desc || ''),
-        user_info: {user_id: String(aweme.author?.uid || aweme.author?.sec_uid || ''), nickname: String(aweme.author?.nickname || '')}
-       };
-      }
-     } catch {}
-    }
-    const seen = new Set();
-    for (const reqId of commentReqIds) {
-     try {
-      const body = await cdp.send('Network.getResponseBody', {requestId: reqId}, 5000);
-      const parsed = JSON.parse(body.base64Encoded ? Buffer.from(body.body, 'base64').toString('utf8') : body.body);
-      for (const c of normalizeDouyinCommentsPayload(parsed)) {
-       if (seen.has(c.id)) continue;
-       seen.add(c.id);
-       comments.push(c);
-       if (comments.length >= maxComments) break;
-      }
-     } catch {}
-    }
-    // 若详情接口未捕获作者，给一个非空占位避免被 commentersOnly 误滤
-    if (!noteInfo.user_info.user_id) noteInfo.user_info.user_id = 'dy_author_' + awemeId;
-   } finally {
-    off();
+   // 确保当前页面在 douyin.com 域下，复用页面内字节官方 bdms 运行时自动签名 fetch
+   const hostRes = await cdp.send('Runtime.evaluate', {expression: 'location.hostname', returnByValue: true}).catch(() => null);
+   if (!/douyin\.com$/i.test(hostRes?.result?.value || '')) {
+    await cdp.send('Page.navigate', {url: 'https://www.douyin.com/'});
+    await new Promise(r => setTimeout(r, 3500));
    }
+   const idStr = JSON.stringify(String(awemeId));
+   // 1. 页内 fetch 获取视频详情（标题 + 作者信息）
+   try {
+    const detRes = await cdp.send('Runtime.evaluate', {
+     expression: `(async () => {
+      const r = await fetch('/aweme/v1/web/aweme/detail/?device_platform=webapp&aid=6383&channel=channel_pc_web&aweme_id=' + encodeURIComponent(${idStr}), { credentials: 'include' });
+      return await r.text();
+     })()`,
+     awaitPromise: true,
+     returnByValue: true
+    }, 15000);
+    const parsed = JSON.parse(detRes?.result?.value || '{}');
+    const aweme = parsed?.aweme_detail;
+    if (aweme) {
+     noteInfo = {
+      id: String(aweme.aweme_id || awemeId),
+      title: String(aweme.desc || '').slice(0, 120),
+      desc: String(aweme.desc || ''),
+      user_info: {user_id: String(aweme.author?.uid || aweme.author?.sec_uid || ''), nickname: String(aweme.author?.nickname || '')}
+     };
+    }
+   } catch {}
+   // 2. 页内 fetch 分页获取评论列表（自动带 a_bogus / msToken，无需跳页渲染）
+   const seen = new Set();
+   let cursor = 0;
+   for (let page = 0; page < 3 && comments.length < maxComments; page++) {
+    try {
+     const cRes = await cdp.send('Runtime.evaluate', {
+      expression: `(async () => {
+       const r = await fetch('/aweme/v1/web/comment/list/?device_platform=webapp&aid=6383&channel=channel_pc_web&aweme_id=' + encodeURIComponent(${idStr}) + '&cursor=${cursor}&count=20&item_type=0', { credentials: 'include' });
+       return await r.text();
+      })()`,
+      awaitPromise: true,
+      returnByValue: true
+     }, 15000);
+     const parsed = JSON.parse(cRes?.result?.value || '{}');
+     const batch = normalizeDouyinCommentsPayload(parsed);
+     for (const c of batch) {
+      if (seen.has(c.id)) continue;
+      seen.add(c.id);
+      comments.push(c);
+      if (comments.length >= maxComments) break;
+     }
+     if (!parsed?.has_more || !batch.length) break;
+     cursor = Number(parsed?.cursor) || (cursor + 20);
+     await new Promise(r => setTimeout(r, 600));
+    } catch { break; }
+   }
+   if (!noteInfo.user_info.user_id) noteInfo.user_info.user_id = 'dy_author_' + awemeId;
    return {note: noteInfo, comments, has_more: false};
   }, {visible: true});
  }
 
- async function replyComment({awemeId, content} = {}) {
+ async function replyComment({awemeId, replyId = '', content} = {}) {
   if (!awemeId || !content) throw Error('缺少抖音视频 ID 或回复正文');
   return withPage(async cdp => {
-   const publishReqIds = [];
-   const off = cdp.on('Network.responseReceived', params => {
-    if (/\/aweme\/v1\/web\/comment\/publish/.test(params.response?.url || '')) publishReqIds.push(params.requestId);
-   });
-   try {
-    await cdp.send('Page.navigate', {url: `https://www.douyin.com/video/${encodeURIComponent(awemeId)}`});
-    await new Promise(r => setTimeout(r, 4000));
-    const focused = await cdp.send('Runtime.evaluate', {
-     expression: `(() => {
-      const box = document.querySelector('[data-e2e="comment-input"] [contenteditable="true"], .DraftEditor-editorContainer [contenteditable="true"], div[contenteditable="true"]');
-      if (!box) return false;
-      box.focus();
-      return true;
-     })()`,
-     returnByValue: true
-    });
-    if (!focused?.result?.value) throw Error('未找到抖音评论输入框，请先确认已在 Edge 中登录抖音');
-    await cdp.send('Input.insertText', {text: content});
-    await new Promise(r => setTimeout(r, 600));
-    await cdp.send('Input.dispatchKeyEvent', {type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13});
-    await cdp.send('Input.dispatchKeyEvent', {type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13});
-    const deadline = Date.now() + 8000;
-    while (Date.now() < deadline && publishReqIds.length === 0) {
-     await new Promise(r => setTimeout(r, 400));
-    }
-    if (publishReqIds.length) {
-     const body = await cdp.send('Network.getResponseBody', {requestId: publishReqIds[0]}, 5000);
-     const parsed = JSON.parse(body.base64Encoded ? Buffer.from(body.body, 'base64').toString('utf8') : body.body);
-     if (parsed?.status_code && parsed.status_code !== 0) throw Error('抖音返回发布失败：' + (parsed.status_msg || parsed.status_code));
-     return {ok: true, cid: String(parsed?.comment?.cid || ''), raw: parsed};
-    }
-    return {ok: true, cid: '', note: '已触发提交，请在视频页核验'};
-   } finally {
-    off();
+   // 确保当前页面在 douyin.com 域下，复用页面内字节官方 bdms 运行时自动签名 fetch
+   const hostRes = await cdp.send('Runtime.evaluate', {expression: 'location.hostname', returnByValue: true}).catch(() => null);
+   if (!/douyin\.com$/i.test(hostRes?.result?.value || '')) {
+    await cdp.send('Page.navigate', {url: 'https://www.douyin.com/'});
+    await new Promise(r => setTimeout(r, 3800));
    }
+   const payload = JSON.stringify({
+    awemeId: String(awemeId),
+    replyId: String(replyId || ''),
+    text: String(content)
+   });
+   const evalRes = await cdp.send('Runtime.evaluate', {
+    expression: `(async () => {
+     const p = ${payload};
+     // 先获取字节官方 secsdk CSRF Token（第二段为有效 token）
+     let csrfToken = '';
+     try {
+      const hr = await fetch('/aweme/v1/web/comment/publish', {
+       method: 'HEAD',
+       credentials: 'include',
+       headers: { 'x-secsdk-csrf-request': '1', 'x-secsdk-csrf-version': '1.2.22' }
+      });
+      const rawCsrf = hr.headers.get('x-ware-csrf-token') || '';
+      csrfToken = rawCsrf.split(',')[1] || '';
+     } catch {}
+     const body = new URLSearchParams();
+     body.set('aweme_id', p.awemeId);
+     body.set('text', p.text);
+     body.set('comment_send_celltime', String(2800 + Math.floor(Math.random() * 2500)));
+     body.set('comment_video_follow', 'false');
+     body.set('one_level_comment_rank', '-1');
+     body.set('paste_edit_method', 'non_paste');
+     if (p.replyId) body.set('reply_id', p.replyId);
+     // 使用 XMLHttpRequest 发送 POST，确保字节官方 bdms 运行时自动附加 a_bogus 与 msToken 签名
+     const res = await new Promise(resolve => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', '/aweme/v1/web/comment/publish?device_platform=webapp&aid=6383&channel=channel_pc_web', true);
+      xhr.withCredentials = true;
+      xhr.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded; charset=UTF-8');
+      if (csrfToken) xhr.setRequestHeader('x-secsdk-csrf-token', csrfToken);
+      xhr.onload = () => resolve({
+       status: xhr.status,
+       txt: xhr.responseText || '',
+       verifyHeader: xhr.getResponseHeader('x-tt-verify-passport-decision') || ''
+      });
+      xhr.onerror = () => resolve({ status: 0, txt: '', verifyHeader: '' });
+      xhr.send(body.toString());
+     });
+     return res;
+    })()`,
+    awaitPromise: true,
+    returnByValue: true
+   }, 20000);
+   const res = evalRes?.result?.value || {};
+   if (res.verifyHeader) {
+    throw Error('抖音触发评论二次身份验证（账号保护）：请确保 douyin.com 走国内直连网络，并在双击「启动抖音浏览器.cmd」打开的窗口中手动发一条评论完成扫码/短信验证后，即可正常自动回复');
+   }
+   let parsed = {};
+   try { parsed = JSON.parse(res.txt || '{}'); } catch {}
+   if (res.status !== 200 || !res.txt) {
+    throw Error(`抖音返回发布失败：HTTP ${res.status || 0}（可能触发登录校验或频率限制）`);
+   }
+   if (parsed?.status_code && parsed.status_code !== 0) {
+    throw Error('抖音返回发布失败：' + (parsed.status_msg || parsed.status_code));
+   }
+   const cid = String(parsed?.comment?.cid || '');
+   if (!cid && parsed?.status_code !== 0) {
+    throw Error('抖音返回发布失败：响应未包含有效评论 ID');
+   }
+   return {ok: true, cid, raw: parsed};
   }, {visible: true});
  }
 

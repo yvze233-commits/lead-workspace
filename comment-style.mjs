@@ -97,5 +97,5 @@ export function assertCommentStyle(content,{automatic=false,experience='',leadCo
  const asksFound=foundAsk.test(lead);
  if(!asksFound&&/^(?:(?:宝|姐妹)[，,！!]?)?(?:找到了|找到啦|定啦)/.test(text))throw Error('对方没有问是否找到，不要用“找到了/定啦”开头');
  if(/^(?:(?:宝|姐妹)[，,！!]?)?(?:我也(?:在|还|想)(?:蹲|挑|问)|同问|蹲一个)|帖子里.{0,8}(?:没写|没提|没见着).{0,6}(?:价格|多少)/.test(text))throw Error('不要装作也在蹲课或只说帖子里没写价格，请以已找到靠谱老师的过来人体验自然留白');
- for(const previous of recent)if(similarity(text,previous)>=0.75)throw Error('与当前账号近期评论过于相似，请换个开头和说法');
+ for(const previous of recent)if(similarity(text,previous)>=0.85)throw Error('与当前账号近期评论过于相似，请换个开头和说法');
 }

@@ -83,7 +83,7 @@ export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,publish
      if(task.leadId!==lead.id)task=put('task',{...task,leadId:lead.id});
     const target=get(task.leadId);
      if(!isCommentReplyTarget(target)||!hasCourseIntent(target)){save({status:'等待资料',taskId:task.id,error:'跟进任务需要关联评论区有明确选课意向的留言'});continue;}
-     if(!target.feedId||!target.xsecToken){save({status:'等待资料',taskId:task.id,error:'缺少笔记ID或有效 Token，请在线索详情补充后手动准备'});continue;}
+     if(!target.feedId||(target.platform!=='douyin'&&!target.xsecToken)){save({status:'等待资料',taskId:task.id,error:'缺少笔记ID或有效 Token，请在线索详情补充后手动准备'});continue;}
      const version=evidenceVersion(target);
      const profile=commentProfile(config(),task.accountId);
      let content=target.commentEvidenceVersion===version&&target.commentVersion===profile.version?target.comment:null;

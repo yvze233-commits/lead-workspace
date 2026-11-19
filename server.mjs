@@ -63,7 +63,8 @@ async function ai(scene,context){
 }
 const isBlocked=userId=>['已拒绝','已成交','已流失'].includes(get('customer:'+userId)?.stage)||all('lead').some(l=>l.userId===userId&&['已拒绝','已成交'].includes(l.status));
 const coordinator=installCoordination({configuration:()=>reporting.coordination()});
-const executor=installExecutor({all,get,put,now,isBlocked,coordinator,managedConnection:process.env.LEAD_EXECUTOR_URL?{baseUrl:process.env.LEAD_EXECUTOR_URL,token:process.env.LEAD_EXECUTOR_TOKEN||''}:null,assertSend:x=>{
+const douyin=installDouyinExecutor({root,all,get,put,now});
+const executor=installExecutor({all,get,put,now,isBlocked,coordinator,douyinExec:douyin,managedConnection:process.env.LEAD_EXECUTOR_URL?{baseUrl:process.env.LEAD_EXECUTOR_URL,token:process.env.LEAD_EXECUTOR_TOKEN||''}:null,assertSend:x=>{
  if(x.autoPublish){
   must(get('workflow-config')?.enabled,'自动发布已暂停');
   campaigns.assertSend(x);
@@ -73,7 +74,6 @@ const executor=installExecutor({all,get,put,now,isBlocked,coordinator,managedCon
 },onLead:id=>analysisQueue.enqueue(id),independentRead:x=>readIndependentReply(x,{apiKey:get('tikhub-config')?.apiKey})});
 const analysisQueue=installAnalysisQueue({all,get,put,now,autoBacklog:true,eligible:lead=>campaigns.eligible(lead),configured:()=>!!(settings().apiKey&&settings().model),analyze:leadId=>route('POST','/api/ai',{leadId,scene:'classify',fromQueue:true})});
 if(process.env.NODE_ENV!=='test')setInterval(()=>analysisQueue.tick().catch(()=>{}),15000).unref();
-const douyin=installDouyinExecutor({root,all,get,put,now});
 const collector=installCollector({all,get,put,enqueueAnalysis:(id,options)=>analysisQueue.enqueue(id,{...options,automatic:true}),aiRoute:(...args)=>route(...args),now,executorSource:{searchFeeds:executor.searchFeeds,feedDetail:executor.feedDetail},douyinSource:{searchVideos:douyin.searchVideos,videoComments:douyin.videoComments}});
 const campaigns=installCampaigns({all,get,put,now,collector,isBlocked});
 if(process.env.NODE_ENV!=='test')setInterval(()=>collector.recover().then(()=>campaigns.tick()).catch(e=>console.error('采集恢复或补采失败：'+e.message)),15000).unref();
