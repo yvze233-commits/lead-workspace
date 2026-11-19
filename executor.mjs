@@ -40,8 +40,8 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
  const checkUrl=value=>{const u=new URL(value);if(u.protocol!=='http:'||!['127.0.0.1','localhost'].includes(u.hostname)||u.username||u.password||u.search||u.hash||u.pathname!=='/')throw Error('当前仅支持本机 HTTP 执行服务，如 http://127.0.0.1:18060');return u.origin};
  async function request(endpoint,body,retried=false){
   const c=config();let r;
-  try{r=await fetcher(c.baseUrl+endpoint,{method:body?'POST':'GET',headers:{'Content-Type':'application/json',...(c.token?{Authorization:'Bearer '+c.token}:{})},...(body?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(endpoint.includes('/login/')?45000:endpoint==='/api/v1/feeds/comment/reply'||endpoint==='/api/v1/feeds/detail'?330000:90000)});}
-  catch(e){if(e.name==='TimeoutError')throw Error(endpoint==='/api/v1/feeds/detail'?'读取评论超时，尚未完成平台读取':'执行服务响应超时，提交结果需核验');throw Error('无法连接小红书执行服务 '+c.baseUrl);}
+  try{r=await fetcher(c.baseUrl+endpoint,{method:body?'POST':'GET',headers:{'Content-Type':'application/json',...(c.token?{Authorization:'Bearer '+c.token}:{})},...(body?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(endpoint.includes('/login/')?75000:endpoint==='/api/v1/feeds/comment/reply'||endpoint==='/api/v1/feeds/detail'?330000:90000)});}
+  catch(e){if(e.name==='TimeoutError')throw Error(endpoint==='/api/v1/feeds/detail'?'读取评论超时，尚未完成平台读取':endpoint.includes('/login/')?'执行器打开小红书登录页超时（75秒），请检查当前网络/代理能否正常访问小红书后重试':'执行服务响应超时，提交结果需核验');throw Error('无法连接小红书执行服务 '+c.baseUrl);}
   let d;try{d=await r.json();}catch{}
   if(!r.ok||d?.success!==true){
    const detail=typeof d?.details==='string'?d.details:'';

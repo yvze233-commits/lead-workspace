@@ -108,11 +108,9 @@ export async function startBundledExecutor(root, {port = Number(process.env.LEAD
 
  function launch() {
   launchError = null;
-  const cleanEnv = {...process.env};
-  for (const key of ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy']) delete cleanEnv[key];
   child = spawn(executable, ['-headless=' + (process.env.LEAD_BROWSER_VISIBLE === '1' ? 'false' : 'true'), '-port', '127.0.0.1:' + port], {
    cwd: paths.data, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
-   env: {...cleanEnv, NO_PROXY: '127.0.0.1,localhost,xiaohongshu.com,.xiaohongshu.com,xhscdn.com,.xhscdn.com', LOCALAPPDATA: paths.cache, COOKIES_PATH: paths.cookies, TEMP: paths.temp, TMP: paths.temp, AUTH_TOKEN: token}
+   env: {...process.env, LOCALAPPDATA: paths.cache, COOKIES_PATH: paths.cookies, TEMP: paths.temp, TMP: paths.temp, AUTH_TOKEN: token}
   });
   for (const stream of [child.stdout, child.stderr]) {
    stream.on('data', chunk => {

@@ -368,12 +368,13 @@ function runtimeWorkspace(){
 
 function serviceWorkspace(){
  const ai=(state.calls||[]).filter(c=>c.model===state.settings?.model).sort((a,b)=>String(b.at||'').localeCompare(String(a.at||'')))[0],tk=state.tikhub?.lastCall,ex=state.executor?.lastCheck;
+ const execStatus=ex?(ex.loggedIn?'已扫码登录':ex.connected?'已连接 · 待扫码':'未连接'):'尚未检查';
  const rows=[
-  ['AI 模型服务',state.settings?.model||'未设置',state.settings?.hasKey,ai],
-  ['TikHub 采集接口','小红书笔记与评论读取',state.tikhub?.hasKey,tk],
-  ['小红书本机执行器','评论发布与回读核验',true,ex?{success:ex.connected,at:ex.at}:null]
+  ['AI 模型服务',state.settings?.model||'未设置',state.settings?.hasKey?'已配置':'未配置',ai],
+  ['TikHub 采集接口','小红书笔记与评论读取',state.tikhub?.hasKey?'已配置':'未配置',tk],
+  ['小红书本机执行器','采集、发布与回读核验',execStatus,ex?{success:ex.connected,at:ex.at}:null]
  ];
- return title('接口与服务','配置状态与最近调用结果。')+productTable(['服务名称','用途 / 模型','密钥状态','最近调用','记录时间'],rows.map(([n,v,configured,last])=>'<tr><td><b>'+n+'</b></td><td><code>'+esc(v)+'</code></td><td>'+badge(configured?'已配置':'未配置')+'</td><td>'+badge(!last?'尚无记录':last.success?'最近成功':'最近失败')+'</td><td class="cell-mono">'+(last?.at?time(last.at):'—')+'</td></tr>'))+'<div class="form-actions"><button data-connection-refresh>刷新状态</button></div>';
+ return title('接口与服务','配置状态与最近调用结果。')+productTable(['服务名称','用途 / 模型','连接 / 配置状态','最近调用','记录时间'],rows.map(([n,v,configured,last])=>'<tr><td><b>'+n+'</b></td><td><code>'+esc(v)+'</code></td><td>'+badge(configured)+'</td><td>'+badge(!last?'尚无记录':last.success?'最近成功':'最近失败')+'</td><td class="cell-mono">'+(last?.at?time(last.at):'—')+'</td></tr>'))+'<div class="form-actions"><button data-connection-refresh>刷新状态</button></div>';
 }
 
 function executionWorkspace(){
@@ -531,20 +532,47 @@ document.addEventListener('click',async e=>{
    await refresh();detail(b.dataset.id);toast('AI 处理完成');return;
   }
   if(b.dataset.execAction){
-   b.disabled=true;const orig=b.textContent;b.textContent='处理中…';
-   const area=$('#login-qr');
-   if(area)area.textContent=b.dataset.execAction==='qrcode'?'正在获取二维码…':'正在检查连接…';
+   b.disabled=true;const orig=b.textContent;b.textContent=b.dataset.execAction==='qrcode'?'获取中…':'检查中…';
+   const isQr=b.dataset.execAction==='qrcode';
+   const started=Date.now();
+   const stages=isQr?[
+    [0,18,'正在连接本机执行器…'],
+    [3,44,'正在启动内置浏览器并打开小红书登录页…'],
+    [10,72,'正在等待页面渲染二维码图片…'],
+    [25,90,'网络加载稍慢，仍在等待二维码返回…']
+   ]:[
+    [0,25,'正在连接本机执行器…'],
+    [4,62,'正在读取小红书当前登录状态…'],
+    [14,88,'仍在等待页面响应，请稍候…']
+   ];
+   const renderProgress=()=>{
+    const area=$('#login-qr');if(!area)return;
+    const sec=Math.floor((Date.now()-started)/1000);
+    let pct=stages[0][1],label=stages[0][2];
+    for(const [at,p,text] of stages)if(sec>=at){pct=p;label=text;}
+    area.innerHTML=`<div class="qr-progress"><div class="qr-progress-head"><span>${label}</span><small class="cell-mono">已用 ${sec}s / 最长 75s</small></div><div class="qr-progress-track"><i style="width:${pct}%"></i></div></div>`;
+   };
+   renderProgress();
+   const timer=setInterval(renderProgress,1000);
    try{
     const d=await api('executor/'+b.dataset.execAction,{});
-    if(b.dataset.execAction==='qrcode'){
+    clearInterval(timer);
+    if(isQr){
      const img=d?.img||d?.image,areaNow=$('#login-qr');if(!areaNow)return;
      areaNow.replaceChildren();
      if(typeof img==='string'&&/^data:image\/(png|jpeg|webp);base64,/.test(img)){
-      const el=document.createElement('img');el.src=img;el.style.maxWidth='180px';el.style.borderRadius='8px';
-      areaNow.append(el);
-     }else areaNow.textContent=d?.is_logged_in?'已登录':'未返回二维码';
-    }else await refresh();
-   }finally{b.disabled=false;b.textContent=orig;}
+      const el=document.createElement('img');el.src=img;el.style.maxWidth='190px';el.style.borderRadius='10px';el.style.marginTop='10px';
+      const tip=document.createElement('p');tip.className='field-hint';tip.textContent='请使用小红书 App 扫码登录，手机确认后点击「检查登录」。';
+      areaNow.append(el,tip);
+      toast('二维码已就绪，请扫码登录');
+     }else areaNow.innerHTML=`<p class="field-hint">${d?.is_logged_in?'当前已处于登录状态，点击「检查登录」即可同步账号。':'未返回二维码，请点击重试。'}</p>`;
+    }else{await refresh();toast('登录状态已更新');}
+   }catch(err){
+    clearInterval(timer);
+    const areaNow=$('#login-qr');
+    if(areaNow)areaNow.innerHTML=`<div class="record-error">${esc(err.message)}</div>`;
+    toast(err.message);
+   }finally{clearInterval(timer);b.disabled=false;b.textContent=orig;}
    return;
   }
   if(b.dataset.execCancel){b.disabled=true;await api('executor/cancel',{id:b.dataset.execCancel});await refresh();return;}
