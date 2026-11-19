@@ -386,7 +386,10 @@ function serviceWorkspace(){
 
 function executionWorkspace(){
  const pending=(state.executions||[]).filter(x=>x.status==='待发送');
- return title('发布队列','待发送评论队列；人工手动发送不受自动任务目标数上限限制。')+productTable(['目标客户 / 回复正文','账号','状态','操作'],pending.map(x=>'<tr><td><b>'+esc(state.leads?.find(l=>l.id===x.leadId)?.name||'目标未记录')+'</b><p class="text-preview">'+esc(x.content)+'</p></td><td>'+esc(name(x.accountId))+'</td><td>'+badge(executionResult(x))+'</td><td>'+(x.autoPublish?'<small class="muted">自动发送</small>':'<form class="execution-send-form row" data-id="'+esc(x.id)+'"><label class="check-line"><input type="checkbox" name="confirmed" required>确认 '+esc(name(x.accountId))+'</label><button class="primary">发送</button><button type="button" data-exec-cancel="'+esc(x.id)+'">取消</button></form>')+'</td></tr>'))+'<details class="advanced-fold"><summary>调试补录：手动准备单条回复（正常由执行器自动采集填充，无需手填）</summary><form id="execution-prepare-form"><div class="form-grid"><label>跟进任务<select name="taskId" id="execution-task" required><option value="">选择任务</option>'+(state.tasks||[]).filter(t=>t.status!=='已完成').map(t=>'<option value="'+esc(t.id)+'">'+esc(state.leads?.find(l=>l.id===t.leadId)?.name||t.id)+'</option>').join('')+'</select></label><label>笔记 ID<input name="feedId" required></label><label>目标评论 ID<input name="commentId" required></label></div><input name="kind" type="hidden" value="reply"><label>访问参数 (xsec_token)<input name="xsecToken" required></label><label>回复正文<textarea name="content" rows="2" required maxlength="1000"></textarea></label><div class="form-actions"><button class="primary">保存待发回复</button></div></form></details>';
+ const w=state.workflow||{};
+ const valuableCount=(state.leads||[]).filter(l=>l.analysis?.value==='可跟进').length;
+ const autoBanner=!w.enabled&&valuableCount?`<div class="notice"><span>已筛选出 <b>${valuableCount}</b> 条可跟进客户，当前「自动生成与发布」尚未开启，因此不会自动生成和发送评论。</span><div class="form-actions"><button type="button" class="primary" data-enable-workflow>立即开启自动生成并发布</button><button type="button" data-page="automation">配置发布节奏</button></div></div>`:'';
+ return title('发布队列','待发送评论队列；人工手动发送不受自动任务目标数上限限制。')+autoBanner+productTable(['目标客户 / 回复正文','账号','状态','操作'],pending.map(x=>'<tr><td><b>'+esc(state.leads?.find(l=>l.id===x.leadId)?.name||'目标未记录')+'</b><p class="text-preview">'+esc(x.content)+'</p></td><td>'+esc(name(x.accountId))+'</td><td>'+badge(executionResult(x))+'</td><td>'+(x.autoPublish?'<small class="muted">自动发送</small>':'<form class="execution-send-form row" data-id="'+esc(x.id)+'"><label class="check-line"><input type="checkbox" name="confirmed" required>确认 '+esc(name(x.accountId))+'</label><button class="primary">发送</button><button type="button" data-exec-cancel="'+esc(x.id)+'">取消</button></form>')+'</td></tr>'))+'<details class="advanced-fold"><summary>调试补录：手动准备单条回复（正常由执行器自动采集填充，无需手填）</summary><form id="execution-prepare-form"><div class="form-grid"><label>跟进任务<select name="taskId" id="execution-task" required><option value="">选择任务</option>'+(state.tasks||[]).filter(t=>t.status!=='已完成').map(t=>'<option value="'+esc(t.id)+'">'+esc(state.leads?.find(l=>l.id===t.leadId)?.name||t.id)+'</option>').join('')+'</select></label><label>笔记 ID<input name="feedId" required></label><label>目标评论 ID<input name="commentId" required></label></div><input name="kind" type="hidden" value="reply"><label>访问参数 (xsec_token)<input name="xsecToken" required></label><label>回复正文<textarea name="content" rows="2" required maxlength="1000"></textarea></label><div class="form-actions"><button class="primary">保存待发回复</button></div></form></details>';
 }
 
 function collectionDetail(id){
@@ -610,10 +613,21 @@ document.addEventListener('click',async e=>{
    if(p){
     await api('collector/config',p.collector);
     const w=state.workflow||{},a=state.automation||{};
-    await api('workflow/config',{enabled:!!w.enabled,accountId:w.accountId||'',commentExperience:w.commentExperience||'',...p.workflow});
+    const accountId=w.accountId||(state.accounts||[])[0]?.id||'';
+    await api('workflow/config',{enabled:!!accountId,accountId,commentExperience:w.commentExperience||'',...p.workflow});
     await api('automation/config',{enabled:true,intervalMinutes:a.intervalMinutes||10,maxPerRun:a.maxPerRun||3,lookbackDays:a.lookbackDays||7});
-    await refresh();toast('已应用推荐模式并开启回复自动巡检');
+    if(accountId)await api('workflow/run',{});
+    await refresh();toast(accountId?'已应用推荐模式并开启自动发布与回复巡检':'已应用推荐模式，扫码绑定账号后即可自动发布');
    }
+   return;
+  }
+  if(b.hasAttribute('data-enable-workflow')){
+   b.disabled=true;
+   const w=state.workflow||{},accountId=w.accountId||(state.accounts||[])[0]?.id||'';
+   if(!accountId){toast('请先在「账号与扫码」扫码登录并绑定小红书账号');b.disabled=false;return;}
+   await api('workflow/config',{...w,enabled:true,accountId});
+   await api('workflow/run',{});
+   await refresh();toast('已开启自动生成并发布，系统正在处理可跟进客户');
    return;
   }
   if(b.dataset.campaignUnlimited){b.disabled=true;await api('campaigns/target',{id:b.dataset.campaignUnlimited,targetCount:0});await refresh();toast('已解除本轮评论名额上限');return;}

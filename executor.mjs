@@ -158,7 +158,7 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
    return {items,has_more:false,raw:result};
   }finally{reading=false;}
  }
- async function feedDetail({feedId,xsecToken,maxComments=60}={}){
+ async function feedDetail({feedId,xsecToken,maxComments=40}={}){
   if(reading||all('execution').some(x=>x.status==='发送中'))throw Error('浏览器正在执行其他任务，请稍后重试');
   reading=true;
   try{
@@ -240,13 +240,15 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
    try{const login=await request('/api/v1/login/status');if(login?.is_logged_in!==true)throw Object.assign(Error('执行器未登录，请先扫码'),{code:'LOGIN_REQUIRED'});const account=get(x.accountId),actual=userId(login);if(!actual)throw Error('执行器未返回平台账号 ID，无法安全校验账号，请升级执行器');if(actual!==account?.platformId)throw Object.assign(Error('当前登录账号与任务账号不一致，已阻止发送'),{code:'ACCOUNT_MISMATCH'});put('account',{...account,status:'已验证登录',verifiedAt:now()});const before=await comments(x);if(before.some(c=>c.content===x.content&&userId(c.userInfo||c.user_info)===actual&&matchesTarget(x,c)))throw Error('此账号已发布相同正文，请核对已有评论');put('execution',{...get(x.id),platformId:actual,beforeIds:before.map(c=>String(c.id||c.comment_id||''))});if(isBlocked(get(x.leadId).userId))throw Error('该用户已停止触达');checkDraft(get(x.id));assertSend(get(x.id));coordinating=true;put('execution',{...get(x.id),sendPhase:'coordinating'});await coordinator.begin(get(x.leadId),x.taskId,x.accountId);checkDraft(get(x.id));assertSend(get(x.id));if(isBlocked(get(x.leadId).userId))throw Error('该用户已停止触达');put('execution',{...get(x.id),sendPhase:'submitting',submittedAt:now(),nextSendAt:null,error:''});sent=true;const result=await request(x.kind==='reply'?'/api/v1/feeds/comment/reply':'/api/v1/feeds/comment',{feed_id:x.feedId,xsec_token:x.xsecToken,content:x.content,...(x.kind==='reply'?{comment_id:x.commentId,user_id:l.userId}:{})});updated=put('execution',{...get(x.id),status:'执行器报告成功',sendPhase:'submitted',finishedAt:now(),receipt:result});put('event',{id:randomUUID(),taskId:x.taskId,leadId:x.leadId,accountId:x.accountId,action:'评论提交回执',note:x.content,source:'本机执行器 · 页面校验，未独立确认归属',at:now()});}
    catch(e){
     const current=get(x.id),attempt=(current.preflightAttempts||0)+1;
-    const delay=automatic&&!sent&&!coordinating?preflightHold(e,attempt):0;
-    updated=put('execution',{...current,status:delay?'待发送':sent?'结果未知':'发送前失败',
+    const definitelyUnsent=/无法找到评论|评论区过大/.test(e.message||'');
+    const submitted=sent&&!definitelyUnsent;
+    const delay=automatic&&!submitted&&!coordinating?preflightHold(e,attempt):0;
+    updated=put('execution',{...current,status:delay?'待发送':submitted?'结果未知':'发送前失败',
      finishedAt:now(),error:e.message,preflightAttempts:attempt,
      nextSendAt:delay?new Date(Date.parse(now())+delay).toISOString():null,
-     releasePending:!sent&&!delay&&e.code!=='CONTACT_CONFLICT'});
+     releasePending:!submitted&&!delay&&e.code!=='CONTACT_CONFLICT'});
    }
-   return sent?verifyPublication(updated):updated;
+   return updated.status==='发送前失败'||updated.status==='待发送'?updated:verifyPublication(updated);
   }
   throw Error('执行器接口不存在');
  }};

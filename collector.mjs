@@ -79,15 +79,15 @@ export function installCollector({all,get,put,aiRoute,enqueueAnalysis,now,fetche
   }
   const associate=(lead,metadata={})=>put('lead',{...lead,...metadata,
    collectionIds:[...new Set([...(lead.collectionIds||[]),lead.collectionId,job.id].filter(Boolean))]});
-  async function add(item,note,kind,parent=''){
+  async function add(item,note,kind,parent='',rank=0){
    if(get(job.id)?.cancelRequested)throw Error('已停止采集');
    const user=authorOf(item),userId=authorIdOf(item),noteAuthorId=authorIdOf(note);const source=item.comment_id||item.id||item.note_id;const content=kind==='note'?[item.title||item.display_title,item.desc||item.content].filter(Boolean).join('\n'):item.content||item.text;
    if(!userId||!source||!content){job.skipped++;return}
    if(job.commentersOnly&&(!noteAuthorId||userId===noteAuthorId)){job.skipped++;return}
    const sourceId=`xhs:${kind}:${source}`,existing=all('lead').find(l=>l.sourceId===sourceId);if(existing){if(!replay)job.duplicates++;const context=[note.title||note.display_title,note.desc,parent].filter(Boolean).join('\n');const changed=existing.content!==String(content)||existing.context!==context;
     if(changed&&existing.analysis)put('analysis-history',{id:randomUUID(),leadId:existing.id,analysis:existing.analysis,analyzedAt:existing.analyzedAt,replacedAt:now(),reason:'来源原文更新'});
-    associate(existing,{content:String(content),context,...(changed?{analysis:null,analyzedAt:null,reviewed:false,comment:'',commentVersion:null}:{}),sourcePublishedAt:existing.sourcePublishedAt||sourceTime(item),lastSeenAt:now(),xsecToken:note.xsec_token||note.xsecToken||existing.xsecToken,noteAuthorId:noteAuthorId||existing.noteAuthorId});if(changed&&enqueueAnalysis)enqueueAnalysis(existing.id,{force:true});return}
-   const lowValue=kind==='comment'&&isLowValueComment(content);const l={id:randomUUID(),userId,name:user.nickname||user.nick_name||userId,sourceId,content:String(content),context:[note.title||note.display_title,note.desc,parent].filter(Boolean).join('\n'),url:`https://www.xiaohongshu.com/explore/${note.id||note.note_id}`,sourcePublishedAt:sourceTime(item),firstSeenAt:now(),createdAt:now(),status:'待处理',analysis:lowValue?{demandType:'非目标',identity:'其他',need:'互动水词或非选课留言',intent:'无',value:'无效',evidence:String(content).slice(0,40),reason:'本地预筛：纯表情、打卡水词、求免费资料或同行引流，跳过 AI 计费'}:null,...(lowValue?{analyzedAt:now(),model:'local-prefilter'}:{}),keyword:job.keyword,collectionId:job.id,feedId:String(note.id||note.note_id),xsecToken:note.xsec_token||note.xsecToken||'',commentId:kind==='comment'?String(source):'',sourceType:kind,noteAuthorId,collectionGoal:job.goal,excludeCriteria:job.exclude};put('lead',l);job.added++;save();if(lowValue)return;
+    associate(existing,{content:String(content),context,...(changed?{analysis:null,analyzedAt:null,reviewed:false,comment:'',commentVersion:null}:{}),sourcePublishedAt:existing.sourcePublishedAt||sourceTime(item),lastSeenAt:now(),xsecToken:note.xsec_token||note.xsecToken||existing.xsecToken,noteAuthorId:noteAuthorId||existing.noteAuthorId,...(rank?{commentRank:rank}:{})});if(changed&&enqueueAnalysis)enqueueAnalysis(existing.id,{force:true});return}
+   const lowValue=kind==='comment'&&isLowValueComment(content);const l={id:randomUUID(),userId,name:user.nickname||user.nick_name||userId,sourceId,content:String(content),context:[note.title||note.display_title,note.desc,parent].filter(Boolean).join('\n'),url:`https://www.xiaohongshu.com/explore/${note.id||note.note_id}`,sourcePublishedAt:sourceTime(item),firstSeenAt:now(),createdAt:now(),status:'待处理',analysis:lowValue?{demandType:'非目标',identity:'其他',need:'互动水词或非选课留言',intent:'无',value:'无效',evidence:String(content).slice(0,40),reason:'本地预筛：纯表情、打卡水词、求免费资料或同行引流，跳过 AI 计费'}:null,...(lowValue?{analyzedAt:now(),model:'local-prefilter'}:{}),keyword:job.keyword,collectionId:job.id,feedId:String(note.id||note.note_id),xsecToken:note.xsec_token||note.xsecToken||'',commentId:kind==='comment'?String(source):'',sourceType:kind,noteAuthorId,collectionGoal:job.goal,excludeCriteria:job.exclude,...(rank?{commentRank:rank}:{})};put('lead',l);job.added++;save();if(lowValue)return;
    if(job.autoAI&&enqueueAnalysis){const paused=(job.aiQueued||0)>=job.maxAI;enqueueAnalysis(l.id,{paused,reason:paused?'首批分析已入队，剩余原文按每日预算自动处理':''});if(!paused)job.aiQueued=(job.aiQueued||0)+1;save();return;}
    if(job.autoAI&&job.analyzed+job.aiErrors<job.maxAI){try{await aiRoute('POST','/api/ai',{scene:'classify',leadId:l.id});job.analyzed++}catch(e){job.aiErrors++;job.lastAIError=e.message}save()}
   }
@@ -117,7 +117,8 @@ export function installCollector({all,get,put,aiRoute,enqueueAnalysis,now,fetche
        if(!note.desc&&comments.note.desc)note.desc=comments.note.desc;
       }
       const rows=Array.isArray(comments)?comments:comments.comments;if(!Array.isArray(rows))throw Error('评论响应中未找到评论列表，原始响应已保存');
-      for(const c of rows){await add(c,note,'comment');for(const sub of c.sub_comments||[])await add(sub,note,'comment',c.content)}
+      let rank=0;
+      for(const c of rows){rank++;await add(c,note,'comment','',rank);for(const sub of c.sub_comments||[]){rank++;await add(sub,note,'comment',c.content,rank);}}
       save();if(!comments.has_more||!comments.cursor||comments.cursor===cursor)break;cursor=comments.cursor;index=comments.index??index;pageArea=comments.pageArea||pageArea;
      }
      put('note-scan',{id:'note-scan:'+id,jobId:job.id,commentSort:job.commentSort,commentPages:job.commentPages,at:now()});

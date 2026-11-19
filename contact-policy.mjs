@@ -105,6 +105,10 @@ export function leadPriorityScore(lead, nowIso) {
   else if (ageHours <= 168) score += 40;
   else if (ageHours > 720) score -= 80;
  }
+ if (Number.isFinite(lead.commentRank) && lead.commentRank > 0) {
+  if (lead.commentRank <= 30) score += 45;
+  else if (lead.commentRank > 80) score -= 120;
+ }
  return score;
 }
 
