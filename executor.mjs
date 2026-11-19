@@ -124,8 +124,15 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
    });
   }finally{reading=false;}
  }
+ async function waitBrowserIdle(timeoutMs=25000){
+  const deadline=Date.now()+timeoutMs;
+  while(reading||all('execution').some(x=>x.status==='发送中')){
+   if(Date.now()>=deadline)throw Error('浏览器正在执行其他任务，请稍后重试');
+   await new Promise(r=>setTimeout(r,500));
+  }
+ }
  async function searchFeeds({keyword,sort='general',timeFilter='不限',noteType='不限'}={}){
-  if(reading||all('execution').some(x=>x.status==='发送中'))throw Error('浏览器正在执行其他任务，请稍后重试');
+  await waitBrowserIdle();
   reading=true;
   try{
    const sortMap={general:'综合',time_descending:'最新',comment_descending:'最多评论'};
@@ -159,7 +166,7 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
   }finally{reading=false;}
  }
  async function feedDetail({feedId,xsecToken,maxComments=40}={}){
-  if(reading||all('execution').some(x=>x.status==='发送中'))throw Error('浏览器正在执行其他任务，请稍后重试');
+  await waitBrowserIdle();
   reading=true;
   try{
    const result=await request('/api/v1/feeds/detail',{feed_id:feedId,xsec_token:xsecToken,load_all_comments:true,comment_config:{click_more_replies:true,max_replies_threshold:30,max_comment_items:maxComments}});

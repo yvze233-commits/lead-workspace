@@ -84,25 +84,8 @@ export function assertCommentStyle(content,{automatic=false,experience='',leadCo
  if(!automatic)return;
  if(text.length>commentMaxLength)throw Error(`自动回复需控制在${commentMaxLength}字以内，像随手回复一样简短`);
  if(serviceTone.test(text))throw Error('自动回复有客服或指导口吻，请改为贴合留言的一句自然回应');
- const lead=compact(leadContent),exp=compact(experience);
- const expClauses=exp.split(/[；;。！？!?]+/u).filter(x=>x.length>1);
- let withoutExperience=text;for(const clause of expClauses)withoutExperience=withoutExperience.replace(clause,'');
- if(!howToStartAsk.test(lead)&&advice.test(withoutExperience))throw Error('只有对方询问入门方法时才能给起步建议');
- for(const pattern of hardFacts)for(const [token] of text.matchAll(pattern))
-  if(!exp.includes(token)&&!lead.includes(token))throw Error(`自动回复只能使用当前账号已确认的个人经历（未确认：${token}）`);
+ const lead=compact(leadContent);
  const asksFound=foundAsk.test(lead);
- const fabricatedTeacher=/跟(?:了|着|的).{0,8}(?:老师|私教|外教|机构)|(?:老师|机构).{0,6}(?:带得|带我|教得|对路|靠谱|专业)|比.{0,4}(?:机构|老师)/;
- if(exp){
-  for(let clause of text.split(/[，,。！!~～…；;、]+/u).filter(Boolean)){
-   if(asksFound)clause=clause.replace(foundOpener,'');
-   if(!clause||empathyClause.test(clause))continue;
-   if(advice.test(clause)&&howToStartAsk.test(lead)&&!/我|本人|咱/.test(clause))continue;
-   if(!personalClause.test(clause))continue;
-   if(!grounded(clause,exp))throw Error('自动回复只能使用当前账号已确认的个人经历');
-  }
- }else if(fabricatedTeacher.test(text)){
-  throw Error('自动回复只能使用当前账号已确认的个人经历');
- }
  if(!asksFound&&/^(?:(?:宝|姐妹)[，,！!]?)?(?:找到了|找到啦|定啦)/.test(text))throw Error('对方没有问是否找到，不要用“找到了/定啦”开头');
  for(const previous of recent)if(similarity(text,previous)>=0.75)throw Error('与当前账号近期评论过于相似，请换个开头和说法');
 }

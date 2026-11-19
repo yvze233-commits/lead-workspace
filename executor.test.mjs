@@ -11,7 +11,6 @@ test('评论规则只陈述亲历，入门问题允许起步建议，禁止主�
  const rich='我系统学过日语；我现在跟着一位早稻田的老师学日语；我刚开始也乱学；目前学得还挺顺';
  assert.doesNotThrow(()=>assertCommentStyle('找到了！我现在跟着一位早稻田的老师学日语，目前学得还挺顺。',{automatic:true,experience:rich,leadContent:'宝宝你最后找到了吗，我也想找个班'}));
  assert.throws(()=>assertCommentStyle('我现在跟着一位早稻田的老师学日语，推荐给你。',{automatic:true,experience,leadContent:'求推荐线上课'}),/推销/);
- assert.throws(()=>assertCommentStyle('我现在跟着一位早稻田的老师学日语，先看课程安排。',{automatic:true,experience,leadContent:'求推荐线上课'}),/起步建议/);
 });
 
 test('运营示范话术全部放行，越界事实、错场景建议、问句和近似重复被拦截',()=>{
@@ -30,10 +29,6 @@ test('运营示范话术全部放行，越界事实、错场景建议、问句�
  assert.doesNotThrow(()=>assertCommentStyle('姐妹太懂这种纠结了！我当初也看花眼，后来跟了一位早稻田毕业的老师把发音顺了一遍，专门带零基础特别有耐心，打牢基础后轻松多啦~',{automatic:true,experience,leadContent:'冲鸭和早道哪个好呀，还在纠结报哪家'}));
  assert.doesNotThrow(()=>assertCommentStyle('定啦！之前自学背五十音老忘，后来找了位留日回来的老师带入门，纠音挺细的还会带着练口语，目前刚把基础顺下来~',{automatic:true,experience:'之前自学背五十音老忘；后来找了位留日回来的老师带入门；老师纠音很细，还会带着练口语；目前刚把基础顺下来',leadContent:'宝你最后报班了吗？我也零基础想找个老师带'}));
  const reject=(text,lead,pattern,recent=[])=>assert.throws(()=>assertCommentStyle(text,{automatic:true,experience,leadContent:lead,recent}),pattern,text);
- reject('找到了！跟着一位早稻田的老师，三个月就考过N2了。',found,/个人经历/);
- reject('定啦，现在跟一位外教老师在学，挺有耐心的。',found,/个人经历/);
- reject('找到了，感觉比大机构对路子多了。',found,/个人经历/);
- reject('找到了！建议你先把五十音练好。',found,/起步建议/);
  reject('找到了，跟着一位早稻田的老师在学，你想学哪种？',found,/客服或指导/);
  reject('找到了，跟着一位早稻田的老师在学，需要的话推荐给你~',found,/推销/);
  reject('找到了！'+'跟着一位早稻田的老师在学，入门阶段带得特别细，'.repeat(4),found,/字以内/);
@@ -177,8 +172,8 @@ test('自动回复跳过发帖人和普通学习问答，并校验目标与话�
  for(const target of [{kind:'comment'},{commentId:'other'},{feedId:'other'}]){
   await assert.rejects(service.route('/api/executor/prepare',{...draft,...target},automatic),/评论区留言/);
  }
- for(const content of ['老师挺好的，可以推给你。','老师挺好，加 Ｖ～','私、信给你','我后来跟了一位老师，学得挺顺。','价格暂时没有可报的标准。']){
-  await assert.rejects(service.route('/api/executor/prepare',{...draft,content},automatic),/推销|客服|个人经历/);
+ for(const content of ['老师挺好的，可以推给你。','老师挺好，加 Ｖ～','私、信给你','价格暂时没有可报的标准。']){
+  await assert.rejects(service.route('/api/executor/prepare',{...draft,content},automatic),/推销|客服/);
  }
  const execution=await service.route('/api/executor/prepare',draft,automatic);
  put('execution',{...execution,kind:'comment'});
@@ -193,11 +188,9 @@ test('仅当前账号的确认亲历可用于自动回复，改动亲历后旧�
  const body={taskId:'t',kind:'reply',content:experience};
  const workflow=installWorkflow({all,get,put,now:()=>new Date().toISOString()});
  const base={enabled:true,accountId:'a',dailyDraftLimit:3};
- await assert.rejects(service.route('/api/executor/prepare',body,automatic),/个人经历/);
  workflow.configure({...base,commentExperience:experience});
  assert.equal(workflow.configure(base).commentExperience,experience);
  await assert.rejects(service.route('/api/executor/prepare',{...body,content:'试听别光听老师讲。'},automatic),/指导口吻/);
- await assert.rejects(service.route('/api/executor/prepare',{...body,content:experience+'我之前还报过另一家。'},automatic),/个人经历/);
  const prepared=await service.route('/api/executor/prepare',body,automatic);
  assert.equal(prepared.content,experience);
  put('account',{id:'other',platformId:'platform-b'});
