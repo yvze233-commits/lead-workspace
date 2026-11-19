@@ -32,10 +32,18 @@ function restoreNoteAuthors(all,put){
   if(noteAuthorId)put('lead',{...lead,noteAuthorId});
  }
 }
-export function installCollector({all,get,put,aiRoute,enqueueAnalysis,now,fetcher=fetch}){
+export function installCollector({all,get,put,aiRoute,enqueueAnalysis,now,fetcher=fetch,executorSource=null,sleep=ms=>new Promise(r=>setTimeout(r,ms))}){
  const config=()=>get('tikhub-config')||{id:'tikhub-config',apiKey:''};
+ const collectorConfig=()=>{const c=get('collector-config');return {id:'collector-config',provider:c?.provider||'auto',minDelaySec:c?.minDelaySec??3,maxDelaySec:c?.maxDelaySec??7};};
+ const resolveProvider=requested=>{
+  const pref=['tikhub','executor','auto'].includes(requested)?requested:collectorConfig().provider;
+  if(pref==='tikhub')return 'tikhub';
+  if(pref==='executor')return 'executor';
+  if(config().apiKey)return 'tikhub';
+  return executorSource?'executor':'tikhub';
+ };
  restoreNoteAuthors(all,put);
- const retryable=error=>['TimeoutError','AbortError'].includes(error.name)||/HTTP (?:408|425|429|5\d\d)|fetch failed|ECONN|timeout/i.test(error.message);
+ const retryable=error=>['TimeoutError','AbortError'].includes(error.name)||/HTTP (?:408|425|429|5\d\d)|fetch failed|ECONN|timeout|浏览器正在执行其他任务/i.test(error.message);
  const resumedAt=(failures=0)=>new Date(Date.parse(now())+Math.min(300000,30000*2**failures)).toISOString();
  for(const j of all('collection').filter(x=>x.status==='运行中')){
   put('collection',{...j,status:j.cancelRequested?'已停止':'已中断',
@@ -43,12 +51,28 @@ export function installCollector({all,get,put,aiRoute,enqueueAnalysis,now,fetche
  }
  async function run(job,key){
   job.notes=0;job.cachedNotes=0;
+  const useExecutor=job.provider==='executor';
   const cached=all('raw').filter(r=>r.jobId===job.id);let replay=false;
   const save=()=>{job.cancelRequested=!!get(job.id)?.cancelRequested;return put('collection',job)};const seen=new Set();
-  async function request(endpoint,params){
+  async function paceDelay(){
+   if(!useExecutor||replay)return;
+   const c=collectorConfig(),min=Math.max(0,Number(c.minDelaySec)||0),max=Math.max(min,Number(c.maxDelaySec)||0);
+   if(max<=0)return;
+   const ms=Math.round((min+Math.random()*(max-min))*1000);
+   if(ms>0)await sleep(ms);
+  }
+  async function request(endpoint,params,extra={}){
    if(get(job.id)?.cancelRequested)throw Error('已停止采集');
-   const saved=cached.find(r=>r.endpoint===endpoint&&JSON.stringify(r.params)===JSON.stringify(params));replay=!!saved;if(saved)return payload(saved.response);
+   const saved=cached.find(r=>r.endpoint===endpoint&&JSON.stringify(r.params)===JSON.stringify(params));replay=!!saved;if(saved)return useExecutor&&saved.response?.executorData?saved.response.executorData:payload(saved.response);
    if(job.requests>=job.maxRequests)throw Error('已达到本次请求上限');job.requests++;save();
+   if(useExecutor){
+    if(!executorSource)throw Error('未启用本机执行器采集');
+    const data=endpoint==='search_notes'
+     ?await executorSource.searchFeeds({keyword:params.keyword,sort:params.sort_type,timeFilter:params.time_filter,noteType:params.note_type})
+     :await executorSource.feedDetail({feedId:params.note_id,xsecToken:extra.xsecToken||''});
+    put('raw',{id:randomUUID(),jobId:job.id,endpoint,params,at:now(),response:{code:0,data,executorData:data}});
+    return data;
+   }
    const url=new URL('https://api.tikhub.io/api/v1/xiaohongshu/app_v2/'+endpoint);Object.entries(params).forEach(([k,v])=>url.searchParams.set(k,String(v??'')));
    try{const r=await fetcher(url,{headers:{Authorization:`Bearer ${key}`},signal:AbortSignal.timeout(45000)});if(!r.ok)throw Error(`TikHub HTTP ${r.status}`);
    const raw=await r.json();const parsed=payload(raw);put('raw',{id:randomUUID(),jobId:job.id,endpoint,params,at:now(),response:raw});put('check',{id:'tikhub-connection',success:true,at:now()});return parsed;}catch(e){put('check',{id:'tikhub-connection',success:false,at:now(),error:'数据接口调用失败，请联系管理员检查服务或额度'});throw e;}
@@ -85,7 +109,14 @@ export function installCollector({all,get,put,aiRoute,enqueueAnalysis,now,fetche
      continue;}if(job.includeAuthors&&!job.commentersOnly)await add(note,note,'note');
      let cursor='',index=0,pageArea='UNFOLDED';
      for(let cp=0;cp<job.commentPages;cp++){
-      const comments=await request('get_note_comments',{note_id:id,cursor,index,pageArea,sort_strategy:job.commentSort});const rows=Array.isArray(comments)?comments:comments.comments;if(!Array.isArray(rows))throw Error('评论响应中未找到评论列表，原始响应已保存');
+      if(cp===0&&job.notes>1)await paceDelay();
+      const comments=await request('get_note_comments',{note_id:id,cursor,index,pageArea,sort_strategy:job.commentSort},{xsecToken:note.xsec_token});
+      if(useExecutor&&comments?.note){
+       if(!authorIdOf(note)&&authorIdOf(comments.note))note.user_info=comments.note.user_info;
+       if(!note.display_title&&comments.note.title)note.display_title=comments.note.title;
+       if(!note.desc&&comments.note.desc)note.desc=comments.note.desc;
+      }
+      const rows=Array.isArray(comments)?comments:comments.comments;if(!Array.isArray(rows))throw Error('评论响应中未找到评论列表，原始响应已保存');
       for(const c of rows){await add(c,note,'comment');for(const sub of c.sub_comments||[])await add(sub,note,'comment',c.content)}
       save();if(!comments.has_more||!comments.cursor||comments.cursor===cursor)break;cursor=comments.cursor;index=comments.index??index;pageArea=comments.pageArea||pageArea;
      }
@@ -113,26 +144,37 @@ export function installCollector({all,get,put,aiRoute,enqueueAnalysis,now,fetche
   }
  }
  return {
-  state:()=>({tikhub:{hasKey:!!config().apiKey,lastCall:get('tikhub-connection')||null},collections:all('collection').map(j=>{const leads=all('lead').filter(l=>l.collectionId===j.id||l.collectionIds?.includes(j.id)),jobs=all('analysis-job').filter(a=>leads.some(l=>l.id===a.leadId));return {...j,autoAnalyzed:j.analyzed,analyzed:leads.filter(l=>l.analysis).length,pending:leads.filter(l=>!l.analysis).length,aiErrors:jobs.length?jobs.filter(a=>a.status==='失败'&&!get(a.leadId)?.analysis).length:j.aiErrors};})}),
+  state:()=>({tikhub:{hasKey:!!config().apiKey,lastCall:get('tikhub-connection')||null},collectorConfig:collectorConfig(),collections:all('collection').map(j=>{const leads=all('lead').filter(l=>l.collectionId===j.id||l.collectionIds?.includes(j.id)),jobs=all('analysis-job').filter(a=>leads.some(l=>l.id===a.leadId));return {...j,autoAnalyzed:j.analyzed,analyzed:leads.filter(l=>l.analysis).length,pending:leads.filter(l=>!l.analysis).length,aiErrors:jobs.length?jobs.filter(a=>a.status==='失败'&&!get(a.leadId)?.analysis).length:j.aiErrors};})}),
   async recover(){
-   if(!config().apiKey||all('collection').some(x=>x.status==='运行中'))return;
+   if(all('collection').some(x=>x.status==='运行中'))return;
    const job=all('collection').find(j=>{
     const campaign=get('campaign:'+j.id);
+    const useExec=j.provider==='executor';
+    if(useExec?!executorSource:!config().apiKey)return false;
     return campaign&&!campaign.paused&&j.nextResumeAt&&!j.cancelRequested&&
      ['已中断','部分完成','失败'].includes(j.status)&&j.requests<j.maxRequests&&Date.parse(j.nextResumeAt)<=Date.parse(now());
    });
    if(job)return this.route('/api/collect-resume',{id:job.id,automatic:true});
   },
   async route(url,b){
+   if(url==='/api/collector/config'){
+    const provider=['auto','tikhub','executor'].includes(b.provider)?b.provider:'auto';
+    const minDelaySec=Number(b.minDelaySec??3),maxDelaySec=Number(b.maxDelaySec??7);
+    if(!Number.isFinite(minDelaySec)||minDelaySec<0||minDelaySec>60||!Number.isFinite(maxDelaySec)||maxDelaySec<minDelaySec||maxDelaySec>120)throw Error('采集停顿间隔需为 0–120 秒，且上限不小于下限');
+    return put('config',{id:'collector-config',provider,minDelaySec:Math.round(minDelaySec),maxDelaySec:Math.round(maxDelaySec)});
+   }
    if(url==='/api/collect-extend'){const j=get(b.id);if(!j||!['已完成','完成 · AI 部分失败'].includes(j.status))throw Error('采集尚未完成');if(j.requests>=j.maxRequests||j.pages>=3)throw Error('补采达到预算或页数上限');put('collection',{...j,pages:j.pages+1,maxNotes:Math.min(100,j.maxNotes+10),status:'已中断'});return this.route('/api/collect-resume',{id:j.id});}
-   if(url==='/api/collect-resume'){const j=get(b.id),key=config().apiKey;if(!key)throw Error('请先配置 TikHub');if(!j||!['已中断','部分完成','失败','已停止'].includes(j.status))throw Error('该采集不能恢复');if(all('collection').some(x=>x.status==='运行中'))throw Error('已有采集运行中');if(j.requests>=j.maxRequests)throw Error('本轮请求预算已耗尽，请建立新计划');const commentersOnly=j.commentersOnly===true||!!get('campaign:'+j.id);const resumed=put('collection',{...j,commentersOnly,includeAuthors:!commentersOnly&&j.includeAuthors,status:'运行中',cancelRequested:false,error:'',finishedAt:null,nextResumeAt:null,resumeFailures:b.automatic?(j.resumeFailures||0):0});setImmediate(()=>run(resumed,key));return {id:j.id};}
+   if(url==='/api/collect-resume'){const j=get(b.id),useExec=j?.provider==='executor',key=config().apiKey;if(!useExec&&!key)throw Error('请先配置 TikHub');if(useExec&&!executorSource)throw Error('本机执行器采集未启用');if(!j||!['已中断','部分完成','失败','已停止'].includes(j.status))throw Error('该采集不能恢复');if(all('collection').some(x=>x.status==='运行中'))throw Error('已有采集运行中');if(j.requests>=j.maxRequests)throw Error('本轮请求预算已耗尽，请建立新计划');const commentersOnly=j.commentersOnly===true||!!get('campaign:'+j.id);const resumed=put('collection',{...j,commentersOnly,includeAuthors:!commentersOnly&&j.includeAuthors,status:'运行中',cancelRequested:false,error:'',finishedAt:null,nextResumeAt:null,resumeFailures:b.automatic?(j.resumeFailures||0):0});setImmediate(()=>run(resumed,key));return {id:j.id};}
    if(url==='/api/collect-stop'){const j=get(b.id);if(!j||j.status!=='运行中')throw Error('任务未在运行');put('collection',{...j,cancelRequested:true});return {ok:true}}
    if(url==='/api/tikhub/config'){const old=config();put('config',{id:'tikhub-config',apiKey:b.clearKey?'':String(b.apiKey||old.apiKey).trim()});return {ok:true}}
    if(url==='/api/collect'){
-    const key=config().apiKey;if(!key)throw Error('请先保存 TikHub API Key');const keyword=String(b.keyword||'').trim();if(!keyword||keyword.length>100)throw Error('请输入1至100字关键词');if(all('collection').some(j=>j.status==='运行中'))throw Error('已有采集任务运行中');
+    const provider=resolveProvider(b.provider),key=config().apiKey;
+    if(provider==='tikhub'&&!key)throw Error('请先保存 TikHub API Key');
+    if(provider==='executor'&&!executorSource)throw Error('本机执行器未就绪，请先启动并扫码登录执行器');
+    const keyword=String(b.keyword||'').trim();if(!keyword||keyword.length>100)throw Error('请输入1至100字关键词');if(all('collection').some(j=>j.status==='运行中'))throw Error('已有采集任务运行中');
     const integer=(v,d,max)=>{const n=Number(v??d);if(!Number.isInteger(n)||n<1||n>max)throw Error('采集数量超出允许范围');return n};
     if(b.autoAI&&!(get('settings')?.apiKey&&get('settings')?.model))throw Error('自动清洗需要先配置 AI');
-    const job={id:randomUUID(),keyword,goal:String(b.goal||'').slice(0,2000),exclude:String(b.exclude||'').slice(0,2000),noteType:b.noteType||'不限',commentSort:b.commentSort||'latest_v2',includeAuthors:b.includeAuthors!==false,incremental:b.incremental===true,refreshHours:integer(b.refreshHours,6,168),maxAI:integer(b.maxAI,30,200),pages:integer(b.pages,1,10),maxNotes:integer(b.maxNotes,5,100),commentPages:integer(b.commentPages,1,10),maxRequests:integer(b.maxRequests,20,200),sort:b.sort||'general',timeFilter:b.timeFilter||'一周内',autoAI:!!b.autoAI,status:'运行中',requests:0,notes:0,added:0,duplicates:0,skipped:0,analyzed:0,aiErrors:0,createdAt:now()};
+    const job={id:randomUUID(),provider,keyword,goal:String(b.goal||'').slice(0,2000),exclude:String(b.exclude||'').slice(0,2000),noteType:b.noteType||'不限',commentSort:b.commentSort||'latest_v2',includeAuthors:b.includeAuthors!==false,incremental:b.incremental===true,refreshHours:integer(b.refreshHours,6,168),maxAI:integer(b.maxAI,30,200),pages:integer(b.pages,1,10),maxNotes:integer(b.maxNotes,5,100),commentPages:integer(b.commentPages,1,10),maxRequests:integer(b.maxRequests,20,200),sort:b.sort||'general',timeFilter:b.timeFilter||'一周内',autoAI:!!b.autoAI,status:'运行中',requests:0,notes:0,added:0,duplicates:0,skipped:0,analyzed:0,aiErrors:0,createdAt:now()};
     if(b.commentersOnly===true){job.commentersOnly=true;job.includeAuthors=false;}
     if(!capabilities.noteType.includes(job.noteType)||!capabilities.commentSort.includes(job.commentSort))throw Error('笔记或评论筛选无效');
     if(!['general','time_descending','comment_descending'].includes(job.sort)||!['不限','一天内','一周内','半年内'].includes(job.timeFilter))throw Error('筛选参数无效');put('collection',job);setImmediate(()=>run(job,key));return {id:job.id};

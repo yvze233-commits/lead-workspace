@@ -73,8 +73,27 @@ function runBackup() {
  catch (error) {appendFileSync(path.join(data, 'supervisor.log'), new Date().toISOString() + ' backup: ' + error.message + '\n');}
 }
 
+let browserOpened = false;
+async function openWorkspaceOnce(port) {
+ if (browserOpened || process.env.LEAD_NO_OPEN === '1' || process.env.NODE_ENV === 'test' || process.platform !== 'win32') return;
+ browserOpened = true;
+ const url = 'http://127.0.0.1:' + port;
+ for (let i = 0; i < 30; i++) {
+  if (stopping) return;
+  try {
+   const r = await fetch(url + '/api/health', {signal: AbortSignal.timeout(1000)});
+   if (r.ok) {
+    spawn('cmd.exe', ['/c', 'start', '', url], {windowsHide: true, detached: true, stdio: 'ignore'}).unref();
+    return;
+   }
+  } catch {}
+  await new Promise(r => setTimeout(r, 300));
+ }
+}
+
 function startServer() {
  runBackup();
+ const port = Number(process.env.PORT || 8770);
  const lanHosts=Object.values(networkInterfaces()).flat().filter(x=>x&&x.family==='IPv4'&&!x.internal).map(x=>x.address);
  const lanEnabled=process.env.LEAD_LAN==='1';
  const bindHost=lanEnabled?(process.env.LEAD_BIND_HOST||'0.0.0.0'):(process.env.LEAD_BIND_HOST||'127.0.0.1');
@@ -83,6 +102,7 @@ function startServer() {
   cwd: root, stdio: 'inherit', windowsHide: true,
   env: {...process.env, LEAD_LAN:lanEnabled?'1':'0', LEAD_BIND_HOST:bindHost, LEAD_ALLOWED_HOSTS:allowedHosts.join(','), LEAD_EXECUTOR_URL: bundled.connection.baseUrl, LEAD_EXECUTOR_TOKEN: bundled.connection.token}
  });
+ openWorkspaceOnce(port).catch(() => {});
  child.once('error', error => {console.error('工作台启动失败：' + error.message); stop(1);});
  child.once('exit', code => {
   if (code === 98) {
@@ -102,7 +122,7 @@ try {
  } catch {}
  if (health?.app === 'tikhub-leads')throw Error('工作台端口上已有实例，请先停止原工作台。');
  maintainWorkspace(root);
- starting = startBundledExecutor(root, {autoDownload: true, signal: startup.signal});
+ starting = startBundledExecutor(root, {autoDownload: true, allowFallbackPort: !process.env.LEAD_EXECUTOR_PORT, signal: startup.signal});
  bundled = await starting;
  if (!stopping) {
   startServer();

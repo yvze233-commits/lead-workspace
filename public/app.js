@@ -1,5 +1,6 @@
 import {insightData,demandType} from './insights.js';
 import {campaignWorkspace} from './campaign-view.js';
+import './motion.js';
 let state={},page='collect',query='',filter='',leadView='all';
 const $=s=>document.querySelector(s);
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -28,11 +29,20 @@ async function api(url,body){
  return d;
 }
 
+let toastTimer=0;
 function toast(t){
  const el=$('#toast');if(!el)return;
  el.textContent=t;
  el.style.display='block';
- setTimeout(()=>el.style.display='none',3600);
+ el.classList.remove('is-hiding');
+ void el.offsetWidth;
+ el.classList.add('is-showing');
+ clearTimeout(toastTimer);
+ toastTimer=setTimeout(()=>{
+  el.classList.remove('is-showing');
+  el.classList.add('is-hiding');
+  setTimeout(()=>{if(el.classList.contains('is-hiding')){el.style.display='none';el.classList.remove('is-hiding');}},280);
+ },3400);
 }
 
 let refreshInFlight=null,dataUpdatedAt='';
@@ -69,19 +79,21 @@ function sheetTabsFor(currentPage){
   [['collect','获客任务'],['overview','统计总览']],
   [['customers','客户表'],['sources','采集原文表']],
   [['deliveries','发布记录'],['feedback','互动收件箱'],['executor','待发队列'],['tasks','跟进登记']],
-  [['automation','规则与自动化'],['accounts','账号与扫码'],['ai','接口状态'],['health','运行与备份'],['reports','调用日志'],['sync','总部同步']]
+  [['automation','自动化策略'],['accounts','账号与扫码'],['ai','接口与状态'],['health','运行诊断']]
  ];
- const normalized=currentPage==='leads'?'sources':currentPage;
+ const normalized=currentPage==='leads'?'sources':(['reports','sync'].includes(currentPage)?'health':currentPage);
  const g=groups.find(list=>list.some(([k])=>k===normalized))||groups[0];
  return '<div class="sheet-tabs" role="tablist">'+g.map(([k,label])=>`<button type="button" data-page="${k}" class="sheet-tab ${normalized===k?'active':''}">${label}</button>`).join('')+'</div>';
 }
 
 function setupNotice(){
  const missing=[];
+ const cc=state.collectorConfig||{provider:'auto'};
+ const hasCollector=cc.provider==='executor'?!!state.executor?.lastCheck?.loggedIn:cc.provider==='tikhub'?!!state.tikhub?.hasKey:(!!state.tikhub?.hasKey||!!state.executor?.lastCheck?.loggedIn);
  if(!state.settings?.hasKey||!state.settings?.model)missing.push('AI 模型');
- if(!state.tikhub?.hasKey)missing.push('TikHub');
+ if(!hasCollector)missing.push(cc.provider==='executor'?'小红书扫码':'采集通道');
  if(!state.workflow?.enabled||!state.workflow?.accountId)missing.push('自动发布');
- if(!state.executor?.lastCheck?.loggedIn)missing.push('小红书扫码');
+ if(!state.executor?.lastCheck?.loggedIn&&!missing.includes('小红书扫码'))missing.push('小红书扫码');
  if(!missing.length)return '<div class="header-status-ok"><span class="live-dot"></span><span>服务已就绪</span></div>';
  return `<button type="button" class="setup-trigger" data-page="accounts" title="待配置：${esc(missing.join('、'))}"><span class="warn-dot"></span><span><b>${missing.length}</b> 项待就绪</span><small>${esc(missing.slice(0,2).join(' · '))}</small><span class="setup-arrow">→</span></button>`;
 }
@@ -94,7 +106,7 @@ function eventsTable(events){
 
 let campaignScope='',executionScope='',goalText='',dashboardScope='',dashboardExecutionId='';
 let feedbackAccount='',feedbackQuery='',feedbackStatus='';
-let settingsTab='rules',campaignPreview=null,analysisPoll;
+let settingsTab='publish',campaignPreview=null,analysisPoll;
 
 function render(){
  renderNavigation();
@@ -216,7 +228,9 @@ function campaignPage(){
 }
 
 function planPreview(p){
- return '<section class="notice plan-preview-card"><div class="panel-head"><h3>方案预览：'+esc(p.keyword)+'</h3><span class="muted">范围：'+esc(p.timeFilter)+' · 最多 '+p.maxRequests+' 请求 / 首批 '+p.maxAI+' AI</span></div><p>'+esc(p.rationale)+'</p><div class="row"><label for="campaign-target">每轮目标回复数</label><input id="campaign-target" type="number" min="1" max="30" value="5" style="width:90px"><button class="primary" data-campaign-once>启动本次任务</button><button data-campaign-start>设为每日自动查找</button></div></section>';
+ const pref=state.collectorConfig?.provider||'auto';
+ const activeLabel=pref==='executor'||(pref==='auto'&&!state.tikhub?.hasKey)?'本机执行器（0 费用）':'TikHub 接口';
+ return '<section class="notice plan-preview-card"><div class="panel-head"><h3>方案预览：'+esc(p.keyword)+'</h3><span class="muted">范围：'+esc(p.timeFilter)+' · 最多 '+p.maxRequests+' 请求 / 首批 '+p.maxAI+' AI · 默认通道：'+activeLabel+'</span></div><p>'+esc(p.rationale)+'</p><div class="row"><label for="campaign-target">每轮目标回复数</label><input id="campaign-target" type="number" min="1" max="30" value="5" style="width:82px;flex:0 0 auto"><label for="campaign-provider">采集通道</label><select id="campaign-provider" style="width:170px;flex:0 0 auto"><option value="auto"'+(pref==='auto'?' selected':'')+'>自动（优先 TikHub）</option><option value="executor"'+(pref==='executor'?' selected':'')+'>本机执行器（0 费用）</option><option value="tikhub"'+(pref==='tikhub'?' selected':'')+'>仅 TikHub 接口</option></select><button class="primary" data-campaign-once>启动本次任务</button><button data-campaign-start>设为每日自动查找</button></div></section>';
 }
 
 function detail(id){
@@ -254,12 +268,19 @@ function reportingPage(){
 
 function automationPanel(){
  const a=state.automation||{exceptions:[]};
- return '<section class="panel spot"><div class="panel-head"><h2>平台结果自动回收</h2>'+badge(a.enabled?'巡检已启用':'巡检已暂停')+'</div><form id="automation-form"><label class="check-line"><input type="checkbox" name="enabled" '+(a.enabled?'checked':'')+'>启用已核验评论的回复自动巡检</label><div class="form-grid"><label>巡检间隔（分钟）<input name="intervalMinutes" type="number" min="2" max="1440" value="'+(a.intervalMinutes||10)+'"></label><label>每轮最多检查条数<input name="maxPerRun" type="number" min="1" max="20" value="'+(a.maxPerRun||3)+'"></label><label>回看天数范围<input name="lookbackDays" type="number" min="1" max="30" value="'+(a.lookbackDays||7)+'"></label></div><div class="form-actions"><button class="primary">保存设置</button><button type="button" data-run-monitor>立即读取一次</button></div></form><div class="subsection-heading"><h3>最近巡检：'+(a.lastRun?time(a.lastRun.at)+'（检查 '+a.lastRun.checked+' / 新回复 '+a.lastRun.replies+' / 异常 '+a.lastRun.errors+'）':'尚未执行')+'</h3></div>'+((a.exceptions||[]).length?(a.exceptions||[]).map(x=>'<div class="record-error"><b>'+esc(name(x.accountId))+'</b> · '+esc(x.error)+'（下次：'+(x.nextAttemptAt?time(x.nextAttemptAt):'已结束')+'）</div>').join(''):'<div class="empty-state">无巡检异常</div>')+'</section>';
+ return '<section class="panel spot"><div class="panel-head"><div><h2>回复自动巡检</h2><p>自动回收已发布评论下的客户新回复</p></div>'+badge(a.enabled?'已启用':'已暂停')+'</div><form id="automation-form"><label class="check-line"><input type="checkbox" name="enabled" '+(a.enabled?'checked':'')+'>启用已核验评论的回复自动巡检</label><details class="advanced-fold"><summary>高级巡检频率（每 '+(a.intervalMinutes||10)+' 分钟 · 每次 '+(a.maxPerRun||3)+' 条 · 回看 '+(a.lookbackDays||7)+' 天）</summary><div class="form-grid"><label>巡检间隔（分钟）<input name="intervalMinutes" type="number" min="2" max="1440" value="'+(a.intervalMinutes||10)+'"></label><label>每轮最多检查条数<input name="maxPerRun" type="number" min="1" max="20" value="'+(a.maxPerRun||3)+'"></label><label>回看天数范围<input name="lookbackDays" type="number" min="1" max="30" value="'+(a.lookbackDays||7)+'"></label></div></details><div class="form-actions"><button class="primary">保存设置</button><button type="button" data-run-monitor>立即读取一次</button></div></form><div class="subsection-heading"><h3>最近巡检：'+(a.lastRun?time(a.lastRun.at)+'（检查 '+a.lastRun.checked+' / 新回复 '+a.lastRun.replies+' / 异常 '+a.lastRun.errors+'）':'尚未执行')+'</h3></div>'+((a.exceptions||[]).length?(a.exceptions||[]).map(x=>'<div class="record-error"><b>'+esc(name(x.accountId))+'</b> · '+esc(x.error)+'（下次：'+(x.nextAttemptAt?time(x.nextAttemptAt):'已结束')+'）</div>').join(''):'<div class="empty-state">无巡检异常</div>')+'</section>';
 }
 
 function workflowPanel(){
- const w=state.workflow||{jobs:[]};
- return `<section class="panel spot"><div class="panel-head"><h2>自动分配与发布</h2>${badge(w.enabled?'已开启':'已暂停')}</div><form id="workflow-form"><label class="check-line"><input type="checkbox" name="enabled" ${w.enabled?'checked':''}>启用自动生成与发布</label><div class="form-grid"><label>默认跟进账号<select name="accountId"><option value="">请选择账号</option>${(state.accounts||[]).map(a=>`<option value="${esc(a.id)}" ${w.accountId===a.id?'selected':''}>${esc(a.name)}</option>`).join('')}</select></label><label>每日自动草稿上限（0 不限）<input name="dailyDraftLimit" type="number" min="0" max="200" value="${w.dailyDraftLimit??30}"></label></div><label>所选账号可公开使用的真实经历（最多 300 字，分号隔开）<textarea name="commentExperience" maxlength="300" rows="3" placeholder="例：我系统学过日语；之前挑花眼了，后来跟了一位早稻田毕业的老师；老师专门带零基础，挺有耐心；入门阶段带得特别细，节奏带得挺稳；我刚开始也乱学，后来跟老师把发音顺了一遍，基础打牢后轻松多了；没踩什么坑，目前学得还挺顺">${esc(w.commentExperience||'')}</textarea></label><div class="form-actions"><button class="primary">保存策略</button><button type="button" data-workflow-run>立即处理</button><button type="button" data-page="executor">查看待发队列 →</button></div></form></section>`;
+ const w=state.workflow||{jobs:[]},cc=state.collectorConfig||{provider:'auto',minDelaySec:3,maxDelaySec:7};
+ const paceStatus=!w.enabled?'自动发布已暂停':w.activeHoursEnabled&&w.inActiveHours===false?'当前处于静默时段 · 等待活跃窗口':w.nextPublishAt?'拟人冷却中 · 下次预计 '+time(w.nextPublishAt):'就绪 · 采完筛选后自动错峰发送';
+ const paceSummary=(w.maxIntervalSeconds>0?`${w.minIntervalSeconds}–${w.maxIntervalSeconds}s 随机间隔`:'立即发送')+(w.activeHoursEnabled?` · ${String(w.activeStartHour??9).padStart(2,'0')}:00–${String(w.activeEndHour??22).padStart(2,'0')}:00`:' · 全天')+' · 每日上限 '+(w.dailyDraftLimit===0?'不限':(w.dailyDraftLimit??30)+' 条');
+ const modeCards=[
+  ['safe','安全养号（推荐）','本机执行器采集 · 60–150s 拟人间隔 · 09:00–22:00 活跃'],
+  ['balanced','高效获客','自动采集通道 · 30–75s 错峰间隔 · 08:00–23:00 活跃'],
+  ['fast','极速联调','立即发送 · 全天运行 · 适合测试验证流程']
+ ];
+ return `<section class="panel spot"><div class="panel-head"><div><h2>一键运行模式</h2><p>点击预设直接下发推荐参数，无需手动逐项填数字</p></div>${badge(w.enabled?'自动运行中':'待开启')}</div><div class="preset-grid">${modeCards.map(([id,t,d])=>`<button type="button" class="preset-card" data-apply-preset="${id}"><b>${t}</b><span>${d}</span></button>`).join('')}</div></section><div class="split"><section class="panel spot"><div class="panel-head"><div><h2>自动发布与账号人设</h2><p>${esc(paceStatus)}</p></div>${badge(w.enabled?'已开启':'已暂停')}</div><form id="workflow-form"><label class="check-line"><input type="checkbox" name="enabled" ${w.enabled?'checked':''}>启用自动生成与发布</label><label>默认跟进账号<select name="accountId"><option value="">请选择账号</option>${(state.accounts||[]).map(a=>`<option value="${esc(a.id)}" ${w.accountId===a.id?'selected':''}>${esc(a.name)}</option>`).join('')}</select></label><label>账号可公开的真实经历（最多 300 字，分号隔开）<textarea name="commentExperience" maxlength="300" rows="3" placeholder="例：我系统学过日语；之前挑花眼了，后来跟了一位早稻田毕业的老师；老师专门带零基础，挺有耐心">${esc(w.commentExperience||'')}</textarea></label><details class="advanced-fold"><summary>高级节奏与限额（${esc(paceSummary)}）</summary><div class="form-grid"><label>每日自动草稿上限（0 不限）<input name="dailyDraftLimit" type="number" min="0" max="200" value="${w.dailyDraftLimit??30}"></label><label>最小发送间隔（秒）<input name="minIntervalSeconds" type="number" min="0" max="3600" value="${w.minIntervalSeconds??0}"></label><label>最大发送间隔（秒）<input name="maxIntervalSeconds" type="number" min="0" max="3600" value="${w.maxIntervalSeconds??0}"></label></div><label class="check-line"><input type="checkbox" name="activeHoursEnabled" ${w.activeHoursEnabled?'checked':''}>仅在活跃时间段自动发送（北京时间）</label><div class="form-grid"><label>开始小时（0–23）<input name="activeStartHour" type="number" min="0" max="23" value="${w.activeStartHour??9}"></label><label>结束小时（0–23）<input name="activeEndHour" type="number" min="0" max="23" value="${w.activeEndHour??22}"></label></div></details><div class="form-actions"><button class="primary">保存发布策略</button><button type="button" data-workflow-run>立即处理</button><button type="button" data-page="executor">待发队列 →</button></div></form></section><section class="panel spot"><div class="panel-head"><div><h2>数据采集通道</h2><p>可直接使用本机执行器采集，0 接口费用</p></div>${badge(cc.provider==='executor'?'本机执行器':cc.provider==='tikhub'?'TikHub 接口':'自动切换')}</div><form id="collector-config-form"><label>默认采集方式<select name="provider"><option value="auto" ${cc.provider==='auto'?'selected':''}>自动（优先 TikHub，未配则切执行器）</option><option value="executor" ${cc.provider==='executor'?'selected':''}>仅本机执行器采集（0 数据费）</option><option value="tikhub" ${cc.provider==='tikhub'?'selected':''}>仅 TikHub 接口</option></select></label><details class="advanced-fold"><summary>高级防风控停顿（每篇间隔 ${cc.minDelaySec??3}–${cc.maxDelaySec??7} 秒）</summary><div class="form-grid"><label>单篇最小停顿（秒）<input name="minDelaySec" type="number" min="0" max="60" value="${cc.minDelaySec??3}"></label><label>单篇最大停顿（秒）<input name="maxDelaySec" type="number" min="0" max="120" value="${cc.maxDelaySec??7}"></label></div></details><div class="form-actions"><button class="primary">保存采集通道</button></div></form></section></div>`;
 }
 
 function schedulesPanel(){
@@ -295,20 +316,20 @@ function productDataPage(kind){
  const heading=sources?'采集数据':records?'发布记录':'客户工作台';
  const descriptions=sources?'保留评论原话、所属笔记和采集来源。':records?'每次提交单独记录。':'先看客户需求和跟进阶段。';
  const kpis=sources?[
-  ['累计原文信号',all.length,'#1b1a17'],
-  ['可跟进高价值',all.filter(l=>l.analysis?.value==='可跟进').length,'#e5484d'],
-  ['待 AI 分析',all.filter(l=>!l.analysis).length,'#d9902f'],
-  ['已排除水词/非目标',all.filter(l=>l.analysis?.value==='无效').length,'#8a847c']
+  ['累计原文信号',all.length,'var(--ink)'],
+  ['可跟进高价值',all.filter(l=>l.analysis?.value==='可跟进').length,'var(--rose)'],
+  ['待 AI 分析',all.filter(l=>!l.analysis).length,'var(--amber)'],
+  ['已排除水词/非目标',all.filter(l=>l.analysis?.value==='无效').length,'var(--muted)']
  ]:records?[
-  ['累计提交评论',all.length,'#1b1a17'],
-  ['平台核验成功',all.filter(x=>x.status==='已核验成功').length,'#4f8a69'],
-  ['自动回读核验中',all.filter(x=>['结果未知','执行器报告成功'].includes(x.status)&&!x.verificationClosedAt).length,'#d9902f'],
-  ['待发送草稿',all.filter(x=>x.status==='待发送').length,'#e5484d']
+  ['累计提交评论',all.length,'var(--ink)'],
+  ['平台核验成功',all.filter(x=>x.status==='已核验成功').length,'var(--sage)'],
+  ['自动回读核验中',all.filter(x=>['结果未知','执行器报告成功'].includes(x.status)&&!x.verificationClosedAt).length,'var(--amber)'],
+  ['待发送草稿',all.filter(x=>x.status==='待发送').length,'var(--rose)']
  ]:[
-  ['去重客户总数',all.length,'#1b1a17'],
-  ['高意向可跟进',all.filter(c=>customerSignal(c)?.analysis?.value==='可跟进').length,'#e5484d'],
-  ['已触达 / 已回复',all.filter(c=>['已触达','已回复','有效咨询','预约试听','已成交'].includes(c.stage)).length,'#4f8a69'],
-  ['待 AI 判断',all.filter(c=>!customerSignal(c)?.analysis).length,'#d9902f']
+  ['去重客户总数',all.length,'var(--ink)'],
+  ['高意向可跟进',all.filter(c=>customerSignal(c)?.analysis?.value==='可跟进').length,'var(--rose)'],
+  ['已触达 / 已回复',all.filter(c=>['已触达','已回复','有效咨询','预约试听','已成交'].includes(c.stage)).length,'var(--sage)'],
+  ['待 AI 判断',all.filter(c=>!customerSignal(c)?.analysis).length,'var(--amber)']
  ];
  const totalKpi=Math.max(1,all.length);
  const ribbon='<div class="data-kpi-ribbon">'+kpis.map(([k,v,c])=>'<div class="kpi-tile spot" style="--tile-color:'+c+'"><div class="kpi-top"><span>'+k+'</span><strong data-count="'+v+'">'+v+'</strong></div><div class="kpi-bar"><i style="width:'+Math.min(100,Math.max(v?10:3,Math.round(v/totalKpi*100)))+'%;background:'+c+'"></i></div></div>').join('')+'</div>';
@@ -330,8 +351,8 @@ function publicationDetail(id){
 }
 
 function policyWorkspace(){
- const tabs=[['rules','执行规则'],['publish','自动发布与经历'],['budget','AI 预算'],['monitor','核验与巡检'],['schedule','定时采集']];
- return title('系统设置','规则说明、账号经历和运行预算。')+'<div class="subtab-bar" role="tablist" aria-label="自动化设置">'+tabs.map(([id,label])=>'<button data-settings-tab="'+id+'" class="'+(settingsTab===id?'active':'')+'">'+label+'</button>').join('')+'</div><div class="settings-main">'+({rules:rulesPanel,publish:workflowPanel,budget:analysisSettingsPanel,monitor:automationPanel,schedule:schedulesPanel}[settingsTab])()+'</div>';
+ const tabs=[['publish','核心策略'],['monitor','回复巡检'],['budget','AI 预算'],['schedule','定时采集'],['rules','当前执行规则']];
+ return title('系统设置','常用策略一键配置，高级参数按需展开。')+'<div class="subtab-bar" role="tablist" aria-label="自动化设置">'+tabs.map(([id,label])=>'<button data-settings-tab="'+id+'" class="'+(settingsTab===id?'active':'')+'">'+label+'</button>').join('')+'</div><div class="settings-main">'+({rules:rulesPanel,publish:workflowPanel,budget:analysisSettingsPanel,monitor:automationPanel,schedule:schedulesPanel}[settingsTab]||workflowPanel)()+'</div>';
 }
 
 function accountWorkspace(){
@@ -342,7 +363,7 @@ function accountWorkspace(){
 
 function runtimeWorkspace(){
  const h=state.health||{},q=h.queues||{};
- return title('运行与诊断','队列、同步及备份状态。')+'<div class="admin-layout"><div><div class="register-heading"><h2>处理队列</h2><button data-feedback-refresh>刷新状态</button></div>'+productTable(['队列名称','当前数量'],[['正在采集任务',q.collections??0],['待处理跟进',q.followups??0],...Object.entries(q.analysis||{}).map(([k,v])=>['AI 分析 · '+k,v])].map(([k,v])=>'<tr><td>'+esc(k)+'</td><td class="cell-mono"><strong>'+esc(v??0)+'</strong></td></tr>'))+'<div class="register-heading"><h2>数据库备份</h2></div>'+productTable(['备份文件名','大小'],(h.backups||[]).map(b=>'<tr><td><code>'+esc(b.name)+'</code></td><td class="cell-mono">'+Math.round(b.bytes/1024)+' KB</td></tr>'))+'</div><aside class="panel admin-aside spot"><div class="panel-head"><h2>本机服务</h2>'+badge('在线')+'</div><dl class="evidence-list"><div><dt>启动时间</dt><dd>'+(h.startedAt?time(h.startedAt):'未记录')+'</dd></div><div><dt>已运行</dt><dd>'+Math.floor((h.uptimeSeconds||0)/60)+' 分钟</dd></div><div><dt>总部同步</dt><dd>'+badge(state.reporting?.status||'尚未上报')+'</dd></div></dl>'+(state.reporting?.error?'<div class="record-error">'+esc(state.reporting.error)+'</div>':'')+'</aside></div>';
+ return title('运行与诊断','队列、同步及备份状态。')+'<div class="admin-layout"><div><div class="register-heading"><h2>处理队列</h2><div class="form-actions"><button data-page="reports">调用日志 →</button><button data-page="sync">总部同步 →</button><button data-feedback-refresh>刷新状态</button></div></div>'+productTable(['队列名称','当前数量'],[['正在采集任务',q.collections??0],['待处理跟进',q.followups??0],...Object.entries(q.analysis||{}).map(([k,v])=>['AI 分析 · '+k,v])].map(([k,v])=>'<tr><td>'+esc(k)+'</td><td class="cell-mono"><strong>'+esc(v??0)+'</strong></td></tr>'))+'<div class="register-heading"><h2>数据库备份</h2></div>'+productTable(['备份文件名','大小'],(h.backups||[]).map(b=>'<tr><td><code>'+esc(b.name)+'</code></td><td class="cell-mono">'+Math.round(b.bytes/1024)+' KB</td></tr>'))+'</div><aside class="panel admin-aside spot"><div class="panel-head"><h2>本机服务</h2>'+badge('在线')+'</div><dl class="evidence-list"><div><dt>启动时间</dt><dd>'+(h.startedAt?time(h.startedAt):'未记录')+'</dd></div><div><dt>已运行</dt><dd>'+Math.floor((h.uptimeSeconds||0)/60)+' 分钟</dd></div><div><dt>总部同步</dt><dd>'+badge(state.reporting?.status||'尚未上报')+'</dd></div></dl>'+(state.reporting?.error?'<div class="record-error">'+esc(state.reporting.error)+'</div>':'')+'</aside></div>';
 }
 
 function serviceWorkspace(){
@@ -391,6 +412,9 @@ function labelWorkspaceForms(){
 }
 
 function animateNumbers(){
+ const content=$('#content');if(!content)return;
+ const key=page+':'+(page==='automation'?settingsTab:'');
+ if(globalThis.motion?.afterRender){globalThis.motion.afterRender(content,key);return;}
  if(typeof requestAnimationFrame!=='function')return;
  for(const el of document.querySelectorAll('[data-count]')){
   const target=Number(el.dataset.count);
@@ -405,14 +429,8 @@ function animateNumbers(){
  }
 }
 
-// Mouse-tracking spotlight aura on .spot cards
-document.addEventListener('pointermove',e=>{
- const card=e.target.closest?.('.spot');
- if(!card||!card.getBoundingClientRect)return;
- const r=card.getBoundingClientRect();
- card.style.setProperty('--mx',`${e.clientX-r.left}px`);
- card.style.setProperty('--my',`${e.clientY-r.top}px`);
-});
+const navRun=fn=>globalThis.motion?.transition?globalThis.motion.transition(fn,'page'):fn();
+const tabRun=fn=>globalThis.motion?.transition?globalThis.motion.transition(fn,'tab'):fn();
 
 function watchCustomerAnalysis(){
  clearTimeout(analysisPoll);
@@ -476,12 +494,13 @@ document.addEventListener('click',async e=>{
   return;
  }
  if(b.dataset.page){
+  const sameTab=b.classList.contains('sheet-tab');
   productSearch='';productStatus='';productLimit=50;dashboardScope='';dashboardExecutionId='';campaignScope='';executionScope='';
-  page=b.dataset.page;window.scrollTo(0,0);render();
+  page=b.dataset.page;window.scrollTo(0,0);(sameTab?tabRun:navRun)(render);
   if(b.hasAttribute('data-focus-composer'))$('#campaign-goal-text')?.focus?.();
   return;
  }
- if(b.dataset.settingsTab){settingsTab=b.dataset.settingsTab;render();return;}
+ if(b.dataset.settingsTab){settingsTab=b.dataset.settingsTab;tabRun(render);return;}
  if(b.dataset.detail){detail(b.dataset.detail);return;}
  if(b.dataset.customer){customerDetail(b.dataset.customer);return;}
  if(b.dataset.customerEdit){editCustomerDetails(b.dataset.customerEdit);return;}
@@ -535,6 +554,22 @@ document.addEventListener('click',async e=>{
    finally{b.disabled=false;b.textContent=orig;}
    return;
   }
+  if(b.dataset.applyPreset){
+   b.disabled=true;
+   const presets={
+    safe:{collector:{provider:'executor',minDelaySec:4,maxDelaySec:8},workflow:{dailyDraftLimit:20,minIntervalSeconds:60,maxIntervalSeconds:150,activeHoursEnabled:true,activeStartHour:9,activeEndHour:22}},
+    balanced:{collector:{provider:'auto',minDelaySec:2,maxDelaySec:5},workflow:{dailyDraftLimit:50,minIntervalSeconds:30,maxIntervalSeconds:75,activeHoursEnabled:true,activeStartHour:8,activeEndHour:23}},
+    fast:{collector:{provider:'auto',minDelaySec:1,maxDelaySec:2},workflow:{dailyDraftLimit:30,minIntervalSeconds:0,maxIntervalSeconds:0,activeHoursEnabled:false,activeStartHour:0,activeEndHour:23}}
+   };
+   const p=presets[b.dataset.applyPreset];
+   if(p){
+    await api('collector/config',p.collector);
+    const w=state.workflow||{};
+    await api('workflow/config',{enabled:!!w.enabled,accountId:w.accountId||'',commentExperience:w.commentExperience||'',...p.workflow});
+    await refresh();toast('已应用推荐运行模式');
+   }
+   return;
+  }
   if(b.hasAttribute('data-workflow-run')||b.dataset.workflowRetry){
    b.disabled=true;await api(b.dataset.workflowRetry?'workflow/retry':'workflow/run',b.dataset.workflowRetry?{id:b.dataset.workflowRetry}:{});await refresh();return;
   }
@@ -556,10 +591,10 @@ document.addEventListener('click',async e=>{
    b.disabled=true;await api('customers/remind',{userId:b.dataset.customerNext,days:Number(b.dataset.days)});await refresh();customerDetail(b.dataset.customerNext);return;
   }
   if(b.hasAttribute('data-campaign-once')&&campaignPreview){
-   b.disabled=true;await api('campaigns/start',{plan:campaignPreview,targetCount:Number($('#campaign-target').value)});campaignPreview=null;await refresh();toast('已启动查找任务');return;
+   b.disabled=true;await api('campaigns/start',{plan:campaignPreview,provider:$('#campaign-provider')?.value||'auto',targetCount:Number($('#campaign-target').value)});campaignPreview=null;await refresh();toast('已启动查找任务');return;
   }
   if(b.hasAttribute('data-campaign-start')&&campaignPreview){
-   b.disabled=true;await api('schedules/save',{plan:{...campaignPreview,targetCount:Number($('#campaign-target').value),autoAI:true,incremental:true,refreshHours:6},intervalMinutes:1440,enabled:true});campaignPreview=null;await refresh();toast('已启用每日自动查找');return;
+   b.disabled=true;await api('schedules/save',{plan:{...campaignPreview,provider:$('#campaign-provider')?.value||'auto',targetCount:Number($('#campaign-target').value),autoAI:true,incremental:true,refreshHours:6},intervalMinutes:1440,enabled:true});campaignPreview=null;await refresh();toast('已启用每日自动查找');return;
   }
   if(b.hasAttribute('data-analyze-customers')||b.dataset.redraft){
    b.disabled=true;
@@ -607,7 +642,8 @@ document.addEventListener('submit',async e=>{
   else if(f.id==='customer-form')await api('customers/save',{...b,userId:f.dataset.user,nextFollowAt:b.nextFollowAt?b.nextFollowAt+':00+08:00':''});
   else if(f.id==='customer-note-form')await api('customers/note',{...b,userId:f.dataset.user});
   else if(f.id==='automation-form')await api('automation/config',{...b,enabled:b.enabled==='on'});
-  else if(f.id==='workflow-form')await api('workflow/config',{...b,enabled:b.enabled==='on'});
+  else if(f.id==='workflow-form')await api('workflow/config',{...b,enabled:b.enabled==='on',activeHoursEnabled:b.activeHoursEnabled==='on'});
+  else if(f.id==='collector-config-form')await api('collector/config',b);
   else if(f.id==='schedule-form'){
    const plan=(state.collections||[]).find(j=>j.id===b.collectionId);
    await api('schedules/save',{plan:{...plan,incremental:b.incremental==='on',refreshHours:6},intervalMinutes:Number(b.intervalMinutes),enabled:b.enabled==='on'});

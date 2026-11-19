@@ -49,6 +49,7 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
    // reply target once; ambiguous transport/submit errors must never be retried.
    if(!retried&&endpoint==='/api/v1/feeds/comment/reply'&&r.status===500&&/^(无法找到回复按钮|点击回复按钮失败|无法找到回复输入框|回复提交后未在评论区渲染):/.test(detail))return request(endpoint,body,true);
    const clean=value=>String(value||'').replace(/(xsec_token[=\s:]+)[^\s&"}]+/gi,'$1[已隐藏]').split(c.token||'__no_token__').join('[已隐藏]').slice(0,800);
+   if(r.status===500&&endpoint.includes('/login/')&&/context deadline exceeded|服务器内部错误/i.test(String(d?.error||'')+' '+detail))throw Error('执行器打开小红书超时（HTTP 500）：请检查系统代理/VPN 是否阻断了 xiaohongshu.com（建议将小红书设为直连或关闭代理后重试）');
    throw Error(['执行服务 HTTP '+r.status,clean(d?.error),clean(detail)].filter(Boolean).join(' · '));
   }
   return d.data;
@@ -123,7 +124,74 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
    });
   }finally{reading=false;}
  }
- return {maintain,checkLead,isReading:()=>reading,state:()=>({executor:{baseUrl:config().baseUrl,hasToken:!!config().token,managed:!!managedConnection,lastCheck:get('executor-check')},executions:all('execution')}),async route(url,b,{automatic=false}={}){
+ async function searchFeeds({keyword,sort='general',timeFilter='不限',noteType='不限'}={}){
+  if(reading||all('execution').some(x=>x.status==='发送中'))throw Error('浏览器正在执行其他任务，请稍后重试');
+  reading=true;
+  try{
+   const sortMap={general:'综合',time_descending:'最新',comment_descending:'最多评论'};
+   const timeMap={'不限':'不限','一天内':'一天内','一周内':'一周内','半年内':'半年内'};
+   const typeMap={'不限':'不限','图文':'图文','视频':'视频'};
+   const body={keyword,filters:{sort_by:sortMap[sort]||'综合',publish_time:timeMap[timeFilter]||'不限',note_type:typeMap[noteType]||'不限'}};
+   const result=await request('/api/v1/feeds/search',body);
+   const data=result?.data||result||{};
+   const rawList=Array.isArray(data)?data:data.feeds||data.items||data.notes||[];
+   const items=rawList.map(item=>{
+    const card=item.noteCard||item.note_card||item.note||item;
+    const id=String(item.id||item.feed_id||card.note_id||card.id||'');
+    const user=card.user||card.user_info||item.user||{};
+    const interact=card.interactInfo||card.interact_info||item.interact_info||{};
+    return {
+     id,
+     model_type:item.modelType||item.model_type||'note',
+     xsec_token:item.xsecToken||item.xsec_token||card.xsecToken||card.xsec_token||'',
+     note_card:{
+      note_id:id,
+      id,
+      display_title:card.displayTitle||card.display_title||card.title||'',
+      desc:card.desc||'',
+      xsec_token:item.xsecToken||item.xsec_token||card.xsecToken||card.xsec_token||'',
+      user:{user_id:String(user.userId||user.user_id||user.id||''),nickname:user.nickname||user.nickName||user.nick_name||''},
+      interact_info:{comment_count:interact.commentCount??interact.comment_count}
+     }
+    };
+   }).filter(x=>x.id);
+   return {items,has_more:false,raw:result};
+  }finally{reading=false;}
+ }
+ async function feedDetail({feedId,xsecToken,maxComments=60}={}){
+  if(reading||all('execution').some(x=>x.status==='发送中'))throw Error('浏览器正在执行其他任务，请稍后重试');
+  reading=true;
+  try{
+   const result=await request('/api/v1/feeds/detail',{feed_id:feedId,xsec_token:xsecToken,load_all_comments:true,comment_config:{click_more_replies:true,max_replies_threshold:30,max_comment_items:maxComments}});
+   const data=result?.data||result||{};
+   const noteRaw=data.note||data.feed||data.note_card||{};
+   const user=noteRaw.user||noteRaw.user_info||data.user||{};
+   const rawComments=data.comments?.list||data.comments||[];
+   const normalizeComment=c=>{
+    const u=c.userInfo||c.user_info||c.user||{};
+    return {
+     id:String(c.id||c.comment_id||''),
+     comment_id:String(c.id||c.comment_id||''),
+     content:c.content||c.text||'',
+     create_time:c.createTime||c.create_time||0,
+     user_info:{user_id:String(u.userId||u.user_id||u.id||''),nickname:u.nickname||u.nickName||u.nick_name||''},
+     sub_comments:(c.subComments||c.sub_comments||[]).map(normalizeComment)
+    };
+   };
+   return {
+    note:{
+     id:String(noteRaw.noteId||noteRaw.note_id||noteRaw.id||feedId),
+     title:noteRaw.title||noteRaw.displayTitle||noteRaw.display_title||'',
+     desc:noteRaw.desc||'',
+     user_info:{user_id:String(user.userId||user.user_id||user.id||''),nickname:user.nickname||user.nickName||user.nick_name||''}
+    },
+    comments:Array.isArray(rawComments)?rawComments.map(normalizeComment):[],
+    has_more:false,
+    raw:result
+   };
+  }finally{reading=false;}
+ }
+ return {maintain,checkLead,isReading:()=>reading,searchFeeds,feedDetail,state:()=>({executor:{baseUrl:config().baseUrl,hasToken:!!config().token,managed:!!managedConnection,lastCheck:get('executor-check')},executions:all('execution')}),async route(url,b,{automatic=false}={}){
   if(url==='/api/executor/config'){if(managedConnection)throw Error('内置执行服务由启动器管理，无需手动配置');if(all('execution').some(x=>x.status==='发送中'))throw Error('发送中不能修改执行器');const c=config();put('config',{id:c.id,baseUrl:checkUrl(b.baseUrl),token:String(b.token||c.token)});return {ok:true}}
   if(url==='/api/executor/status'){try{const result=await request('/api/v1/login/status');return put('check',{id:'executor-check',connected:true,loggedIn:result?.is_logged_in===true,platformId:String(result?.user_id||result?.userId||''),username:result?.username||'',at:now()})}catch(e){return put('check',{id:'executor-check',connected:false,loggedIn:false,error:e.message,at:now()})}}
   if(url==='/api/executor/replies'){if(reading||all('execution').some(x=>x.status==='发送中'))throw Error('浏览器正在执行其他任务');const x=get(b.id);if(x?.status!=='已核验成功')throw Error('仅检查已核验评论的回复');reading=true;try{const key=replyCacheKey(x),cached=replyCache.get(key);const rows=cached&&Date.parse(now())-cached.at<30000?cached.rows:await comments(x);if(rows!==cached?.rows){replyCache.clear();replyCache.set(key,{at:Date.parse(now()),rows});}put('execution',{...get(x.id),lastReadAt:now(),verificationError:'',monitorError:'',lastReadCount:rows.length,lastVisibilityAt:now(),visibilityStatus:rows.some(c=>String(c.id||c.comment_id||'')===x.verifiedCommentId)?'当前账号可见':'本次读取未匹配',lastCommentVisible:rows.some(c=>String(c.id||c.comment_id||'')===x.verifiedCommentId)});return {added:recordReplies({execution:x,rows,all,get,put,now,onLead})};}finally{reading=false;}}

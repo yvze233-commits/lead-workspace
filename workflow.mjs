@@ -3,8 +3,25 @@ import {commentProfile,experienceMaxLength} from './comment-style.mjs';
 import {randomUUID} from 'node:crypto';
 export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,publish,canPrepare=()=>true,eligible=()=>true,selectCampaign=()=>undefined}) {
  let running=false;
- const config=()=>get('workflow-config')||{id:'workflow-config',enabled:false,accountId:'',dailyDraftLimit:30};
+ const config=()=>{const c=get('workflow-config')||{};return {id:'workflow-config',enabled:!!c.enabled,accountId:c.accountId||'',dailyDraftLimit:c.dailyDraftLimit??30,commentExperience:c.commentExperience||'',minIntervalSeconds:c.minIntervalSeconds??0,maxIntervalSeconds:c.maxIntervalSeconds??0,activeHoursEnabled:!!c.activeHoursEnabled,activeStartHour:c.activeStartHour??9,activeEndHour:c.activeEndHour??22};};
  const day=t=>new Date(t).toLocaleDateString('en-CA',{timeZone:'Asia/Shanghai'});
+ const bjHour=t=>Number(new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Shanghai',hour:'2-digit',hour12:false}).format(new Date(t)))%24;
+ const inActiveHours=(c=config(),t=now())=>{
+  if(!c.activeHoursEnabled)return true;
+  const h=bjHour(t),start=Number(c.activeStartHour??9),end=Number(c.activeEndHour??22);
+  return start<=end?(h>=start&&h<=end):(h>=start||h<=end);
+ };
+ const pace=()=>get('workflow-pace')||{id:'workflow-pace',lastPublishedAt:'',nextPublishAt:''};
+ const isPaceCooling=(c=config(),t=now())=>{
+  if((c.maxIntervalSeconds||0)<=0)return false;
+  const next=Date.parse(pace().nextPublishAt||'');
+  return Number.isFinite(next)&&next>Date.parse(t);
+ };
+ const markPublished=(c=config(),t=now())=>{
+  const min=Math.max(0,Number(c.minIntervalSeconds)||0),max=Math.max(min,Number(c.maxIntervalSeconds)||0);
+  const delaySec=max>0?Math.round(min+Math.random()*(max-min)):0;
+  put('config',{id:'workflow-pace',lastPublishedAt:t,nextPublishAt:delaySec>0?new Date(Date.parse(t)+delaySec*1000).toISOString():''});
+ };
  function reconcile(){
   for(const job of all('workflow-job')){
    const xs=all('execution').filter(x=>x.taskId===job.taskId),x=xs.at(-1);if(!x)continue;
@@ -13,22 +30,29 @@ export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,publish
   }
  }
  async function publishPrepared(execution) {
-  const lead=get(execution.leadId);
-  if(!publish||!config().enabled||!isCommentReplyTarget(lead)||!eligible(lead,execution.campaignId))return;
+  const lead=get(execution.leadId),c=config();
+  if(!publish||!c.enabled||!isCommentReplyTarget(lead)||!eligible(lead,execution.campaignId))return false;
+  if(!inActiveHours(c)||isPaceCooling(c))return false;
   const job=get('workflow:'+lead.userId);
-  if(Date.parse(execution.nextSendAt)>Date.parse(now())||Date.parse(job?.nextAttemptAt)>Date.parse(now()))return;
+  if(Date.parse(execution.nextSendAt)>Date.parse(now())||Date.parse(job?.nextAttemptAt)>Date.parse(now()))return false;
   try{
-   await publish(execution.id);
+   const result=await publish(execution.id);
+   if(result!==null&&result!==undefined)markPublished(c);
    reconcile();
+   return true;
   }catch(error){
    if(!job)throw error;
    put('workflow-job',{...job,error:error.message,nextAttemptAt:new Date(Date.parse(now())+60000).toISOString(),updatedAt:now()});
+   return false;
   }
  }
  async function tick(){
   reconcile();if(running||!config().enabled)return;running=true;
   try{
-   for(const x of all('execution').filter(x=>x.autoPublish&&x.status==='待发送'))await publishPrepared(x);
+   for(const x of all('execution').filter(x=>x.autoPublish&&x.status==='待发送')){
+    const sent=await publishPrepared(x);
+    if(sent&&(config().maxIntervalSeconds||0)>0)break;
+   }
    for(const lead of all('lead').filter(l=>isCommentReplyTarget(l)&&hasCourseIntent(l)).sort((a,b)=>leadPriorityScore(b,now())-leadPriorityScore(a,now()))){
     if(!config().enabled)break;
     const id='workflow:'+lead.userId,old=get(id);
@@ -95,7 +119,14 @@ export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,publish
    :submitted===current.commentExperience?'':submitted;
   if(experience.length>experienceMaxLength)throw Error(`可公开的亲历最多${experienceMaxLength}字`);
   if(experience&&!get(accountId)?.platformId)throw Error('请先选择这段亲历所属的跟进账号');
-  return put('config',{id:'workflow-config',enabled:b.enabled===true,accountId,dailyDraftLimit:limit,commentExperience:experience});
+  const minIntervalSeconds=b.minIntervalSeconds===undefined||b.minIntervalSeconds===''?current.minIntervalSeconds:Number(b.minIntervalSeconds);
+  const maxIntervalSeconds=b.maxIntervalSeconds===undefined||b.maxIntervalSeconds===''?current.maxIntervalSeconds:Number(b.maxIntervalSeconds);
+  if(!Number.isInteger(minIntervalSeconds)||minIntervalSeconds<0||minIntervalSeconds>3600||!Number.isInteger(maxIntervalSeconds)||maxIntervalSeconds<minIntervalSeconds||maxIntervalSeconds>3600)throw Error('自动发送间隔需为 0–3600 秒的整数，且上限不小于下限');
+  const activeHoursEnabled=b.activeHoursEnabled===undefined?current.activeHoursEnabled:b.activeHoursEnabled===true;
+  const activeStartHour=b.activeStartHour===undefined||b.activeStartHour===''?current.activeStartHour:Number(b.activeStartHour);
+  const activeEndHour=b.activeEndHour===undefined||b.activeEndHour===''?current.activeEndHour:Number(b.activeEndHour);
+  if(!Number.isInteger(activeStartHour)||activeStartHour<0||activeStartHour>23||!Number.isInteger(activeEndHour)||activeEndHour<0||activeEndHour>23)throw Error('活跃时段小时需为 0–23 的整数');
+  return put('config',{id:'workflow-config',enabled:b.enabled===true,accountId,dailyDraftLimit:limit,commentExperience:experience,minIntervalSeconds,maxIntervalSeconds,activeHoursEnabled,activeStartHour,activeEndHour});
  }
- return {tick,state:()=>{reconcile();return {workflow:{...config(),running,jobs:all('workflow-job')}}},configure,retry(id){const j=get(id);if(!j||!all('workflow-job').some(x=>x.id===id))throw Error('流程记录不存在');if(all('execution').some(x=>x.taskId===j.taskId&&!['已取消','发送前失败'].includes(x.status)))throw Error('已有待审核、已发送或待核验记录，不能重复准备');return put('workflow-job',{...j,retryAllowed:true,status:'排队中',attempts:0,prepareFailures:0,nextAttemptAt:'',error:''});}};
+ return {tick,state:()=>{reconcile();const c=config(),p=pace();return {workflow:{...c,running,inActiveHours:inActiveHours(c),lastPublishedAt:p.lastPublishedAt||'',nextPublishAt:isPaceCooling(c)?p.nextPublishAt:'',jobs:all('workflow-job')}}},configure,retry(id){const j=get(id);if(!j||!all('workflow-job').some(x=>x.id===id))throw Error('流程记录不存在');if(all('execution').some(x=>x.taskId===j.taskId&&!['已取消','发送前失败'].includes(x.status)))throw Error('已有待审核、已发送或待核验记录，不能重复准备');return put('workflow-job',{...j,retryAllowed:true,status:'排队中',attempts:0,prepareFailures:0,nextAttemptAt:'',error:''});}};
 }

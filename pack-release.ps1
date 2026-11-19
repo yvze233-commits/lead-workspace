@@ -1,0 +1,65 @@
+﻿$ErrorActionPreference = 'Stop'
+$root = $PSScriptRoot
+$outBase = Join-Path $root 'release'
+$pkgDir = Join-Path $outBase 'lead-workspace-portable'
+$zipPath = Join-Path $outBase 'lead-workspace-portable.zip'
+
+Write-Host '[1/5] 准备输出目录...' -ForegroundColor Cyan
+if (Test-Path $pkgDir) { Remove-Item $pkgDir -Recurse -Force }
+if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
+New-Item -ItemType Directory -Force -Path $pkgDir | Out-Null
+
+Write-Host '[2/5] 复制前后端业务代码与启动脚本...' -ForegroundColor Cyan
+Get-ChildItem -Path $root -File | Where-Object {
+ ($_.Extension -eq '.mjs' -and $_.Name -notlike '*.test.mjs') -or
+ $_.Name -in @('package.json','start.cmd','start-visible.cmd','stop.cmd','stop.ps1','admin-setup.cmd','admin-maintain.cmd','restore.cmd','upgrade.cmd','upgrade.ps1','README.md','THIRD-PARTY-NOTICES.md')
+} | ForEach-Object { Copy-Item $_.FullName (Join-Path $pkgDir $_.Name) -Force }
+
+Copy-Item (Join-Path $root 'public') (Join-Path $pkgDir 'public') -Recurse -Force
+
+Write-Host '[3/5] 内置 Node.js 便携运行时...' -ForegroundColor Cyan
+$nodeExe = (Get-Command node -ErrorAction Stop).Source
+$nodeDest = Join-Path $pkgDir 'runtime\node'
+New-Item -ItemType Directory -Force -Path $nodeDest | Out-Null
+Copy-Item $nodeExe (Join-Path $nodeDest 'node.exe') -Force
+
+Write-Host '[4/5] 内置小红书执行器与浏览器缓存...' -ForegroundColor Cyan
+$execSrc = Join-Path $root 'runtime\executor\xiaohongshu-mcp.exe'
+$cacheSrc = Join-Path $root 'runtime\browser-cache'
+if (!(Test-Path $execSrc)) { throw '缺少 runtime\executor\xiaohongshu-mcp.exe，请先启动一次或放入执行器' }
+New-Item -ItemType Directory -Force -Path (Join-Path $pkgDir 'runtime\executor') | Out-Null
+Copy-Item $execSrc (Join-Path $pkgDir 'runtime\executor\xiaohongshu-mcp.exe') -Force
+if (Test-Path $cacheSrc) {
+ robocopy $cacheSrc (Join-Path $pkgDir 'runtime\browser-cache') /E /MT:8 /NFL /NDL /NJH /NJS | Out-Null
+ if ($LASTEXITCODE -ge 8) { throw "复制浏览器缓存失败，robocopy 退出码: $LASTEXITCODE" }
+}
+
+$guide = @"
+线索站 · 客户运营工作台（绿色免安装版）
+========================================
+
+1. 启动方式
+   直接双击【start.cmd】即可启动。
+   启动成功后会自动拉起内置小红书执行器，并在浏览器中自动打开：
+   http://127.0.0.1:8770
+
+2. 停止方式
+   双击【stop.cmd】即可安全关闭工作台和内置执行器。
+
+3. 首次使用建议
+   - 打开「系统设置 → 账号与扫码」点击「获取二维码」扫码登录小红书。
+   - 打开「系统设置 → 自动化策略」点击「安全养号（推荐）」一键应用推荐参数。
+   - 无需购买 TikHub 也可直接选择「仅本机执行器采集（0 数据费）」跑通全流程。
+
+4. 网络注意事项
+   - 请勿手动双击外部的 xiaohongshu-mcp.exe，避免端口与浏览器冲突。
+   - 如果电脑开启了 VPN / 代理软件（如 Clash 等），请切换为规则模式并将
+     xiaohongshu.com 与 xhscdn.com 设为直连（DIRECT），否则扫码可能超时。
+"@
+Set-Content -Path (Join-Path $pkgDir '使用说明.txt') -Value $guide -Encoding UTF8
+
+Write-Host '[5/5] 正在压缩生成绿色发布包（可能需要 15–30 秒）...' -ForegroundColor Cyan
+Compress-Archive -Path $pkgDir -DestinationPath $zipPath -CompressionLevel Optimal -Force
+
+$sizeMB = [math]::Round((Get-Item $zipPath).Length / 1MB, 1)
+Write-Host "打包完成：$zipPath ($sizeMB MB)" -ForegroundColor Green

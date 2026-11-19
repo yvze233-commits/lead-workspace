@@ -61,7 +61,18 @@ async function downloadExecutor(target, signal) {
  }
 }
 
-export async function startBundledExecutor(root, {port = Number(process.env.LEAD_EXECUTOR_PORT || 18060), autoDownload = false, signal} = {}) {
+async function pickFreePort() {
+ return new Promise((resolve, reject) => {
+  const probe = net.createServer();
+  probe.once('error', reject);
+  probe.listen({host: '127.0.0.1', port: 0, exclusive: true}, () => {
+   const addr = probe.address();
+   probe.close(() => resolve(addr.port));
+  });
+ });
+}
+
+export async function startBundledExecutor(root, {port = Number(process.env.LEAD_EXECUTOR_PORT || 18060), autoDownload = false, allowFallbackPort = false, signal} = {}) {
  const paths = executorPaths(root);
  // Keep the complete package's integrity checks, including missing executables.
  const bundled = verifyRuntime(root);
@@ -71,11 +82,18 @@ export async function startBundledExecutor(root, {port = Number(process.env.LEAD
  if (process.platform !== 'win32' || process.arch !== 'x64')throw Error('小红书执行器仅支持 Windows x64');
  if (!Number.isInteger(port) || port < 1024 || port > 65535)throw Error('执行器端口无效');
 
- await new Promise((resolve, reject) => {
-  const probe = net.createServer();
-  probe.once('error', () => reject(Error('执行器端口 ' + port + ' 已被占用，请先关闭旧执行服务或旧工作台')));
-  probe.listen({host: '127.0.0.1', port, exclusive: true}, () => probe.close(resolve));
- });
+ try {
+  await new Promise((resolve, reject) => {
+   const probe = net.createServer();
+   probe.once('error', () => reject(Error('执行器端口 ' + port + ' 已被占用，请先关闭旧执行服务或旧工作台')));
+   probe.listen({host: '127.0.0.1', port, exclusive: true}, () => probe.close(resolve));
+  });
+ } catch (error) {
+  if (!allowFallbackPort)throw error;
+  const fallback = await pickFreePort();
+  console.log('执行器默认端口 ' + port + ' 已被占用，已自动切换至空闲端口 ' + fallback);
+  port = fallback;
+ }
  if (!executable) {
   await downloadExecutor(paths.exe, signal);
   executable = paths.exe;
@@ -90,9 +108,11 @@ export async function startBundledExecutor(root, {port = Number(process.env.LEAD
 
  function launch() {
   launchError = null;
+  const cleanEnv = {...process.env};
+  for (const key of ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy']) delete cleanEnv[key];
   child = spawn(executable, ['-headless=' + (process.env.LEAD_BROWSER_VISIBLE === '1' ? 'false' : 'true'), '-port', '127.0.0.1:' + port], {
    cwd: paths.data, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
-   env: {...process.env, LOCALAPPDATA: paths.cache, COOKIES_PATH: paths.cookies, TEMP: paths.temp, TMP: paths.temp, AUTH_TOKEN: token}
+   env: {...cleanEnv, NO_PROXY: '127.0.0.1,localhost,xiaohongshu.com,.xiaohongshu.com,xhscdn.com,.xhscdn.com', LOCALAPPDATA: paths.cache, COOKIES_PATH: paths.cookies, TEMP: paths.temp, TMP: paths.temp, AUTH_TOKEN: token}
   });
   for (const stream of [child.stdout, child.stderr]) {
    stream.on('data', chunk => {
