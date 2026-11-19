@@ -1,7 +1,7 @@
 // 抖音本机 Edge 持久化浏览器引擎（零外部依赖，基于 Node 24 原生 WebSocket + CDP）
 // 核心策略：复用本机 Edge + 持久化 Profile 保留真实指纹与登录态；通过 CDP 拦截官方 XHR JSON 响应，无需破解签名。
 import {spawn} from 'node:child_process';
-import {existsSync, mkdirSync} from 'node:fs';
+import {existsSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
@@ -153,11 +153,19 @@ export function normalizeDouyinCommentsPayload(payload) {
 
 export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch}) {
  const profileDir = path.join(root, 'data', 'douyin-profile');
+ const portFile = path.join(root, 'data', 'douyin-port.json');
  let browserProc = null;
  let debugPort = 0;
  let busy = false;
 
  const checkState = () => get('douyin-check') || {id: 'douyin-check', connected: false, loggedIn: false, username: '', platformId: '', at: ''};
+
+ function readSavedPort() {
+  try { return Number(JSON.parse(readFileSync(portFile, 'utf8'))?.port) || 0; } catch { return 0; }
+ }
+ function savePort(port) {
+  try { mkdirSync(path.dirname(portFile), {recursive: true}); writeFileSync(portFile, JSON.stringify({port, at: now()})); } catch {}
+ }
 
  async function isPortAlive(port) {
   if (!port) return false;
@@ -169,6 +177,11 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
 
  async function ensureBrowser({visible = true} = {}) {
   if (await isPortAlive(debugPort)) return debugPort;
+  const savedPort = readSavedPort();
+  if (await isPortAlive(savedPort)) {
+   debugPort = savedPort;
+   return savedPort;
+  }
   const exe = findSystemBrowser();
   if (!exe) throw Error('未在本机找到 Microsoft Edge 或 Chrome 浏览器，无法启动抖音执行器');
   mkdirSync(profileDir, {recursive: true});
@@ -181,25 +194,18 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
    '--disable-blink-features=AutomationControlled',
    ...(visible ? ['--new-window', '--window-size=1180,820', 'https://www.douyin.com/'] : ['--headless=new', 'about:blank'])
   ];
-  if (visible && process.platform === 'win32') {
-   // 通过 cmd start 以 SW_SHOWNORMAL 弹出可见桌面窗口，避免继承 supervisor 的 windowsHide
-   const q = s => '"' + String(s).replaceAll('"', '\\"') + '"';
-   const cmdLine = 'start "" ' + [q(exe), ...args.map(q)].join(' ');
-   browserProc = spawn('cmd.exe', ['/d', '/s', '/c', cmdLine], {stdio: 'ignore', windowsHide: true, detached: true});
-   browserProc.unref();
-  } else {
-   browserProc = spawn(exe, args, {stdio: 'ignore', windowsHide: !visible, detached: false});
-   browserProc.once('exit', () => { browserProc = null; debugPort = 0; });
-  }
+  browserProc = spawn(exe, args, {stdio: 'ignore', windowsHide: !visible, detached: true});
+  browserProc.unref();
   const deadline = Date.now() + 15000;
   while (Date.now() < deadline) {
    if (await isPortAlive(port)) {
     debugPort = port;
+    savePort(port);
     return port;
    }
    await new Promise(r => setTimeout(r, 300));
   }
-  throw Error('抖音 Edge 浏览器启动超时，请重试');
+  throw Error('抖音 Edge 浏览器启动超时，请先关闭已打开的抖音 Edge 窗口后重试');
  }
 
  async function getPageTarget(port) {
@@ -289,9 +295,11 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
  }
 
  async function checkLogin() {
-  if (!(await isPortAlive(debugPort))) {
+  const activePort = (await isPortAlive(debugPort)) ? debugPort : readSavedPort();
+  if (!(await isPortAlive(activePort))) {
    return put('check', {id: 'douyin-check', connected: false, loggedIn: false, platformId: '', username: '', error: '请先点击「打开抖音登录窗口」启动本机 Edge', at: now()});
   }
+  debugPort = activePort;
   return withPage(cdp => readLoginInfo(cdp, false), {visible: true});
  }
 
