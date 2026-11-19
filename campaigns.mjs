@@ -74,10 +74,16 @@ export function installCampaigns({all,get,put,now,collector,isBlocked=()=>false}
  }
  return {state,canPrepare,eligible,selectCampaign,tick,async start(b){
   const plan=validatePlan(b.plan||b),targetCount=Number(b.targetCount??5);
-  if(!Number.isInteger(targetCount)||targetCount<1||targetCount>30)throw Error('每轮评论目标须为 1–30 条');
+  if(!Number.isInteger(targetCount)||targetCount<0||targetCount>200)throw Error('每轮评论目标须为 0–200 条（0 表示不限）');
   // Capture intent before dispatch; the collector persists its ID before starting asynchronous work.
   const result=await collector.route('/api/collect',{...plan,provider:b.provider||b.plan?.provider,includeAuthors:false,commentersOnly:true,autoAI:true,incremental:true,refreshHours:6});
-  put('campaign',{id:'campaign:'+result.id,collectionId:result.id,targetCount,paused:false,autoTopUp:true,createdAt:now()});return result;
+  put('campaign',{id:'campaign:'+result.id,collectionId:result.id,targetCount:targetCount||null,paused:false,autoTopUp:true,createdAt:now()});return result;
+ },async setTarget(b){
+  const j=get(b.id);if(!j||!all('collection').some(x=>x.id===b.id))throw Error('任务不存在');
+  const targetCount=Number(b.targetCount??0);
+  if(!Number.isInteger(targetCount)||targetCount<0||targetCount>200)throw Error('目标数须为 0–200（0 表示不限）');
+  const old=config(b.id)||{id:'campaign:'+b.id,collectionId:b.id,paused:false,createdAt:now()};
+  return put('campaign',{...old,targetCount:targetCount||null,updatedAt:now()});
  },async toggle(b){const j=get(b.id);if(!j||!all('collection').some(j=>j.id===b.id))throw Error('任务不存在');
   const old=config(b.id)||{id:'campaign:'+b.id,collectionId:b.id,targetCount:null,createdAt:now()};
   const row=put('campaign',{...old,paused:b.paused===true,updatedAt:now()});

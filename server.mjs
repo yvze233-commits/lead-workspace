@@ -62,9 +62,12 @@ async function ai(scene,context){
 const isBlocked=userId=>['已拒绝','已成交','已流失'].includes(get('customer:'+userId)?.stage)||all('lead').some(l=>l.userId===userId&&['已拒绝','已成交'].includes(l.status));
 const coordinator=installCoordination({configuration:()=>reporting.coordination()});
 const executor=installExecutor({all,get,put,now,isBlocked,coordinator,managedConnection:process.env.LEAD_EXECUTOR_URL?{baseUrl:process.env.LEAD_EXECUTOR_URL,token:process.env.LEAD_EXECUTOR_TOKEN||''}:null,assertSend:x=>{
- if(x.autoPublish)must(get('workflow-config')?.enabled,'自动发布已暂停');
- else must(x.aiReview?.approved&&x.aiReview.version===reviewVersion(x),'AI 正在审核此条评论，暂不发送');
- campaigns.assertSend(x);
+ if(x.autoPublish){
+  must(get('workflow-config')?.enabled,'自动发布已暂停');
+  campaigns.assertSend(x);
+ } else {
+  must(x.aiReview?.approved&&x.aiReview.version===reviewVersion(x),'AI 正在审核此条评论，暂不发送');
+ }
 },onLead:id=>analysisQueue.enqueue(id),independentRead:x=>readIndependentReply(x,{apiKey:get('tikhub-config')?.apiKey})});
 const analysisQueue=installAnalysisQueue({all,get,put,now,autoBacklog:true,eligible:lead=>campaigns.eligible(lead),configured:()=>!!(settings().apiKey&&settings().model),analyze:leadId=>route('POST','/api/ai',{leadId,scene:'classify',fromQueue:true})});
 if(process.env.NODE_ENV!=='test')setInterval(()=>analysisQueue.tick().catch(()=>{}),15000).unref();
@@ -129,6 +132,7 @@ async function route(method,url,b,{automatic:automaticComment=false,commentAccou
   return result;
  }
  if(method==='POST'&&url==='/api/campaigns/start')return campaigns.start(b);
+ if(method==='POST'&&url==='/api/campaigns/target')return campaigns.setTarget(b);
  if(method==='POST'&&url==='/api/campaigns/toggle')return campaigns.toggle(b);
  if(method==='POST'&&url==='/api/feedback/suggest'){const todo=get(b.id);must(todo&&all('followup').some(t=>t.id===todo.id),'待办不存在');must(todo.status==='待处理','该待办已处理');const lead=get(todo.leadId);must(lead,'客户线索不存在');const result=await ai('summary',{lead,reply:todo.content,originalComment:get(todo.executionId)?.content,customer:customers.state().find(c=>c.userId===todo.userId),instruction:'根据最新回复给出下一步建议，不发送任何消息'});put('followup',{...get(todo.id),suggestion:result.content,suggestedAt:result.at});return {ok:true};}
  if(method==='POST'&&url==='/api/feedback/finish')return feedback.finish(b);
