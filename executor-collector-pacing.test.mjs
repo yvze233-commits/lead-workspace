@@ -4,6 +4,7 @@ import {installCollector} from './collector.mjs';
 import {installWorkflow} from './workflow.mjs';
 import {hasCourseIntent,isLowValueComment} from './contact-policy.mjs';
 import {groundIntent} from './customer-intent.mjs';
+import {normalizeDouyinSearchPayload,normalizeDouyinCommentsPayload} from './douyin-executor.mjs';
 
 function store(){
  const rows=new Map();
@@ -131,4 +132,39 @@ test('精准度优化：减少漏判（踩坑换课/口语追问）并拦截假�
  const grounded=groundIntent({content:'报班都是智商税，千万别报网课'},{...high,evidence:'报班都是智商税'});
  assert.equal(grounded.value,'无效');
  assert.equal(grounded.intent,'无');
+});
+
+test('抖音本机 Edge 通道：解析搜索/评论 XHR 数据并接入采集流水线',async()=>{
+ const items=normalizeDouyinSearchPayload({
+  data:[{aweme_info:{aweme_id:'741234567890',desc:'零基础日语怎么学不踩坑',author:{uid:'dy-author',nickname:'日语博主'},statistics:{comment_count:25}}}]
+ });
+ assert.equal(items.length,1);
+ assert.equal(items[0].id,'741234567890');
+ const comments=normalizeDouyinCommentsPayload({
+  comments:[
+   {cid:'dy-c1',text:'老师请问零基础网课怎么收费',create_time:1760000000,user:{uid:'dy-buyer',nickname:'抖音学员'},reply_comment:[]},
+   {cid:'dy-c0',text:'欢迎来看直播',create_time:1760000001,user:{uid:'dy-author',nickname:'日语博主'},reply_comment:[]}
+  ]
+ });
+ assert.equal(comments.length,2);
+
+ const db=store();
+ const collector=installCollector({
+  ...db,now:()=>'2026-11-19T09:00:00.000Z',
+  douyinSource:{
+   async searchVideos(){return {items,has_more:false};},
+   async videoComments(){return {note:{id:'741234567890',title:'零基础日语怎么学不踩坑',desc:'',user_info:{user_id:'dy-author',nickname:'日语博主'}},comments,has_more:false};}
+  },
+  sleep:async()=>{}
+ });
+ const started=await collector.route('/api/collect',{provider:'douyin',keyword:'日语网课',commentersOnly:true,pages:1,maxNotes:5,commentPages:1,maxRequests:10});
+ await new Promise(r=>setTimeout(r,30));
+ const job=db.get(started.id);
+ assert.equal(job.provider,'douyin');
+ assert.equal(job.status,'已完成');
+ const leads=db.all('lead');
+ assert.equal(leads.length,1);
+ assert.equal(leads[0].platform,'douyin');
+ assert.equal(leads[0].url,'https://www.douyin.com/video/741234567890');
+ assert.equal(leads[0].sourceId,'dy:comment:dy-c1');
 });

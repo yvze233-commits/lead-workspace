@@ -16,6 +16,7 @@ import {installCustomers} from './customers.mjs';
 import {metrics} from './metrics.mjs';
 import {installAnalysisQueue} from './analysis-queue.mjs';
 import {installExecutor} from './executor.mjs';
+import {installDouyinExecutor} from './douyin-executor.mjs';
 import {readIndependentReply} from './independent-verification.mjs';
 import {capabilities,validatePlan} from './collection-plan.mjs';
 import {installCollector} from './collector.mjs';
@@ -72,7 +73,8 @@ const executor=installExecutor({all,get,put,now,isBlocked,coordinator,managedCon
 },onLead:id=>analysisQueue.enqueue(id),independentRead:x=>readIndependentReply(x,{apiKey:get('tikhub-config')?.apiKey})});
 const analysisQueue=installAnalysisQueue({all,get,put,now,autoBacklog:true,eligible:lead=>campaigns.eligible(lead),configured:()=>!!(settings().apiKey&&settings().model),analyze:leadId=>route('POST','/api/ai',{leadId,scene:'classify',fromQueue:true})});
 if(process.env.NODE_ENV!=='test')setInterval(()=>analysisQueue.tick().catch(()=>{}),15000).unref();
-const collector=installCollector({all,get,put,enqueueAnalysis:(id,options)=>analysisQueue.enqueue(id,{...options,automatic:true}),aiRoute:(...args)=>route(...args),now,executorSource:{searchFeeds:executor.searchFeeds,feedDetail:executor.feedDetail}});
+const douyin=installDouyinExecutor({root,all,get,put,now});
+const collector=installCollector({all,get,put,enqueueAnalysis:(id,options)=>analysisQueue.enqueue(id,{...options,automatic:true}),aiRoute:(...args)=>route(...args),now,executorSource:{searchFeeds:executor.searchFeeds,feedDetail:executor.feedDetail},douyinSource:{searchVideos:douyin.searchVideos,videoComments:douyin.videoComments}});
 const campaigns=installCampaigns({all,get,put,now,collector,isBlocked});
 if(process.env.NODE_ENV!=='test')setInterval(()=>collector.recover().then(()=>campaigns.tick()).catch(e=>console.error('采集恢复或补采失败：'+e.message)),15000).unref();
 const schedules=installSchedules({all,get,put,now,collector:{route:(_url,b)=>campaigns.start(b)}});
@@ -160,11 +162,15 @@ async function route(method,url,b,{automatic:automaticComment=false,commentAccou
  if(method==='POST'&&url.startsWith('/api/customers/'))return customers.route(url,b);
  if(method==='POST'&&url==='/api/analysis/config')return analysisQueue.configure(b);
  if(method==='POST'&&url==='/api/analysis/resume')return analysisQueue.resume(b);
+ if(method==='POST'&&url==='/api/douyin/open')return douyin.openLoginWindow();
+ if(method==='POST'&&url==='/api/douyin/status')return douyin.checkLogin();
+ if(method==='POST'&&url==='/api/douyin/reply')return douyin.replyComment(b);
+ if(method==='POST'&&url==='/api/douyin/close'){douyin.close();return {ok:true};}
  if(method==='POST'&&url.startsWith('/api/executor/'))return executor.route(url,b);
  if(method==='POST'&&url==='/api/collection-plan'){must(typeof b.goal==='string'&&b.goal.trim()&&b.goal.length<=2000,'请输入不超过2000字的目标');const result=await ai('plan',{goal:b.goal,capabilities});let parsed;try{parsed=JSON.parse(result.content.replace(/^```(?:json)?\s*|\s*```$/g,''))}catch{throw Error('AI计划格式错误，请重试')}const plan={...validatePlan(parsed),includeAuthors:false};put('plan',{id:randomUUID(),...plan,model:result.model,at:result.at});return {plan,capabilities}}
  if(method==='POST'&&(url==='/api/collect'||url==='/api/collect-stop'||url==='/api/collect-resume'||url==='/api/tikhub/config'||url==='/api/collector/config'))return collector.route(url,b);
 if(method==='GET'&&url==='/api/health')return {app:'tikhub-leads',version:packageInfo.version,workspace:root};
-if(method==='GET'&&url==='/api/state'){const s=settings();feedback.sync();return {version:packageInfo.version,...campaigns.state(),health:health(),...feedback.state(),...schedules.state(),...workflow.state(),...automation.state(),...reporting.state(),customers:customers.state(),...executor.state(),...collector.state(),analysisConfig:analysisQueue.configuration(),analysisJobs:analysisQueue.state(),analysisHistory:all('analysis-history'),metrics:metrics({leads:all('lead'),events:all('event'),accounts:all('account'),executions:all('execution')}),leads:all('lead'),accounts:all('account'),tasks:all('task'),events:all('event'),calls:all('calls'),settings:{...s,apiKey:undefined,hasKey:!!s.apiKey}}}
+if(method==='GET'&&url==='/api/state'){const s=settings();feedback.sync();return {version:packageInfo.version,...campaigns.state(),health:health(),...feedback.state(),...schedules.state(),...workflow.state(),...automation.state(),...reporting.state(),customers:customers.state(),...executor.state(),...douyin.state(),...collector.state(),analysisConfig:analysisQueue.configuration(),analysisJobs:analysisQueue.state(),analysisHistory:all('analysis-history'),metrics:metrics({leads:all('lead'),events:all('event'),accounts:all('account'),executions:all('execution')}),leads:all('lead'),accounts:all('account'),tasks:all('task'),events:all('event'),calls:all('calls'),settings:{...s,apiKey:undefined,hasKey:!!s.apiKey}}}
  if(method==='POST'&&url==='/api/settings'){const old=settings();must(typeof b.baseUrl==='string'&&typeof b.model==='string','缺少模型配置');const u=new URL(b.baseUrl);must(['http:','https:'].includes(u.protocol),'接口地址无效');put('settings',{id:'settings',baseUrl:b.baseUrl,model:b.model,business:String(b.business||''),apiKey:b.clearKey?'':b.apiKey||old.apiKey});return {ok:true}}
  if(method==='POST'&&url==='/api/leads'){const rows=Array.isArray(b)?b:[b];must(rows.length<=500,'每批最多 500 条');for(const x of rows)must(x.userId&&x.content&&x.sourceId,'每条线索需要用户ID、来源ID和原文');let added=0;for(const x of rows){if(all('lead').some(l=>l.sourceId===String(x.sourceId)))continue;put('lead',{id:randomUUID(),userId:String(x.userId),name:String(x.name||x.userId),sourceId:String(x.sourceId),content:String(x.content),context:String(x.context||''),url:String(x.url||''),createdAt:now(),status:'待处理',analysis:null});added++}return {added}}
  if(method==='POST'&&url==='/api/accounts'){must(b.operator&&b.platformId,'请填写运营和平台账号ID');must(!all('account').some(x=>x.platformId===b.platformId),'该账号已登记');return put('account',{id:randomUUID(),operator:b.operator,platformId:b.platformId,name:b.name||b.platformId,status:'已登记 · 登录待验证'})}

@@ -169,14 +169,16 @@ function renderNavigation(){
  nav.scrollTop=navScrollTop;
  const rail=$('#rail-status');
  if(rail){
-  const ex=state.executor?.lastCheck,hasVerifiedAcc=(state.accounts||[]).some(a=>a.status==='已验证登录');
+  const ex=state.executor?.lastCheck,hasVerifiedAcc=(state.accounts||[]).some(a=>a.status==='已验证登录'&&a.platform!=='douyin');
   const execOk=!!ex?.loggedIn||(hasVerifiedAcc&&ex?.connected!==false);
+  const dy=state.douyin?.lastCheck,dyOk=!!dy?.loggedIn;
   const cc=state.collectorConfig||{provider:'auto'};
-  const collectOk=cc.provider==='executor'?execOk:cc.provider==='tikhub'?!!state.tikhub?.hasKey:(!!state.tikhub?.hasKey||execOk);
+  const collectOk=cc.provider==='douyin'?dyOk:cc.provider==='executor'?execOk:cc.provider==='tikhub'?!!state.tikhub?.hasKey:(!!state.tikhub?.hasKey||execOk);
   const items=[
    ['AI 引擎',!!(state.settings?.hasKey&&state.settings?.model),state.settings?.hasKey&&state.settings?.model?'就绪':'待配'],
-   ['采集通道',collectOk,collectOk?(state.tikhub?.hasKey&&cc.provider!=='executor'?'TikHub':'执行器'):'待配'],
-   ['执行器',execOk,execOk?'就绪':ex?.connected?'待扫码':'待配']
+   ['小红书执行器',execOk,execOk?'就绪':ex?.connected?'待扫码':'待配'],
+   ['抖音 Edge',dyOk,dyOk?'已登录':'待登录'],
+   ['采集通道',collectOk,collectOk?(cc.provider==='douyin'?'抖音 Edge':state.tikhub?.hasKey&&cc.provider!=='executor'?'TikHub':'小红书'):'待配']
   ];
   rail.innerHTML='<div class="rail-card"><div class="rail-head"><span>运行底座</span><button type="button" class="link" data-page="ai">状态 →</button></div>'+items.map(([k,ok,label])=>`<div class="rail-row"><span class="dot ${ok?'ok':'warn'}"></span><span>${k}</span><small>${label}</small></div>`).join('')+'</div>';
  }
@@ -205,6 +207,10 @@ function customerAnalysisLabel(a){
 
 function originalNoteUrl(row){
  const lead=(state.leads||[]).find(l=>l.id===row.leadId)||(state.leads||[]).filter(l=>l.feedId===row.feedId&&l.xsecToken).sort((a,b)=>(b.lastSeenAt||b.createdAt||'').localeCompare(a.lastSeenAt||a.createdAt||''))[0];
+ if(row.platform==='douyin'||lead?.platform==='douyin'||/^https:\/\/(www\.)?douyin\.com\//.test(row.url||'')){
+  const id=row.feedId||lead?.feedId;
+  return id?'https://www.douyin.com/video/'+encodeURIComponent(id):(row.url||'');
+ }
  const execution=(state.executions||[]).find(x=>x.id===row.id);
  const feedId=row.feedId||lead?.feedId;
  if(!feedId)return row.url||'';
@@ -233,8 +239,8 @@ function campaignPage(){
 
 function planPreview(p){
  const pref=state.collectorConfig?.provider||'auto';
- const activeLabel=pref==='executor'||(pref==='auto'&&!state.tikhub?.hasKey)?'本机执行器（0 费用）':'TikHub 接口';
- return '<section class="notice plan-preview-card"><div class="panel-head"><h3>方案预览：'+esc(p.keyword)+'</h3><span class="muted">范围：'+esc(p.timeFilter)+' · 最多 '+p.maxRequests+' 请求 / 首批 '+p.maxAI+' AI · 默认通道：'+activeLabel+'</span></div><p>'+esc(p.rationale)+'</p><div class="row"><label for="campaign-target">每轮目标（0 不限）</label><input id="campaign-target" type="number" min="0" max="200" value="10" style="width:82px;flex:0 0 auto"><label for="campaign-provider">采集通道</label><select id="campaign-provider" style="width:170px;flex:0 0 auto"><option value="auto"'+(pref==='auto'?' selected':'')+'>自动（优先 TikHub）</option><option value="executor"'+(pref==='executor'?' selected':'')+'>本机执行器（0 费用）</option><option value="tikhub"'+(pref==='tikhub'?' selected':'')+'>仅 TikHub 接口</option></select><button class="primary" data-campaign-once>启动本次任务</button><button data-campaign-start>设为每日自动查找</button></div></section>';
+ const activeLabel=pref==='douyin'?'抖音 · 本机 Edge（0 费用）':pref==='executor'||(pref==='auto'&&!state.tikhub?.hasKey)?'小红书执行器（0 费用）':'TikHub 接口';
+ return '<section class="notice plan-preview-card"><div class="panel-head"><h3>方案预览：'+esc(p.keyword)+'</h3><span class="muted">范围：'+esc(p.timeFilter)+' · 最多 '+p.maxRequests+' 请求 / 首批 '+p.maxAI+' AI · 默认通道：'+activeLabel+'</span></div><p>'+esc(p.rationale)+'</p><div class="row"><label for="campaign-target">每轮目标（0 不限）</label><input id="campaign-target" type="number" min="0" max="200" value="10" style="width:82px;flex:0 0 auto"><label for="campaign-provider">采集平台与通道</label><select id="campaign-provider" style="width:195px;flex:0 0 auto"><option value="auto"'+(pref==='auto'?' selected':'')+'>小红书 · 自动通道</option><option value="executor"'+(pref==='executor'?' selected':'')+'>小红书 · 本机执行器（0 费用）</option><option value="douyin"'+(pref==='douyin'?' selected':'')+'>抖音 · 本机 Edge（0 费用）</option><option value="tikhub"'+(pref==='tikhub'?' selected':'')+'>小红书 · TikHub 接口</option></select><button class="primary" data-campaign-once>启动本次任务</button><button data-campaign-start>设为每日自动查找</button></div></section>';
 }
 
 function detail(id){
@@ -284,7 +290,7 @@ function workflowPanel(){
   ['balanced','高效获客','自动采集通道 · 30–75s 错峰间隔 · 08:00–23:00 活跃'],
   ['fast','极速联调','立即发送 · 全天运行 · 适合测试验证流程']
  ];
- return `<section class="panel spot"><div class="panel-head"><div><h2>一键运行模式</h2><p>点击预设直接下发采集、发布节奏并自动开启回复巡检，无需手动逐项填数字</p></div>${badge(w.enabled?'自动运行中':'待开启')}</div><div class="preset-grid">${modeCards.map(([id,t,d])=>`<button type="button" class="preset-card" data-apply-preset="${id}"><b>${t}</b><span>${d}</span></button>`).join('')}</div></section><div class="split"><section class="panel spot"><div class="panel-head"><div><h2>自动发布与贴题回复</h2><p>${esc(paceStatus)}</p></div>${badge(w.enabled?'已开启':'已暂停')}</div><form id="workflow-form"><label class="check-line"><input type="checkbox" name="enabled" ${w.enabled?'checked':''}>启用自动生成与发布</label><label>默认跟进账号<select name="accountId"><option value="">请选择账号</option>${(state.accounts||[]).map(a=>`<option value="${esc(a.id)}" ${w.accountId===a.id?'selected':''}>${esc(a.name)}</option>`).join('')}</select></label><details class="advanced-fold"><summary>可选：账号背景素材（${w.commentExperience?'已填写 · 仅偶发参考':'留空 · 完全顺着用户评论自然回复'}）</summary><label>背景参考（留空更自然，不会每条出现重复词）<textarea name="commentExperience" maxlength="300" rows="3" placeholder="可留空。如需补充，建议只写宽泛学习体验，避免写死单一学校名导致每条重复">${esc(w.commentExperience||'')}</textarea></label></details><details class="advanced-fold"><summary>高级节奏与限额（${esc(paceSummary)}）</summary><div class="form-grid"><label>每日自动草稿上限（0 不限）<input name="dailyDraftLimit" type="number" min="0" max="200" value="${w.dailyDraftLimit??30}"></label><label>最小发送间隔（秒）<input name="minIntervalSeconds" type="number" min="0" max="3600" value="${w.minIntervalSeconds??0}"></label><label>最大发送间隔（秒）<input name="maxIntervalSeconds" type="number" min="0" max="3600" value="${w.maxIntervalSeconds??0}"></label></div><label class="check-line"><input type="checkbox" name="activeHoursEnabled" ${w.activeHoursEnabled?'checked':''}>仅在活跃时间段自动发送（北京时间）</label><div class="form-grid"><label>开始小时（0–23）<input name="activeStartHour" type="number" min="0" max="23" value="${w.activeStartHour??9}"></label><label>结束小时（0–23）<input name="activeEndHour" type="number" min="0" max="23" value="${w.activeEndHour??22}"></label></div></details><div class="form-actions"><button class="primary">保存发布策略</button><button type="button" data-workflow-run>立即处理</button><button type="button" data-page="executor">待发队列 →</button></div></form></section><section class="panel spot"><div class="panel-head"><div><h2>数据采集通道</h2><p>可直接使用本机执行器采集，0 接口费用</p></div>${badge(cc.provider==='executor'?'本机执行器':cc.provider==='tikhub'?'TikHub 接口':'自动切换')}</div><form id="collector-config-form"><label>默认采集方式<select name="provider"><option value="auto" ${cc.provider==='auto'?'selected':''}>自动（优先 TikHub，未配则切执行器）</option><option value="executor" ${cc.provider==='executor'?'selected':''}>仅本机执行器采集（0 数据费）</option><option value="tikhub" ${cc.provider==='tikhub'?'selected':''}>仅 TikHub 接口</option></select></label><details class="advanced-fold"><summary>高级防风控停顿（每篇间隔 ${cc.minDelaySec??3}–${cc.maxDelaySec??7} 秒）</summary><div class="form-grid"><label>单篇最小停顿（秒）<input name="minDelaySec" type="number" min="0" max="60" value="${cc.minDelaySec??3}"></label><label>单篇最大停顿（秒）<input name="maxDelaySec" type="number" min="0" max="120" value="${cc.maxDelaySec??7}"></label></div></details><div class="form-actions"><button class="primary">保存采集通道</button></div></form></section></div>`;
+ return `<section class="panel spot"><div class="panel-head"><div><h2>一键运行模式</h2><p>点击预设直接下发采集、发布节奏并自动开启回复巡检，无需手动逐项填数字</p></div>${badge(w.enabled?'自动运行中':'待开启')}</div><div class="preset-grid">${modeCards.map(([id,t,d])=>`<button type="button" class="preset-card" data-apply-preset="${id}"><b>${t}</b><span>${d}</span></button>`).join('')}</div></section><div class="split"><section class="panel spot"><div class="panel-head"><div><h2>自动发布与贴题回复</h2><p>${esc(paceStatus)}</p></div>${badge(w.enabled?'已开启':'已暂停')}</div><form id="workflow-form"><label class="check-line"><input type="checkbox" name="enabled" ${w.enabled?'checked':''}>启用自动生成与发布</label><label>默认跟进账号<select name="accountId"><option value="">请选择账号</option>${(state.accounts||[]).map(a=>`<option value="${esc(a.id)}" ${w.accountId===a.id?'selected':''}>${esc(a.name)}</option>`).join('')}</select></label><details class="advanced-fold"><summary>可选：账号背景素材（${w.commentExperience?'已填写 · 仅偶发参考':'留空 · 完全顺着用户评论自然回复'}）</summary><label>背景参考（留空更自然，不会每条出现重复词）<textarea name="commentExperience" maxlength="300" rows="3" placeholder="可留空。如需补充，建议只写宽泛学习体验，避免写死单一学校名导致每条重复">${esc(w.commentExperience||'')}</textarea></label></details><details class="advanced-fold"><summary>高级节奏与限额（${esc(paceSummary)}）</summary><div class="form-grid"><label>每日自动草稿上限（0 不限）<input name="dailyDraftLimit" type="number" min="0" max="200" value="${w.dailyDraftLimit??30}"></label><label>最小发送间隔（秒）<input name="minIntervalSeconds" type="number" min="0" max="3600" value="${w.minIntervalSeconds??0}"></label><label>最大发送间隔（秒）<input name="maxIntervalSeconds" type="number" min="0" max="3600" value="${w.maxIntervalSeconds??0}"></label></div><label class="check-line"><input type="checkbox" name="activeHoursEnabled" ${w.activeHoursEnabled?'checked':''}>仅在活跃时间段自动发送（北京时间）</label><div class="form-grid"><label>开始小时（0–23）<input name="activeStartHour" type="number" min="0" max="23" value="${w.activeStartHour??9}"></label><label>结束小时（0–23）<input name="activeEndHour" type="number" min="0" max="23" value="${w.activeEndHour??22}"></label></div></details><div class="form-actions"><button class="primary">保存发布策略</button><button type="button" data-workflow-run>立即处理</button><button type="button" data-page="executor">待发队列 →</button></div></form></section><section class="panel spot"><div class="panel-head"><div><h2>数据采集通道</h2><p>支持小红书执行器与抖音本机 Edge 0 费用采集</p></div>${badge(cc.provider==='douyin'?'抖音 Edge':cc.provider==='executor'?'小红书执行器':cc.provider==='tikhub'?'TikHub 接口':'自动切换')}</div><form id="collector-config-form"><label>默认采集方式<select name="provider"><option value="auto" ${cc.provider==='auto'?'selected':''}>小红书 · 自动（优先 TikHub，未配切执行器）</option><option value="executor" ${cc.provider==='executor'?'selected':''}>小红书 · 本机执行器采集（0 数据费）</option><option value="douyin" ${cc.provider==='douyin'?'selected':''}>抖音 · 本机 Edge 采集（0 数据费）</option><option value="tikhub" ${cc.provider==='tikhub'?'selected':''}>小红书 · 仅 TikHub 接口</option></select></label><details class="advanced-fold"><summary>高级防风控停顿（每篇间隔 ${cc.minDelaySec??3}–${cc.maxDelaySec??7} 秒）</summary><div class="form-grid"><label>单篇最小停顿（秒）<input name="minDelaySec" type="number" min="0" max="60" value="${cc.minDelaySec??3}"></label><label>单篇最大停顿（秒）<input name="maxDelaySec" type="number" min="0" max="120" value="${cc.maxDelaySec??7}"></label></div></details><div class="form-actions"><button class="primary">保存采集通道</button></div></form></section></div>`;
 }
 
 function schedulesPanel(){
@@ -300,7 +306,7 @@ function rulesPanel(){
  return `<section class="panel spot"><div class="panel-head"><h2>当前执行规则</h2><span class="muted">全链路安全与风控契约</span></div><div class="rules-grid"><div class="rule-card"><b>01 · 筛选对象与预筛</b><p>仅回复评论区非作者留言；0 评论笔记、纯表情、打卡水词、求免费资料及二手转课在入库时本地直接过滤，0 消耗 AI 额度。</p></div><div class="rule-card"><b>02 · 意向与新鲜度优先</b><p>要求潜在学员/家长身份、中高意向、寻找机构/比较课程/费用试听且命中选课信号词；按意向强度与评论发布新鲜度优先派单。</p></div><div class="rule-card"><b>03 · 关键词职责分离</b><p>搜索关键词负责定位选课/避雷笔记；意向词负责筛选真实买家留言；禁用词负责拦截我方推销话术。</p></div><div class="rule-card"><b>04 · 回复人设（90字内）</b><p>正在学日语的普通学员口吻，只陈述「真实经历」中已确认的事实，留白等对方追问；仅在问“怎么开始”时给一句入门建议。</p></div><div class="rule-card"><b>05 · 正文拦截红线</b><p>拦截“推给你/推荐给你/需要的话”、微信号、私聊、二维码、主页引流及未确认的学校/考级/时长/价格；同账号近期近似重复自动拦截。</p></div><div class="rule-card"><b>06 · 自动发布与回读核验</b><p>发送前核对浏览器登录 ID 与任务账号一致；提交后立即读取评论核验（未匹配时 15s、30s 重试，三次未确认记为未确认成功，绝不重发）。</p></div></div></section>`;
 }
 function productTable(headers,rows){return '<div class="product-table"><table><thead><tr>'+headers.map(x=>'<th>'+esc(x)+'</th>').join('')+'</tr></thead><tbody>'+rows.join('')+'</tbody></table>'+(rows.length?'':'<div class="empty-state">暂无符合条件的数据</div>')+'</div>';}
-function sourceLink(l){const url=originalNoteUrl(l);return /^https:\/\/(www\.)?xiaohongshu\.com\//.test(url)?'<a class="source-link" href="'+esc(url)+'" target="_blank" rel="noopener noreferrer">原帖 ↗</a>':'<small class="muted">原帖链接缺失</small>';}
+function sourceLink(l){const url=originalNoteUrl(l);if(/^https:\/\/(www\.)?douyin\.com\//.test(url))return '<a class="source-link" href="'+esc(url)+'" target="_blank" rel="noopener noreferrer">抖音视频 ↗</a>';return /^https:\/\/(www\.)?xiaohongshu\.com\//.test(url)?'<a class="source-link" href="'+esc(url)+'" target="_blank" rel="noopener noreferrer">原帖 ↗</a>':'<small class="muted">原帖链接缺失</small>';}
 function dataRecordList(kind,rows){
  if(!rows.length)return '<div class="empty-state">没有符合条件的记录</div>';
  const person=n=>'<span class="person-mark" aria-hidden="true">'+esc(Array.from(n||'?')[0])+'</span><b>'+esc(n||'未记录用户')+'</b>';
@@ -362,7 +368,9 @@ function policyWorkspace(){
 function accountWorkspace(){
  const check=state.executor?.lastCheck;
  const loginState=check?(check.loggedIn?'已扫码登录':check.connected?'已连接 · 待扫码':'执行器未连接'):'尚未检查';
- return title('账号与登录','扫码后会自动识别并绑定平台账号，通常无需手动登记。')+'<div class="admin-layout"><div>'+productTable(['账号名称','运营人','平台用户 ID','状态'],(state.accounts||[]).map(a=>'<tr><td><b>'+esc(a.name)+'</b></td><td>'+esc(a.operator)+'</td><td><code>'+esc(a.platformId)+'</code></td><td>'+badge(a.status)+'</td></tr>'))+'<details class="advanced-fold"><summary>备用：手动登记账号（扫码后会自动识别，通常无需填）</summary><form id="account-form"><div class="form-grid"><label>运营人<input name="operator" required placeholder="如：雨泽"></label><label>平台用户 ID<input name="platformId" required placeholder="小红书 ID"></label><label>显示名称<input name="name" placeholder="如：雨泽的日语日常"></label></div><div class="form-actions"><button class="primary">登记账号</button></div></form></details></div><aside class="panel admin-aside spot"><div class="panel-head"><h2>小红书扫码登录</h2>'+badge(loginState)+'</div><div class="form-actions"><button data-exec-action="status" class="primary">检查登录</button><button data-exec-action="qrcode">获取二维码</button></div><div id="login-qr" role="status"></div>'+(check?.error?'<div class="record-error">'+esc(check.error)+'</div>':'')+'<small class="field-hint">最近检查：'+(check?.at?time(check.at):'未记录')+'</small></aside></div>';
+ const dy=state.douyin?.lastCheck;
+ const dyState=dy?.loggedIn?'已登录':dy?.connected?'已打开 · 待扫码':'未启动';
+ return title('账号与登录','小红书与抖音账号均在登录后自动识别绑定，通常无需手动登记。')+'<div class="admin-layout"><div>'+productTable(['账号名称','平台','运营人','平台用户 ID','状态'],(state.accounts||[]).map(a=>'<tr><td><b>'+esc(a.name)+'</b></td><td>'+badge(a.platform==='douyin'?'抖音':'小红书')+'</td><td>'+esc(a.operator)+'</td><td><code>'+esc(a.platformId)+'</code></td><td>'+badge(a.status)+'</td></tr>'))+'<details class="advanced-fold"><summary>备用：手动登记账号（扫码后会自动识别，通常无需填）</summary><form id="account-form"><div class="form-grid"><label>运营人<input name="operator" required placeholder="如：雨泽"></label><label>平台用户 ID<input name="platformId" required placeholder="小红书 / 抖音 ID"></label><label>显示名称<input name="name" placeholder="如：雨泽的日语日常"></label></div><div class="form-actions"><button class="primary">登记账号</button></div></form></details></div><div style="display:grid;gap:14px"><aside class="panel admin-aside spot" style="margin:0"><div class="panel-head"><h2>小红书扫码登录</h2>'+badge(loginState)+'</div><div class="form-actions"><button data-exec-action="status" class="primary">检查登录</button><button data-exec-action="qrcode">获取二维码</button></div><div id="login-qr" role="status"></div>'+(check?.error?'<div class="record-error">'+esc(check.error)+'</div>':'')+'<small class="field-hint">最近检查：'+(check?.at?time(check.at):'未记录')+'</small></aside><aside class="panel admin-aside spot" style="margin:0"><div class="panel-head"><div><h2>抖音本机 Edge 登录</h2><p>复用系统 Edge 持久登录，扫码一次永久记住</p></div>'+badge(dyState)+'</div><div class="form-actions"><button data-douyin-action="open" class="primary">打开抖音登录窗口</button><button data-douyin-action="status">检查登录</button></div><div id="douyin-status" role="status"></div>'+(dy?.error?'<div class="record-error">'+esc(dy.error)+'</div>':'')+'<small class="field-hint">账号：'+esc(dy?.username||'未登录')+' · 最近检查：'+(dy?.at?time(dy.at):'未记录')+'</small></aside></div></div>';
 }
 
 function runtimeWorkspace(){
@@ -558,6 +566,17 @@ document.addEventListener('click',async e=>{
    b.disabled=true;b.textContent='处理中…';
    await api('ai',{scene:b.dataset.ai,leadId:b.dataset.id});
    await refresh();detail(b.dataset.id);toast('AI 处理完成');return;
+  }
+  if(b.dataset.douyinAction){
+   b.disabled=true;const orig=b.textContent;b.textContent=b.dataset.douyinAction==='open'?'正在启动 Edge…':'检查中…';
+   const box=$('#douyin-status');
+   if(box)box.innerHTML='<p class="field-hint">'+(b.dataset.douyinAction==='open'?'正在唤起本机 Edge 打开抖音，请在弹出的窗口中扫码登录，完成后点击「检查登录」。':'正在读取抖音 Edge 登录状态…')+'</p>';
+   try{
+    const d=await api('douyin/'+b.dataset.douyinAction,{});
+    await refresh();
+    toast(d?.loggedIn?'抖音已登录：'+(d.username||'已就绪'):b.dataset.douyinAction==='open'?'已打开抖音窗口，扫码后点「检查登录」':'抖音尚未登录');
+   }finally{b.disabled=false;b.textContent=orig;}
+   return;
   }
   if(b.dataset.execAction){
    b.disabled=true;const orig=b.textContent;b.textContent=b.dataset.execAction==='qrcode'?'获取中…':'检查中…';
