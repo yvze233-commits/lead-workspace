@@ -368,13 +368,20 @@ function runtimeWorkspace(){
 
 function serviceWorkspace(){
  const ai=(state.calls||[]).filter(c=>c.model===state.settings?.model).sort((a,b)=>String(b.at||'').localeCompare(String(a.at||'')))[0],tk=state.tikhub?.lastCall,ex=state.executor?.lastCheck;
+ const s=state.settings||{};
  const execStatus=ex?(ex.loggedIn?'已扫码登录':ex.connected?'已连接 · 待扫码':'未连接'):'尚未检查';
  const rows=[
-  ['AI 模型服务',state.settings?.model||'未设置',state.settings?.hasKey?'已配置':'未配置',ai],
+  ['AI 模型服务',s.model||'未设置',s.hasKey?'已配置':'未配置',ai],
   ['TikHub 采集接口','小红书笔记与评论读取',state.tikhub?.hasKey?'已配置':'未配置',tk],
   ['小红书本机执行器','采集、发布与回读核验',execStatus,ex?{success:ex.connected,at:ex.at}:null]
  ];
- return title('接口与服务','配置状态与最近调用结果。')+productTable(['服务名称','用途 / 模型','连接 / 配置状态','最近调用','记录时间'],rows.map(([n,v,configured,last])=>'<tr><td><b>'+n+'</b></td><td><code>'+esc(v)+'</code></td><td>'+badge(configured)+'</td><td>'+badge(!last?'尚无记录':last.success?'最近成功':'最近失败')+'</td><td class="cell-mono">'+(last?.at?time(last.at):'—')+'</td></tr>'))+'<div class="form-actions"><button data-connection-refresh>刷新状态</button></div>';
+ const aiPresets=[
+  ['deepseek','DeepSeek（推荐）','https://api.deepseek.com/v1','deepseek-chat'],
+  ['qwen','通义千问','https://dashscope.aliyuncs.com/compatible-mode/v1','qwen-plus'],
+  ['zhipu','智谱 GLM','https://open.bigmodel.cn/api/paas/v4','glm-4-flash'],
+  ['openai','OpenAI / 中转','https://api.openai.com/v1','gpt-4o-mini']
+ ];
+ return title('接口与服务','配置 AI 模型、查看各通道连接与最近调用状态。')+productTable(['服务名称','用途 / 模型','连接 / 配置状态','最近调用','记录时间'],rows.map(([n,v,configured,last])=>'<tr><td><b>'+n+'</b></td><td><code>'+esc(v)+'</code></td><td>'+badge(configured)+'</td><td>'+badge(!last?'尚无记录':last.success?'最近成功':'最近失败')+'</td><td class="cell-mono">'+(last?.at?time(last.at):'—')+'</td></tr>'))+`<section class="panel spot"><div class="panel-head"><div><h2>AI 模型服务器配置</h2><p>支持任意 OpenAI 兼容接口（DeepSeek / 通义千问 / 智谱 / 中转站）</p></div>${badge(s.hasKey&&s.model?'已配置':'待配置')}</div><div class="chips" style="margin-bottom:12px">${aiPresets.map(([,label,url,model])=>`<button type="button" class="chip" data-ai-preset-url="${esc(url)}" data-ai-preset-model="${esc(model)}">快捷填入：${label}</button>`).join('')}</div><form id="ai-settings-form"><div class="form-grid"><label>接口地址 (Base URL)<input name="baseUrl" type="url" required placeholder="https://api.deepseek.com/v1" value="${esc(s.baseUrl||'https://api.deepseek.com/v1')}"></label><label>模型名称 (Model)<input name="model" required placeholder="如：deepseek-chat" value="${esc(s.model||'')}"></label><label>API Key<input name="apiKey" type="password" autocomplete="new-password" placeholder="${s.hasKey?'已配置，留空保持原密钥':'粘贴你的 API Key (sk-...)'}"></label></div><details class="advanced-fold"><summary>业务判断背景（用于辅助 AI 识别目标客户）</summary><label>业务与课程说明<textarea name="business" rows="2" placeholder="如：语言培训：日语、韩语线上课程">${esc(s.business||'')}</textarea></label></details><div class="form-actions"><button class="primary">保存 AI 模型配置</button><button type="button" data-connection-refresh>刷新状态</button></div></form></section><details class="advanced-fold"><summary>可选：配置 TikHub 数据接口（当前已支持本机执行器 0 费用采集，不买 TikHub 可留空）</summary><form id="tikhub-settings-form"><label>TikHub API Key<input name="apiKey" type="password" autocomplete="new-password" placeholder="${state.tikhub?.hasKey?'已配置，留空保持原密钥':'如购买了 TikHub，粘贴 Key'}"></label><div class="form-actions"><button>保存 TikHub 密钥</button></div></form></details>`;
 }
 
 function executionWorkspace(){
@@ -488,6 +495,16 @@ document.addEventListener('click',async e=>{
  }
  const b=e.target.closest('button');if(!b)return;
  if(b.hasAttribute('data-close')){$('#detail').close();return;}
+ if(b.dataset.aiPresetUrl){
+  const f=$('#ai-settings-form');
+  if(f){
+   if(f.elements.baseUrl)f.elements.baseUrl.value=b.dataset.aiPresetUrl;
+   if(f.elements.model)f.elements.model.value=b.dataset.aiPresetModel||'';
+   f.elements.apiKey?.focus?.();
+   toast('已填入接口地址和推荐模型，粘贴 API Key 后点击保存');
+  }
+  return;
+ }
  if(b.dataset.goalExample){
   goalText=b.dataset.goalExample;
   const input=$('#campaign-goal-text');
@@ -674,6 +691,8 @@ document.addEventListener('submit',async e=>{
   else if(f.id==='automation-form')await api('automation/config',{...b,enabled:b.enabled==='on'});
   else if(f.id==='workflow-form')await api('workflow/config',{...b,enabled:b.enabled==='on',activeHoursEnabled:b.activeHoursEnabled==='on'});
   else if(f.id==='collector-config-form')await api('collector/config',b);
+  else if(f.id==='ai-settings-form')await api('settings',b);
+  else if(f.id==='tikhub-settings-form')await api('tikhub/config',b);
   else if(f.id==='schedule-form'){
    const plan=(state.collections||[]).find(j=>j.id===b.collectionId);
    await api('schedules/save',{plan:{...plan,incremental:b.incremental==='on',refreshHours:6},intervalMinutes:Number(b.intervalMinutes),enabled:b.enabled==='on'});
