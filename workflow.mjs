@@ -3,7 +3,7 @@ import {commentProfile,experienceMaxLength} from './comment-style.mjs';
 import {randomUUID} from 'node:crypto';
 export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,publish,canPrepare=()=>true,eligible=()=>true,selectCampaign=()=>undefined}) {
  let running=false;
- const config=()=>{const c=get('workflow-config')||{};return {id:'workflow-config',enabled:!!c.enabled,accountId:c.accountId||'',dailyDraftLimit:c.dailyDraftLimit??30,commentExperience:c.commentExperience||'',minIntervalSeconds:c.minIntervalSeconds??0,maxIntervalSeconds:c.maxIntervalSeconds??0,activeHoursEnabled:!!c.activeHoursEnabled,activeStartHour:c.activeStartHour??9,activeEndHour:c.activeEndHour??22};};
+ const config=()=>{const c=get('workflow-config')||{};return {id:'workflow-config',enabled:!!c.enabled,accountId:c.accountId||'',dailyDraftLimit:c.dailyDraftLimit??0,commentExperience:c.commentExperience||'',minIntervalSeconds:c.minIntervalSeconds??0,maxIntervalSeconds:c.maxIntervalSeconds??0,activeHoursEnabled:!!c.activeHoursEnabled,activeStartHour:c.activeStartHour??9,activeEndHour:c.activeEndHour??22};};
  const day=t=>new Date(t).toLocaleDateString('en-CA',{timeZone:'Asia/Shanghai'});
  const bjHour=t=>Number(new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Shanghai',hour:'2-digit',hour12:false}).format(new Date(t)))%24;
  const inActiveHours=(c=config(),t=now())=>{
@@ -37,9 +37,10 @@ export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,publish
   if(Date.parse(execution.nextSendAt)>Date.parse(now())||Date.parse(job?.nextAttemptAt)>Date.parse(now()))return false;
   try{
    const result=await publish(execution.id);
-   if(result!==null&&result!==undefined)markPublished(c);
+   const reallySent=result!==null&&result!==undefined&&result.status!=='待发送';
+   if(reallySent)markPublished(c);
    reconcile();
-   return true;
+   return reallySent;
   }catch(error){
    if(!job)throw error;
    put('workflow-job',{...job,error:error.message,nextAttemptAt:new Date(Date.parse(now())+60000).toISOString(),updatedAt:now()});
