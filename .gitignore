@@ -9,6 +9,7 @@ hub-data/
 *.db-shm
 *.log
 *.sha256
+cookies.json
 deployment/client.json
 deployment/hub-data/
 deployment/services.json
