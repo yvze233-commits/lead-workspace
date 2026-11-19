@@ -47,7 +47,8 @@ for(const lead of all('lead')){
  for(const x of all('execution').filter(x=>x.leadId===lead.id&&x.status==='待发送'&&get(x.taskId)?.source==='自动分配'))
   put('execution',{...x,status:'已取消',error:'客户本人原话不足以支持原意向判断'});
 }
-const settings=()=>get('settings')||{id:'settings',baseUrl:'https://api.openai.com/v1',model:'',apiKey:'',business:'语言培训：日语、韩语课程。价格与课程安排未配置，不得编造。'};
+const defaultBusiness='核心业务：线上日语培训（零基础五十音与发音纠音、JLPT N5-N1 考级、实用口语与留学备考，提供一对一私教及精品小班课）。目标客户：大学生、在职上班族、计划考级/留学或零基础想系统学日语的成人，以及在其他机构/大班踩坑想重新找老师换课的学员。明确排除：仅找线下实体班、少儿启蒙、非日语语种（英语/韩语/法语等）、求免费资料/APP自学、二手转课及同行机构。红线：具体价格、课时安排与保过承诺未配置，严禁编造。';
+const settings=()=>get('settings')||{id:'settings',baseUrl:'https://api.openai.com/v1',model:'',apiKey:'',business:defaultBusiness};
 function must(value,message){if(!value)throw Error(message)}
 let activeAICalls=0;
 async function ai(scene,context){
