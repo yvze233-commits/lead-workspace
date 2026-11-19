@@ -108,8 +108,9 @@ export async function startBundledExecutor(root, {port = Number(process.env.LEAD
 
  function launch() {
   launchError = null;
-  child = spawn(executable, ['-headless=' + (process.env.LEAD_BROWSER_VISIBLE === '1' ? 'false' : 'true'), '-port', '127.0.0.1:' + port], {
-   cwd: paths.data, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
+  const visible = process.env.LEAD_BROWSER_VISIBLE === '1';
+  child = spawn(executable, ['-headless=' + (visible ? 'false' : 'true'), '-port', '127.0.0.1:' + port], {
+   cwd: paths.data, windowsHide: !visible, stdio: ['ignore', 'pipe', 'pipe'],
    env: {...process.env, LOCALAPPDATA: paths.cache, COOKIES_PATH: paths.cookies, TEMP: paths.temp, TMP: paths.temp, AUTH_TOKEN: token}
   });
   for (const stream of [child.stdout, child.stderr]) {
