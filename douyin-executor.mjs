@@ -290,7 +290,66 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
  async function openLoginWindow() {
   return withPage(async cdp => {
    await cdp.send('Page.bringToFront').catch(() => {});
-   return readLoginInfo(cdp, true);
+   await cdp.send('Page.navigate', {url: 'https://www.douyin.com/user/self'});
+   await new Promise(r => setTimeout(r, 4500));
+   const status = await readLoginInfo(cdp, false);
+   if (status.loggedIn) return {...status, qrImage: ''};
+   // 精准定位顶部「登录 / Login」<button> 并用 CDP 真实鼠标点击
+   const btnPos = await cdp.send('Runtime.evaluate', {
+    expression: `(() => {
+     const el = Array.from(document.querySelectorAll('button')).find(b => {
+      const t = (b.innerText || '').trim();
+      if (!/login|登录/i.test(t)) return false;
+      const r = b.getBoundingClientRect();
+      return r.width > 30 && r.height > 20 && r.top >= 0 && r.top < 120;
+     });
+     if (!el) return null;
+     const r = el.getBoundingClientRect();
+     return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+    })()`,
+    returnByValue: true
+   }).catch(() => null);
+   const pos = btnPos?.result?.value;
+   if (pos && Number.isFinite(pos.x)) {
+    await cdp.send('Input.dispatchMouseEvent', {type: 'mouseMoved', x: pos.x, y: pos.y}).catch(() => {});
+    await cdp.send('Input.dispatchMouseEvent', {type: 'mousePressed', x: pos.x, y: pos.y, button: 'left', clickCount: 1}).catch(() => {});
+    await cdp.send('Input.dispatchMouseEvent', {type: 'mouseReleased', x: pos.x, y: pos.y, button: 'left', clickCount: 1}).catch(() => {});
+    await new Promise(r => setTimeout(r, 3800));
+   }
+   // 精准裁剪登录弹窗或高清二维码图片
+   let qrImage = '';
+   try {
+    const evalQr = await cdp.send('Runtime.evaluate', {
+     expression: `(() => {
+      const imgs = Array.from(document.querySelectorAll('img'));
+      const qr = imgs.find(i => {
+       const r = i.getBoundingClientRect();
+       return r.width >= 100 && r.width <= 340 && Math.abs(r.width - r.height) < 25 && r.left > 200 && (
+        (i.src && i.src.startsWith('data:image/')) ||
+        /二维码|qrcode|qr/i.test((i.alt || '') + ' ' + (i.className || '') + ' ' + (i.parentElement?.className || ''))
+       );
+      });
+      if (!qr) return null;
+      const r = qr.getBoundingClientRect();
+      return { src: qr.src?.startsWith('data:image/') ? qr.src : '', rect: { x: Math.max(0, r.left - 14), y: Math.max(0, r.top - 14), width: r.width + 28, height: r.height + 28 } };
+     })()`,
+     returnByValue: true
+    });
+    const found = evalQr?.result?.value;
+    if (found?.src) {
+     qrImage = found.src;
+    } else if (found?.rect) {
+     const shot = await cdp.send('Page.captureScreenshot', {format: 'png', clip: {...found.rect, scale: 1}});
+     if (shot?.data) qrImage = 'data:image/png;base64,' + shot.data;
+    }
+   } catch {}
+   if (!qrImage) {
+    try {
+     const shot = await cdp.send('Page.captureScreenshot', {format: 'png'});
+     if (shot?.data) qrImage = 'data:image/png;base64,' + shot.data;
+    } catch {}
+   }
+   return {...status, qrImage};
   }, {visible: true});
  }
 

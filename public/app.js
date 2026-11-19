@@ -370,7 +370,7 @@ function accountWorkspace(){
  const loginState=check?(check.loggedIn?'已扫码登录':check.connected?'已连接 · 待扫码':'执行器未连接'):'尚未检查';
  const dy=state.douyin?.lastCheck;
  const dyState=dy?.loggedIn?'已登录':dy?.connected?'已打开 · 待扫码':'未启动';
- return title('账号与登录','小红书与抖音账号均在登录后自动识别绑定，通常无需手动登记。')+'<div class="admin-layout"><div>'+productTable(['账号名称','平台','运营人','平台用户 ID','状态'],(state.accounts||[]).map(a=>'<tr><td><b>'+esc(a.name)+'</b></td><td>'+badge(a.platform==='douyin'?'抖音':'小红书')+'</td><td>'+esc(a.operator)+'</td><td><code>'+esc(a.platformId)+'</code></td><td>'+badge(a.status)+'</td></tr>'))+'<details class="advanced-fold"><summary>备用：手动登记账号（扫码后会自动识别，通常无需填）</summary><form id="account-form"><div class="form-grid"><label>运营人<input name="operator" required placeholder="如：雨泽"></label><label>平台用户 ID<input name="platformId" required placeholder="小红书 / 抖音 ID"></label><label>显示名称<input name="name" placeholder="如：雨泽的日语日常"></label></div><div class="form-actions"><button class="primary">登记账号</button></div></form></details></div><div style="display:grid;gap:14px"><aside class="panel admin-aside spot" style="margin:0"><div class="panel-head"><h2>小红书扫码登录</h2>'+badge(loginState)+'</div><div class="form-actions"><button data-exec-action="status" class="primary">检查登录</button><button data-exec-action="qrcode">获取二维码</button></div><div id="login-qr" role="status"></div>'+(check?.error?'<div class="record-error">'+esc(check.error)+'</div>':'')+'<small class="field-hint">最近检查：'+(check?.at?time(check.at):'未记录')+'</small></aside><aside class="panel admin-aside spot" style="margin:0"><div class="panel-head"><div><h2>抖音本机 Edge 登录</h2><p>复用系统 Edge 持久登录，扫码一次永久记住</p></div>'+badge(dyState)+'</div><div class="form-actions"><button data-douyin-action="open" class="primary">打开抖音登录窗口</button><button data-douyin-action="status">检查登录</button></div><div id="douyin-status" role="status"></div>'+(dy?.error?'<div class="record-error">'+esc(dy.error)+'</div>':'')+'<small class="field-hint">账号：'+esc(dy?.username||'未登录')+' · 最近检查：'+(dy?.at?time(dy.at):'未记录')+'</small></aside></div></div>';
+ return title('账号与登录','小红书与抖音账号均在登录后自动识别绑定，通常无需手动登记。')+'<div class="admin-layout"><div>'+productTable(['账号名称','平台','运营人','平台用户 ID','状态'],(state.accounts||[]).map(a=>'<tr><td><b>'+esc(a.name)+'</b></td><td>'+badge(a.platform==='douyin'?'抖音':'小红书')+'</td><td>'+esc(a.operator)+'</td><td><code>'+esc(a.platformId)+'</code></td><td>'+badge(a.status)+'</td></tr>'))+'<details class="advanced-fold"><summary>备用：手动登记账号（扫码后会自动识别，通常无需填）</summary><form id="account-form"><div class="form-grid"><label>运营人<input name="operator" required placeholder="如：雨泽"></label><label>平台用户 ID<input name="platformId" required placeholder="小红书 / 抖音 ID"></label><label>显示名称<input name="name" placeholder="如：雨泽的日语日常"></label></div><div class="form-actions"><button class="primary">登记账号</button></div></form></details></div><div style="display:grid;gap:14px"><aside class="panel admin-aside spot" style="margin:0"><div class="panel-head"><h2>小红书扫码登录</h2>'+badge(loginState)+'</div><div class="form-actions"><button data-exec-action="status" class="primary">检查登录</button><button data-exec-action="qrcode">获取二维码</button></div><div id="login-qr" role="status"></div>'+(check?.error?'<div class="record-error">'+esc(check.error)+'</div>':'')+'<small class="field-hint">最近检查：'+(check?.at?time(check.at):'未记录')+'</small></aside><aside class="panel admin-aside spot" style="margin:0"><div class="panel-head"><div><h2>抖音本机 Edge 登录</h2><p>复用系统 Edge 持久登录，网页内直接扫码</p></div>'+badge(dyState)+'</div><div class="form-actions"><button data-douyin-action="open" class="primary">获取抖音二维码</button><button data-douyin-action="status">检查登录</button></div><div id="douyin-status" role="status"></div>'+(dy?.error?'<div class="record-error">'+esc(dy.error)+'</div>':'')+'<small class="field-hint">账号：'+esc(dy?.username||'未登录')+' · 最近检查：'+(dy?.at?time(dy.at):'未记录')+'</small></aside></div></div>';
 }
 
 function runtimeWorkspace(){
@@ -568,14 +568,40 @@ document.addEventListener('click',async e=>{
    await refresh();detail(b.dataset.id);toast('AI 处理完成');return;
   }
   if(b.dataset.douyinAction){
-   b.disabled=true;const orig=b.textContent;b.textContent=b.dataset.douyinAction==='open'?'正在启动 Edge…':'检查中…';
-   const box=$('#douyin-status');
-   if(box)box.innerHTML='<p class="field-hint">'+(b.dataset.douyinAction==='open'?'正在唤起本机 Edge 打开抖音，请在弹出的窗口中扫码登录，完成后点击「检查登录」。':'正在读取抖音 Edge 登录状态…')+'</p>';
+   b.disabled=true;const orig=b.textContent;const isOpen=b.dataset.douyinAction==='open';
+   b.textContent=isOpen?'获取二维码中…':'检查中…';
+   const started=Date.now();
+   const renderDyProgress=()=>{
+    const box=$('#douyin-status');if(!box)return;
+    const sec=Math.floor((Date.now()-started)/1000);
+    const pct=isOpen?(sec<3?25:sec<7?62:88):(sec<2?40:80);
+    const label=isOpen?(sec<3?'正在启动本机 Edge 浏览器…':sec<7?'正在打开抖音并提取登录二维码…':'正在截取高清二维码…'):'正在读取抖音登录状态…';
+    box.innerHTML=`<div class="qr-progress"><div class="qr-progress-head"><span>${label}</span><small class="cell-mono">已用 ${sec}s</small></div><div class="qr-progress-track"><i style="width:${pct}%"></i></div></div>`;
+   };
+   renderDyProgress();
+   const timer=setInterval(renderDyProgress,1000);
    try{
     const d=await api('douyin/'+b.dataset.douyinAction,{});
-    await refresh();
-    toast(d?.loggedIn?'抖音已登录：'+(d.username||'已就绪'):b.dataset.douyinAction==='open'?'已打开抖音窗口，扫码后点「检查登录」':'抖音尚未登录');
-   }finally{b.disabled=false;b.textContent=orig;}
+    clearInterval(timer);
+    if(isOpen&&typeof d?.qrImage==='string'&&/^data:image\/(png|jpeg|webp);base64,/.test(d.qrImage)){
+     const boxNow=$('#douyin-status');
+     if(boxNow){
+      boxNow.replaceChildren();
+      const img=document.createElement('img');img.src=d.qrImage;img.style.maxWidth='100%';img.style.borderRadius='10px';img.style.marginTop='10px';img.style.border='1px solid var(--line)';
+      const tip=document.createElement('p');tip.className='field-hint';tip.textContent='请用抖音 App 扫码登录，手机确认后点击「检查登录」。';
+      boxNow.append(img,tip);
+     }
+     toast('抖音二维码已就绪，请扫码登录');
+    }else{
+     await refresh();
+     toast(d?.loggedIn?'抖音已登录：'+(d.username||'已就绪'):'抖音尚未登录，请先获取二维码扫码');
+    }
+   }catch(err){
+    clearInterval(timer);
+    const boxNow=$('#douyin-status');
+    if(boxNow)boxNow.innerHTML=`<div class="record-error">${esc(err.message)}</div>`;
+    toast(err.message);
+   }finally{clearInterval(timer);b.disabled=false;b.textContent=orig;}
    return;
   }
   if(b.dataset.execAction){
