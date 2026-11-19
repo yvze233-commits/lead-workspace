@@ -64,7 +64,7 @@ const empathyClause=/^(?:(?:宝|姐妹)[，,！!]?)?(?:太懂|真的太懂|我?(
 const hardFacts=[
  /早稻田|东大|東大|东京大学|京大|京都大学|庆应|慶應|阪大|大阪大学|名校|海归|留学|日本人|外教|母语|毕业/gu,
  /[\p{Script=Han}]{2,4}大学/gu,
- /N[1-5]|JLPT|满分|高分|一次过|考过|上岸|拿证|证书/giu,
+ /(?:考过|过了|拿到?|一次过).{0,3}N[1-5]|N[1-5](?:满分|高分|一次过|上岸|拿证)|JLPT满分|满分|高分|一次过|考过|上岸|拿证|证书/giu,
  /报过|上过|试听过|换过|退过|退费|花了/gu,
  /\d+(?:\.\d+)?(?:个月|年|节|课时|元|块|万|千)/gu,
  /[一二两三四五六七八九十半]+(?:个月|年)/gu
@@ -89,7 +89,7 @@ export function assertCommentStyle(content,{automatic=false,experience='',leadCo
  let withoutExperience=text;for(const clause of expClauses)withoutExperience=withoutExperience.replace(clause,'');
  if(!howToStartAsk.test(lead)&&advice.test(withoutExperience))throw Error('只有对方询问入门方法时才能给起步建议');
  for(const pattern of hardFacts)for(const [token] of text.matchAll(pattern))
-  if(!exp.includes(token))throw Error(`自动回复只能使用当前账号已确认的个人经历（未确认：${token}）`);
+  if(!exp.includes(token)&&!lead.includes(token))throw Error(`自动回复只能使用当前账号已确认的个人经历（未确认：${token}）`);
  const asksFound=foundAsk.test(lead);
  const fabricatedTeacher=/跟(?:了|着|的).{0,8}(?:老师|私教|外教|机构)|(?:老师|机构).{0,6}(?:带得|带我|教得|对路|靠谱|专业)|比.{0,4}(?:机构|老师)/;
  if(exp){

@@ -169,12 +169,16 @@ function renderNavigation(){
  nav.scrollTop=navScrollTop;
  const rail=$('#rail-status');
  if(rail){
+  const ex=state.executor?.lastCheck,hasVerifiedAcc=(state.accounts||[]).some(a=>a.status==='已验证登录');
+  const execOk=!!ex?.loggedIn||(hasVerifiedAcc&&ex?.connected!==false);
+  const cc=state.collectorConfig||{provider:'auto'};
+  const collectOk=cc.provider==='executor'?execOk:cc.provider==='tikhub'?!!state.tikhub?.hasKey:(!!state.tikhub?.hasKey||execOk);
   const items=[
-   ['AI 引擎',!!(state.settings?.hasKey&&state.settings?.model)],
-   ['TikHub',!!state.tikhub?.hasKey],
-   ['执行器',!!state.executor?.lastCheck?.loggedIn]
+   ['AI 引擎',!!(state.settings?.hasKey&&state.settings?.model),state.settings?.hasKey&&state.settings?.model?'就绪':'待配'],
+   ['采集通道',collectOk,collectOk?(state.tikhub?.hasKey&&cc.provider!=='executor'?'TikHub':'执行器'):'待配'],
+   ['执行器',execOk,execOk?'就绪':ex?.connected?'待扫码':'待配']
   ];
-  rail.innerHTML='<div class="rail-card"><div class="rail-head"><span>运行底座</span><button type="button" class="link" data-page="ai">状态 →</button></div>'+items.map(([k,ok])=>`<div class="rail-row"><span class="dot ${ok?'ok':'warn'}"></span><span>${k}</span><small>${ok?'就绪':'待配'}</small></div>`).join('')+'</div>';
+  rail.innerHTML='<div class="rail-card"><div class="rail-head"><span>运行底座</span><button type="button" class="link" data-page="ai">状态 →</button></div>'+items.map(([k,ok,label])=>`<div class="rail-row"><span class="dot ${ok?'ok':'warn'}"></span><span>${k}</span><small>${label}</small></div>`).join('')+'</div>';
  }
  $('#nav').querySelectorAll('[data-page]').forEach(b=>b.addEventListener('click',()=>{
   document.body.classList.remove('nav-open');
