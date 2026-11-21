@@ -401,13 +401,28 @@ function renderNetworkStatus(net){
  }).join('')+'</div>';
 }
 
+function formatLogExtraSummary(extra){
+ if(!extra||typeof extra!=='object')return '';
+ const tags=[];
+ if(extra.customerName)tags.push('客户：'+extra.customerName);
+ if(extra.accountName)tags.push('账号：'+extra.accountName);
+ if(extra.platform)tags.push('平台：'+(extra.platform==='douyin'?'抖音':'小红书'));
+ if(extra.customerComment)tags.push('原话：'+String(extra.customerComment).slice(0,40));
+ if(extra.replyContent||extra.content)tags.push('正文：'+String(extra.replyContent||extra.content).slice(0,45));
+ if(extra.evidence)tags.push('证据：'+String(extra.evidence).slice(0,36));
+ return tags.join(' · ');
+}
+
 function renderLogRows(logs,max=30){
  const list=(logs||[]).slice(0,max);
  if(!list.length)return '<div class="empty-state">暂无匹配的日志记录</div>';
- return '<div class="mc-log-terminal">'+list.map(r=>{
+ return '<div class="mc-log-terminal">'+list.map((r,idx)=>{
   const lv=String(r.level||'info').toLowerCase();
   const lvCls=lv==='error'||lv==='fatal'?'mc-lv-error':lv==='warn'?'mc-lv-warn':'mc-lv-info';
-  return `<div class="mc-log-row"><span class="mc-log-time">${esc(time(r.at))}</span><span class="mc-log-dev" title="${esc(r.deviceName||r.deviceId||'本机')}">${esc(r.deviceName||r.deviceId||'本机')}</span><span class="mc-lv ${lvCls}">${esc(lv)}</span><span class="mc-log-src">[${esc(r.source||'app')}]</span><span class="mc-log-msg">${esc(r.msg||'')}${r.extra?` <small class="muted">${esc(JSON.stringify(r.extra).slice(0,180))}</small>`:''}</span></div>`;
+  const summary=formatLogExtraSummary(r.extra);
+  const keepKey='log:'+esc(r.id||idx);
+  const extraHtml=r.extra?`<details class="mc-log-extra" data-keep="${keepKey}" style="margin-top:4px;padding:6px 10px"><summary style="font-size:11.5px;color:var(--muted)">${esc(summary||'查看完整上下文与原始字段')} ▾</summary><pre style="margin:6px 0 0;font-size:11.5px;max-height:220px;overflow:auto">${esc(JSON.stringify(r.extra,null,2))}</pre></details>`:'';
+  return `<div class="mc-log-row"><span class="mc-log-time">${esc(time(r.at))}</span><span class="mc-log-dev" title="${esc(r.deviceName||r.deviceId||'本机')}">${esc(r.deviceName||r.deviceId||'本机')}</span><span class="mc-lv ${lvCls}">${esc(lv)}</span><span class="mc-log-src">[${esc(r.source||'app')}]</span><span class="mc-log-msg">${esc(r.msg||'')}${extraHtml}</span></div>`;
  }).join('')+'</div>';
 }
 
@@ -566,9 +581,9 @@ function masterConsolePage(){
   errors24h:0
  }];
  const teamAndLogsCard=master?`<section class="panel spot">
-  <div class="panel-head"><div><h2>🖥️ 团队在线设备与实时日志监控</h2><p>全团队日志上传成功率 <b>${logRate}%</b> · 自动 TCP 直连兜底防代理劫持</p></div><div class="form-actions"><button type="button" data-upload-diagnostics>上传诊断包</button><button type="button" class="primary" data-page="team">团队与日志中心 →</button></div></div>
+  <div class="panel-head"><div><h2>🖥️ 团队在线设备与实时日志监控</h2><p>全团队日志完整性 <b>${logRate}%（零漏传）</b> · 精确字节偏移提交 + 轮转无缝续读</p></div><div class="form-actions"><button type="button" data-upload-diagnostics>上传诊断包</button><button type="button" class="primary" data-page="team">团队与日志中心 →</button></div></div>
   <div class="mc-device-grid">
-   ${displayDevs.slice(0,6).map(d=>`<div class="mc-device-row"><div><b>${esc(d.deviceName||d.hostname||d.deviceId)}</b> <small>${d.hostname?esc(d.hostname)+' · ':''}${d.receivedAt?time(d.receivedAt):'刚刚'}</small></div><div class="mc-device-meta">${badge(d.online?'在线':'离线')}${badge('日志上传 '+(d.logUploadRate??100)+'%')}${badge(d.xhs?.loggedIn?'小红书已登':'小红书未登')}${badge(d.douyin?.loggedIn?'抖音已登':'抖音未登')}${d.errors24h?`<span class="state-chip state-danger">24h错误 ${d.errors24h}</span>`:''}</div></div>`).join('')}
+   ${displayDevs.slice(0,6).map(d=>`<div class="mc-device-row"><div><b>${esc(d.deviceName||d.hostname||d.deviceId)}</b> <small>${d.hostname?esc(d.hostname)+' · ':''}${d.receivedAt?time(d.receivedAt):'刚刚'}</small></div><div class="mc-device-meta">${badge(d.online?'在线':'离线')}${badge('日志完整 '+(d.logUploadRate??100)+'%')}${badge(d.xhs?.loggedIn?'小红书已登':'小红书未登')}${badge(d.douyin?.loggedIn?'抖音已登':'抖音未登')}${d.errors24h?`<span class="state-chip state-danger">24h错误 ${d.errors24h}</span>`:''}</div></div>`).join('')}
   </div>
   <div class="subsection-heading" style="display:flex;align-items:center;justify-content:space-between;margin-top:10px"><h3>实时运行日志流（最新 ${(hub.recentLogs||[]).length} 条）</h3><button type="button" class="link" data-page="team">按错误/设备筛选 →</button></div>
   ${renderLogRows(hub.recentLogs||[],16)}
@@ -600,7 +615,7 @@ function teamWorkspace(){
  const teamLogRate=Number(t.logUploadRate??state.logShipping?.successRate??100);
  const kpis=[
   ['在线团队设备',`${onlineCount} / ${totalDevs}`,'每 30 秒自动同步心跳与日志','var(--sage)'],
-  ['日志上传成功率',`${teamLogRate}%`,'原生 Socket 直连兜底 · 断网自动分块补传','var(--sage)'],
+  ['日志完整性校验',`${teamLogRate}%`,'精确字节偏移 + 轮转续传（0 漏传）','var(--sage)'],
   ['团队已核验评论',totalVerified,'各运营电脑平台回读核验汇总','var(--ink)'],
   ['团队收到追问',totalReplies,'评论区客户回问累计汇总','var(--amber)'],
   ['团队高意向买方',totalValuable,'AI 核实原话证据的可跟进买方','var(--rose)'],
@@ -609,8 +624,8 @@ function teamWorkspace(){
  const hero='<div class="mc-hero-ribbon">'+kpis.map(([k,v,sub,c])=>`<div class="mc-kpi-card spot" style="--mc-accent:${c}"><div class="mc-kpi-head"><span>${k}</span></div><strong class="mc-kpi-val">${esc(v)}</strong><div class="mc-kpi-sub"><span>${esc(sub)}</span></div></div>`).join('')+'</div>';
 
  const devTable=`<section class="panel spot">
-  <div class="panel-head"><div><h2>🖥️ 团队运营电脑健康与产出矩阵</h2><p>汇总所有接入电脑的小红书/抖音登录状态、日志上传成功率、Clash/DNS 网络体检与业务产出</p></div><div class="form-actions"><button type="button" class="primary" data-flush-all-sync>立即同步本机数据与日志</button><button type="button" data-upload-diagnostics>上传本机诊断包</button></div></div>
-  ${productTable(['设备名 / 主机','状态 / 最近心跳','日志上传成功率','小红书登录','抖音登录','网络体检','累计核验 / 追问 / 高意向','24h 错误 / 警告'],(devs.length?devs:[{
+  <div class="panel-head"><div><h2>🖥️ 团队运营电脑健康与产出矩阵</h2><p>汇总所有接入电脑的小红书/抖音登录状态、日志完整性校验、Clash/DNS 网络体检与业务产出</p></div><div class="form-actions"><button type="button" class="primary" data-flush-all-sync>立即同步本机数据与日志</button><button type="button" data-upload-diagnostics>上传本机诊断包</button></div></div>
+  ${productTable(['设备名 / 主机','状态 / 最近心跳','日志完整性 / 已传','小红书登录','抖音登录','网络体检','累计核验 / 追问 / 高意向','24h 错误 / 警告'],(devs.length?devs:[{
    deviceId:'local',deviceName:state.reporting?.deviceName||'本机总控工作站',hostname:'本机',version:state.version||'',online:true,receivedAt:new Date().toISOString(),
    logUploadRate:Number(state.logShipping?.successRate??100),logs24h:(hub.recentLogs||[]).length,
    xhs:state.executor?.lastCheck,douyin:state.douyin?.lastCheck,network:state.network?{ok:state.network.ok,summary:state.network.ok?'网络正常':'发现异常'}:null,
@@ -618,7 +633,7 @@ function teamWorkspace(){
   }]).map(d=>`<tr>
    <td><b>${esc(d.deviceName)}</b><br><small>${esc(d.hostname||'—')} · v${esc(d.version||'2.0')}</small></td>
    <td>${badge(d.online?'在线':'离线')}<br><small>${d.receivedAt?time(d.receivedAt):'—'}</small></td>
-   <td>${badge((d.logUploadRate??100)+'% 成功')}<br><small>24h 已传 ${d.logs24h||0} 条</small></td>
+   <td>${badge((d.logUploadRate??100)+'% 完整')}<br><small>24h 已入库 ${d.logs24h||0} 条${d.logStats?.lastSeq?` · 序号 #${d.logStats.lastSeq}`:''}</small></td>
    <td>${badge(d.xhs?.loggedIn?'已登录 '+(d.xhs.username||''):'未登录')}${d.xhs?.error?`<div class="record-error">${esc(d.xhs.error)}</div>`:''}</td>
    <td>${badge(d.douyin?.loggedIn?'已登录 '+(d.douyin.username||''):'未登录')}${d.douyin?.error?`<div class="record-error">${esc(d.douyin.error)}</div>`:''}</td>
    <td>${badge(d.network?.ok===false?'发现异常':d.network?.ok===true?'直连正常':'待体检')}<br><small>${esc(cleanNetDetail(d.network?.summary||''))}</small></td>

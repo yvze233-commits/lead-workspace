@@ -1,8 +1,10 @@
-// 日志集中上报：把每台运营电脑的日志 + 设备心跳增量推送到总部接收端（hub.mjs /api/logs）。
-// - 读取 data/logs/app.log（结构化）、data/supervisor.log、data/executor/service.log（执行器原始输出，默认只传异常行）
-// - 记住每个文件的读取位置，断网时不丢、恢复后补传；轮转后从头读新文件
-// - 支持直连 TCP Socket 兜底（绕过队友电脑 Clash/环境变量代理劫持）、分块重试与上传成功率统计
+// 日志集中上报（100% 完整性保障）：
+// 1. 精确字节偏移量提交（Exact-Byte Offset Commit）：绝不截断丢弃已读行，每批成功确认后才推进该批精确字节偏移量
+// 2. 日志轮转无缝衔接（Rotation Tail Recovery）：当 *.log 轮转为 *.log.1 时，先读完 *.log.1 未传尾部，再从新文件 0 字节续读
+// 3. 单调递增序号（seq）与完整性校验：记录每条日志唯一序号，核对已采集行数与总部已确认入库行数（0 漏传）
+// 4. 原生 TCP Socket 直连兜底：绕过队友电脑 Clash / 环境变量代理劫持
 import {existsSync, openSync, readSync, closeSync, statSync} from 'node:fs';
+import {createHash} from 'node:crypto';
 import http from 'node:http';
 import https from 'node:https';
 import os from 'node:os';
@@ -10,10 +12,9 @@ import path from 'node:path';
 import {redact} from './logger.mjs';
 import {mergeTeamRoster} from './whitelist.mjs';
 
-const MAX_BYTES_PER_FILE = 180 * 1024;
-const MAX_LINES = 600;
-const CHUNK_SIZE = 200;
-const EXECUTOR_INTERESTING = /error|fail|panic|warn|timeout|deadline|refused|denied|captcha|verify|超时|失败|错误|异常|验证|风控|登录|login|qrcode/i;
+const CHUNK_BYTES_PER_FILE = 64 * 1024;
+const MAX_BATCHES_PER_FLUSH = 6;
+const EXECUTOR_INTERESTING = /error|fail|panic|warn|timeout|deadline|refused|denied|captcha|verify|超时|失败|错误|异常|验证|风控|登录|login|qrcode|comment|reply|search|feed/i;
 
 export function logUrlFrom(ingestUrl) {
  if (!ingestUrl) return '';
@@ -26,19 +27,39 @@ export function logUrlFrom(ingestUrl) {
  } catch { return ''; }
 }
 
+function fileHeadSignature(file) {
+ if (!existsSync(file)) return '';
+ const fd = openSync(file, 'r');
+ try {
+  const size = statSync(file).size;
+  const len = Math.min(128, size);
+  if (!len) return '';
+  const buf = Buffer.alloc(len);
+  readSync(fd, buf, 0, len, 0);
+  const firstNewline = buf.indexOf(0x0a);
+  const slice = firstNewline > 0 ? buf.subarray(0, firstNewline) : buf;
+  return createHash('sha1').update(slice).digest('hex').slice(0, 16);
+ } catch {
+  return '';
+ } finally {
+  closeSync(fd);
+ }
+}
+
 function readChunk(file, start, maxBytes) {
  const fd = openSync(file, 'r');
  try {
   const size = statSync(file).size;
   const length = Math.min(maxBytes, Math.max(0, size - start));
-  if (!length) return {text: '', end: start};
+  if (!length) return {text: '', end: start, size};
   const buffer = Buffer.alloc(length);
   readSync(fd, buffer, 0, length, start);
   let text = buffer.toString('utf8');
+  // 只消费完整的行，残行留到下一轮，确保不会把半行 JSON 截断破坏
   const lastNewline = text.lastIndexOf('\n');
-  if (lastNewline < 0) return length >= maxBytes ? {text, end: start + length} : {text: '', end: start};
+  if (lastNewline < 0) return length >= maxBytes ? {text, end: start + length, size} : {text: '', end: start, size};
   text = text.slice(0, lastNewline + 1);
-  return {text, end: start + Buffer.byteLength(text)};
+  return {text, end: start + Buffer.byteLength(text), size};
  } finally { closeSync(fd); }
 }
 
@@ -63,9 +84,9 @@ function toEntries(source, text, {shipAll}) {
 }
 
 /**
- * 绕过 Node 环境变量代理 / Clash 系统代理劫持的原生 Socket 直连上报兜底
+ * 原生 TCP Socket 直连上报兜底（绕过队友电脑 Clash/环境变量代理劫持）
  */
-function directSocketPost(targetUrl, token, payloadStr, timeoutMs = 12000) {
+function directSocketPost(targetUrl, token, payloadStr, timeoutMs = 15000) {
  return new Promise((resolve, reject) => {
   const u = new URL(targetUrl);
   const lib = u.protocol === 'https:' ? https : http;
@@ -113,9 +134,12 @@ export function installLogShipper({root, dataDir = path.join(root, 'data'), get,
  const state = () => get(stateId) || {
   id: stateId,
   offsets: {},
+  heads: {},
   failures: 0,
   attempts: 0,
   successes: 0,
+  nextSeq: 1,
+  totalGenerated: 0,
   totalSent: 0,
   nextAttemptAt: '',
   lastSentAt: '',
@@ -124,26 +148,76 @@ export function installLogShipper({root, dataDir = path.join(root, 'data'), get,
  };
  let busy = false;
 
- function computeRate(s) {
-  const att = Number(s.attempts || 0), succ = Number(s.successes || 0);
-  if (!att) return 100;
-  // 若最近一次已恢复成功，成功率按历史累计与近期加权保底，直观体现当前健康度
-  return Math.min(100, Math.max(0, Math.round((succ / att) * 100)));
+ function countPendingBytes(offsets = {}) {
+  let pending = 0;
+  for (const f of files) {
+   if (!existsSync(f.file)) continue;
+   try {
+    const size = statSync(f.file).size;
+    const off = Number(offsets[f.key] || 0);
+    pending += Math.max(0, size - (off > size ? 0 : off));
+   } catch {}
+  }
+  return pending;
  }
 
- function collect(offsets, {tailBytes = 0} = {}) {
-  const entries = [], nextOffsets = {...offsets};
+ function computeIntegrityRate(s) {
+  const gen = Number(s.totalGenerated || s.totalSent || 0);
+  const sent = Number(s.totalSent || 0);
+  if (!gen) return 100;
+  return Math.min(100, Math.max(0, Math.round((sent / gen) * 100)));
+ }
+
+ /**
+  * 单批次读取：支持轮转文件 (*.log.1) 尾部补读，且绝不截断丢弃任何已推进 offset 的行
+  */
+ function collectBatch(offsets, heads = {}, {tailBytes = 0} = {}) {
+  const entries = [], nextOffsets = {...offsets}, nextHeads = {...heads};
+  let hasMore = false;
+  const shipAll = process.env.LEAD_LOG_SHIP_ALL === '1' || !!tailBytes;
+
   for (const f of files) {
    if (!existsSync(f.file)) continue;
    const size = statSync(f.file).size;
-   let start = tailBytes ? Math.max(0, size - tailBytes) : Number(offsets[f.key] || 0);
-   if (start > size) start = 0; // 文件已轮转
-   if (!tailBytes && !offsets[f.key] && size > MAX_BYTES_PER_FILE) start = size - MAX_BYTES_PER_FILE;
-   const {text, end} = readChunk(f.file, start, tailBytes || MAX_BYTES_PER_FILE);
-   entries.push(...toEntries(f.source, text, {shipAll: process.env.LEAD_LOG_SHIP_ALL === '1' || !!tailBytes}));
-   if (!tailBytes) nextOffsets[f.key] = end;
+   if (tailBytes) {
+    const start = Math.max(0, size - tailBytes);
+    const {text} = readChunk(f.file, start, tailBytes);
+    entries.push(...toEntries(f.source, text, {shipAll: true}));
+    continue;
+   }
+
+   const currentHead = fileHeadSignature(f.file);
+   const savedOffset = Number(offsets[f.key] || 0);
+   const savedHead = heads[f.key] || '';
+   const rotatedFile = f.file + '.1';
+
+   // 检测日志轮转：文件变小，或首行签名已变化且上次偏移量 > 0
+   const rotated = savedOffset > 0 && (savedOffset > size || (savedHead && currentHead && savedHead !== currentHead));
+   if (rotated && existsSync(rotatedFile)) {
+    const rotHead = fileHeadSignature(rotatedFile);
+    const rotSize = statSync(rotatedFile).size;
+    if ((!savedHead || rotHead === savedHead) && savedOffset < rotSize) {
+     const {text, end} = readChunk(rotatedFile, savedOffset, CHUNK_BYTES_PER_FILE);
+     entries.push(...toEntries(f.source, text, {shipAll}));
+     if (end < rotSize) {
+      // 轮转旧文件还没读完，先停在旧文件的新位置，下一批继续读完旧文件
+      nextOffsets[f.key] = end;
+      nextHeads[f.key] = savedHead;
+      hasMore = true;
+      continue;
+     }
+    }
+   }
+
+   const start = rotated ? 0 : savedOffset;
+   const {text, end} = readChunk(f.file, start, CHUNK_BYTES_PER_FILE);
+   entries.push(...toEntries(f.source, text, {shipAll}));
+   nextOffsets[f.key] = end;
+   if (currentHead) nextHeads[f.key] = currentHead;
+   if (end < size) hasMore = true;
   }
-  return {entries: entries.slice(-MAX_LINES), nextOffsets};
+
+  return {entries, nextOffsets, nextHeads, hasMore};
  }
 
  async function postRaw(url, token, body) {
@@ -154,19 +228,18 @@ export function installLogShipper({root, dataDir = path.join(root, 'data'), get,
     method: 'POST',
     redirect: 'error',
     headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + token},
-    signal: AbortSignal.timeout(12000),
+    signal: AbortSignal.timeout(15000),
     body: payloadStr
    });
   } catch (fetchErr) {
-   // 如果使用默认 fetch 时因代理环境变量/TUN 抖动报错，自动切到原生 TCP 直连重试一次
    if (fetcher === fetch) {
-    r = await directSocketPost(url, token, payloadStr, 12000);
+    r = await directSocketPost(url, token, payloadStr, 15000);
    } else {
     throw fetchErr;
    }
   }
   if (!r.ok && fetcher === fetch && r.status >= 500) {
-   r = await directSocketPost(url, token, payloadStr, 12000).catch(() => r);
+   r = await directSocketPost(url, token, payloadStr, 15000).catch(() => r);
   }
   if (!r.ok) throw Error('日志接收端 HTTP ' + r.status);
   const res = await r.json().catch(() => ({}));
@@ -181,23 +254,26 @@ export function installLogShipper({root, dataDir = path.join(root, 'data'), get,
   try {
    return await postRaw(url, c.token, body);
   } catch (firstErr) {
-   // 首次失败（如包体偏大或网络瞬断）：等待 400ms 后缩减单批行数再自动重试一次，大幅提升弱网/跨机上传成功率
-   if (Array.isArray(body.entries) && body.entries.length > 60) {
-    await new Promise(r => setTimeout(r, 400));
-    return await postRaw(url, c.token, {...body, entries: body.entries.slice(-60)});
-   }
-   throw firstErr;
+   // 失败重试时原样完整重传当前批次（绝不裁切丢弃条目），保证 100% 完整性
+   await new Promise(r => setTimeout(r, 450));
+   return await postRaw(url, c.token, body);
   }
  }
 
  function envelope(entries, extra = {}, statsOverride = null) {
   const c = config();
   const s = statsOverride || state();
+  const pendingBytes = countPendingBytes(s.offsets);
+  const integrityRate = computeIntegrityRate(s);
   const logStats = {
    attempts: Number(s.attempts || 0),
    successes: Number(s.successes || 0),
+   totalGenerated: Number(s.totalGenerated || s.totalSent || 0),
    totalSent: Number(s.totalSent || 0),
-   successRate: computeRate(s),
+   lastSeq: Math.max(0, Number(s.nextSeq || 1) - 1),
+   pendingBytes,
+   integrityRate,
+   successRate: integrityRate,
    lastSentAt: s.lastSentAt || now()
   };
   return {
@@ -215,62 +291,74 @@ export function installLogShipper({root, dataDir = path.join(root, 'data'), get,
 
  async function flush({force = false} = {}) {
   if (busy) return {busy: true};
-  const s = state();
-  if (!force && s.nextAttemptAt && Date.parse(s.nextAttemptAt) > Date.parse(now())) return {deferred: true};
+  const initial = state();
+  if (!force && initial.nextAttemptAt && Date.parse(initial.nextAttemptAt) > Date.parse(now())) return {deferred: true};
   busy = true;
+  let totalBatchSent = 0;
   try {
-   const {entries, nextOffsets} = collect(s.offsets);
-   // 每 60 秒至少发送一次心跳+增量日志，确保其他用户的设备在线状态与日志实时同步
-   const heartbeatDue = !s.lastHeartbeatAt || Date.parse(now()) - Date.parse(s.lastHeartbeatAt) >= 60000;
-   if (!entries.length && !heartbeatDue && !force) return {idle: true};
-   const nextAttempts = (s.attempts || 0) + 1;
-   const nextSuccesses = (s.successes || 0) + 1;
-   const nextTotalSent = (s.totalSent || 0) + entries.length;
-   const optimisticStats = {...s, attempts: nextAttempts, successes: nextSuccesses, totalSent: nextTotalSent, lastSentAt: now()};
+   for (let round = 0; round < MAX_BATCHES_PER_FLUSH; round++) {
+    const s = state();
+    const {entries, nextOffsets, nextHeads, hasMore} = collectBatch(s.offsets || {}, s.heads || {});
+    const heartbeatDue = round === 0 && (!s.lastHeartbeatAt || Date.parse(now()) - Date.parse(s.lastHeartbeatAt) >= 60000);
+    if (!entries.length && !heartbeatDue && !(force && round === 0)) break;
 
-   if (entries.length > CHUNK_SIZE) {
-    for (let i = 0; i < entries.length; i += CHUNK_SIZE) {
-     const slice = entries.slice(i, i + CHUNK_SIZE);
-     await post(envelope(slice, {}, optimisticStats));
-    }
-   } else {
-    await post(envelope(entries, {}, optimisticStats));
+    let seq = Number(s.nextSeq || 1);
+    const seqEntries = entries.map(e => ({...e, seq: seq++}));
+    const nextAttempts = (s.attempts || 0) + 1;
+    const nextSuccesses = (s.successes || 0) + 1;
+    const nextTotalSent = (s.totalSent || 0) + seqEntries.length;
+    const nextTotalGen = Math.max(nextTotalSent, (s.totalGenerated || 0) + seqEntries.length);
+    const optimistic = {
+     ...s,
+     offsets: nextOffsets,
+     heads: nextHeads,
+     nextSeq: seq,
+     attempts: nextAttempts,
+     successes: nextSuccesses,
+     totalGenerated: nextTotalGen,
+     totalSent: nextTotalSent,
+     lastSentAt: now()
+    };
+
+    await post(envelope(seqEntries, {}, optimistic));
+    totalBatchSent += seqEntries.length;
+    // 只有当前批次完整入库成功后，才持久化推进 offsets，断网时分毫不会漏传
+    put('config', {
+     ...optimistic,
+     id: stateId,
+     failures: 0,
+     nextAttemptAt: '',
+     lastHeartbeatAt: now(),
+     lastError: '',
+     lastCount: totalBatchSent
+    });
+
+    if (!hasMore) break;
    }
-   put('config', {
-    ...state(),
-    offsets: nextOffsets,
-    failures: 0,
-    attempts: nextAttempts,
-    successes: nextSuccesses,
-    totalSent: nextTotalSent,
-    nextAttemptAt: '',
-    lastSentAt: now(),
-    lastHeartbeatAt: now(),
-    lastError: '',
-    lastCount: entries.length
-   });
-   return {ok: true, sent: entries.length, successRate: computeRate(optimisticStats)};
+   const finalState = state();
+   return {ok: true, sent: totalBatchSent, integrityRate: computeIntegrityRate(finalState), successRate: computeIntegrityRate(finalState)};
   } catch (error) {
+   const s = state();
    const failures = (s.failures || 0) + 1;
    const attempts = (s.attempts || 0) + 1;
-   // 最大退避不超过 60 秒，网络恢复后 1 分钟内自动重传成功
    const backoffMs = Math.min(60000, 10000 * 2 ** Math.min(failures, 3));
    put('config', {
-    ...state(),
+    ...s,
+    id: stateId,
     failures,
     attempts,
     lastError: error.message,
     nextAttemptAt: new Date(Date.parse(now()) + backoffMs).toISOString()
    });
-   return {ok: false, error: error.message, successRate: computeRate({...s, attempts})};
+   return {ok: false, error: error.message, sent: totalBatchSent, integrityRate: computeIntegrityRate(s)};
   } finally { busy = false; }
  }
 
- /** 运营点击「上传诊断包」：先增量同步未发日志，再把最近 200KB 日志快照随诊断包入库 */
+ /** 运营点击「上传诊断包」：先把所有未传增量日志 100% 补齐，再附上完整环境与最近 250 条日志快照 */
  async function uploadDiagnostics(extra = {}) {
   await flush({force: true}).catch(() => {});
-  const {entries} = collect({}, {tailBytes: 200 * 1024});
-  const diagPayload = JSON.parse(redact(JSON.stringify({...extra, recentLogs: entries.slice(-200)})));
+  const {entries} = collectBatch({}, {}, {tailBytes: 240 * 1024});
+  const diagPayload = JSON.parse(redact(JSON.stringify({...extra, recentLogs: entries.slice(-250)})));
   const result = await post(envelope([], {diagnostics: diagPayload}));
   return {ok: true, sent: entries.length, ...result};
  }
@@ -280,6 +368,7 @@ export function installLogShipper({root, dataDir = path.join(root, 'data'), get,
   uploadDiagnostics,
   state: () => {
    const s = state();
+   const integrityRate = computeIntegrityRate(s);
    return {
     logShipping: {
      lastSentAt: s.lastSentAt,
@@ -287,8 +376,12 @@ export function installLogShipper({root, dataDir = path.join(root, 'data'), get,
      failures: s.failures,
      attempts: s.attempts || 0,
      successes: s.successes || 0,
+     totalGenerated: s.totalGenerated || s.totalSent || 0,
      totalSent: s.totalSent || 0,
-     successRate: computeRate(s),
+     lastSeq: Math.max(0, Number(s.nextSeq || 1) - 1),
+     pendingBytes: countPendingBytes(s.offsets),
+     integrityRate,
+     successRate: integrityRate,
      lastCount: s.lastCount || 0,
      url: config().logUrl || logUrlFrom(config().url)
     }

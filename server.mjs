@@ -42,12 +42,39 @@ const db=new DatabaseSync(path.join(dir,'leads.db'));
 db.exec(`CREATE TABLE IF NOT EXISTS records(id TEXT PRIMARY KEY,kind TEXT NOT NULL,body TEXT NOT NULL);`);
 const all=kind=>db.prepare('SELECT body FROM records WHERE kind=?').all(kind).map(r=>JSON.parse(r.body));
 const get=id=>{const r=db.prepare('SELECT body FROM records WHERE id=?').get(id);return r?JSON.parse(r.body):null};
-// 关键状态变化自动写入结构化日志（发送结果、采集结果、登录检查、分析失败），并随日志上报总部
-const watchedKinds=new Set(['execution','collection','check','analysis-job']);
+// 全链路关键状态变化自动写入结构化日志（采集、AI判客、话术自纠、发送与核验、客户追问、登录检查），100% 完整上报总部
+const watchedKinds=new Set(['execution','collection','campaign','check','analysis-job','lead','comment-rejection','event','followup','account']);
 function auditChange(kind,prev,x){
  try{
-  if(kind==='execution'&&prev?.status!==x.status){const level=['发送前失败','结果未知'].includes(x.status)?'error':x.status==='已取消'?'warn':'info';logger.log(level,'send','评论状态 '+(prev?.status||'新建')+' → '+x.status+(x.error?'：'+x.error:'')+(x.verificationError&&x.status==='结果未知'?'；核验：'+x.verificationError:''),{executionId:x.id,platform:x.platform||'xhs',kind:x.kind,feedId:x.feedId,commentId:x.commentId,accountId:x.accountId,attempt:x.preflightAttempts,autoPublish:!!x.autoPublish,content:x.content});}
-  else if(kind==='collection'&&prev?.status!==x.status&&x.status!=='运行中')logger.log(['失败','部分完成','已中断'].includes(x.status)?'warn':'info','collect','采集「'+x.keyword+'」'+x.status+(x.error?'：'+x.error:''),{collectionId:x.id,provider:x.provider,requests:x.requests,notes:x.notes,added:x.added,skipped:x.skipped});
+  if(kind==='execution'&&prev?.status!==x.status){
+   const lead=x.leadId?get(x.leadId):null,acc=x.accountId?get(x.accountId):null;
+   const level=['发送前失败','结果未知'].includes(x.status)?'error':x.status==='已取消'?'warn':'info';
+   logger.log(level,'send','评论状态 '+(prev?.status||'新建')+' → '+x.status+(lead?.name?'（客户：'+lead.name+'）':'')+(x.error?'：'+x.error:'')+(x.verificationError&&x.status==='结果未知'?'；核验：'+x.verificationError:''),{executionId:x.id,platform:x.platform||lead?.platform||'xhs',kind:x.kind,feedId:x.feedId,commentId:x.commentId,verifiedCommentId:x.verifiedCommentId,accountId:x.accountId,accountName:acc?.name,operator:acc?.operator,customerName:lead?.name,customerComment:lead?.content,replyContent:x.content,attempt:x.preflightAttempts,autoPublish:!!x.autoPublish});
+  }
+  else if(kind==='collection'&&prev?.status!==x.status){
+   if(x.status==='运行中'&&!prev)logger.log('info','collect','开始采集「'+x.keyword+'」（通道：'+(x.provider||'auto')+'）',{collectionId:x.id,keyword:x.keyword,provider:x.provider,maxRequests:x.maxRequests,maxAI:x.maxAI});
+   else if(x.status!=='运行中')logger.log(['失败','部分完成','已中断'].includes(x.status)?'warn':'info','collect','采集「'+x.keyword+'」'+x.status+'（新增 '+(x.added??0)+' / 重复 '+(x.duplicates??0)+' / 跳过 '+(x.skipped??0)+'）'+(x.error?'：'+x.error:''),{collectionId:x.id,keyword:x.keyword,provider:x.provider,requests:x.requests,notes:x.notes,added:x.added,duplicates:x.duplicates,skipped:x.skipped,error:x.error});
+  }
+  else if(kind==='campaign'&&(prev?.status!==x.status||prev?.paused!==x.paused)){
+   logger.log('info','collect','获客任务「'+x.keyword+'」状态：'+(x.paused?'已暂停':x.status)+'（已核验 '+(x.verified??0)+'/'+(x.targetCount||'不限')+'）',{campaignId:x.id,keyword:x.keyword,goal:x.goal,status:x.status,paused:!!x.paused,verified:x.verified,targetCount:x.targetCount});
+  }
+  else if(kind==='lead'&&x.analysis&&(!prev?.analysis||prev.analysis.value!==x.analysis.value||prev.analysis.intent!==x.analysis.intent)){
+   logger.log('info','analysis','AI 判客「'+x.name+'」→ '+x.analysis.value+'（'+x.analysis.intent+'意向 · '+(x.analysis.identity||'未知')+'）：'+(x.analysis.reason||''),{leadId:x.id,userId:x.userId,customerName:x.name,platform:x.platform||'xhs',keyword:x.keyword,content:x.content,intent:x.analysis.intent,value:x.analysis.value,identity:x.analysis.identity,demandType:x.analysis.demandType,evidence:x.analysis.evidence,reason:x.analysis.reason});
+  }
+  else if(kind==='comment-rejection'&&!prev){
+   const lead=x.leadId?get(x.leadId):null;
+   logger.log('warn','send','评论草稿触发合规拦截并自纠重写：'+x.reason,{leadId:x.leadId,customerName:lead?.name,accountId:x.accountId,rejectedDraft:x.content,reason:x.reason});
+  }
+  else if(kind==='event'&&!prev){
+   const lead=x.leadId?get(x.leadId):null,acc=x.accountId?get(x.accountId):null;
+   logger.log('info','send','业务动作「'+x.action+'」'+(lead?.name?' · 客户：'+lead.name:'')+(x.note?' · '+x.note:''),{eventId:x.id,action:x.action,source:x.source,customerName:lead?.name,accountName:acc?.name,note:x.note});
+  }
+  else if(kind==='followup'&&prev?.status!==x.status){
+   logger.log('info','send','客户跟进待办「'+x.status+'」：'+(x.reason||'收到回复'),{followupId:x.id,userId:x.userId,status:x.status,content:x.content,note:x.doneNote});
+  }
+  else if(kind==='account'&&prev?.status!==x.status){
+   logger.log('info','executor','账号「'+x.name+'」（'+x.operator+'）状态：'+x.status,{accountId:x.id,name:x.name,operator:x.operator,platform:x.platform||'xhs',platformId:x.platformId});
+  }
   else if(kind==='check'&&(prev?.loggedIn!==x.loggedIn||prev?.error!==x.error||prev?.connected!==x.connected||prev?.success!==x.success))logger.log(x.error||x.loggedIn===false||x.success===false?'warn':'info',x.id==='douyin-check'?'douyin':x.id==='tikhub-connection'?'tikhub':'executor','登录/连接检查：'+(x.loggedIn?'已登录 '+(x.username||''):x.connected===false?'未连接':x.loggedIn===false?'未登录':x.success===false?'失败':'正常')+(x.error?'；'+x.error:''),{id:x.id,platformId:x.platformId});
   else if(kind==='analysis-job'&&x.status==='失败'&&prev?.status!=='失败')logger.log('warn','analysis','AI 分析失败：'+x.error,{leadId:x.leadId,attempts:x.attempts});
  }catch{}

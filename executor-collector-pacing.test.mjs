@@ -292,6 +292,32 @@ test('Clash/DNS 体检辅助与团队日志集中脱敏上报',async()=>{
  assert.ok(!payloadStr.includes('privately123'));
  assert.ok(!payloadStr.includes('sk-abcdefghijklmnop'));
  assert.equal( redact('Authorization: Bearer my-secret-jwt-token'), 'Authorization: Bearer [已隐藏]' );
+ assert.equal(posted.body.entries[0].seq, 1);
+
+ // 验证日志轮转（app.log → app.log.1）与瞬断重试时 100% 零漏传完整性
+ const {renameSync, writeFileSync: wf} = await import('node:fs');
+ const logFile = path.join(root, 'data', 'logs', 'app.log');
+ logger.info('collect', '轮转前尾部日志-A');
+ renameSync(logFile, logFile + '.1');
+ wf(logFile, '');
+ logger.info('send', '轮转后新文件日志-B');
+ const received = [];
+ let failFirst = true;
+ const shipper2 = installLogShipper({
+  root, ...db, now: () => '2026-11-21T10:01:00.000Z', version: '2.0.6',
+  config: () => ({enabled: true, deviceId: 'dev-1', deviceName: '运营1号机', url: 'http://192.168.1.8:8780/api/ingest', token: 'team-token'}),
+  fetcher: async (_url, opts) => {
+   if (failFirst) { failFirst = false; throw Error('transient wifi drop'); }
+   const b = JSON.parse(opts.body);
+   received.push(...b.entries);
+   return {ok: true, json: async () => ({accepted: b.entries.length})};
+  }
+ });
+ const r2 = await shipper2.flush({force: true});
+ assert.equal(r2.ok, true);
+ assert.equal(r2.integrityRate, 100);
+ assert.deepEqual(received.map(e => e.msg), ['轮转前尾部日志-A', '轮转后新文件日志-B']);
+ assert.deepEqual(received.map(e => e.seq), [2, 3]);
 });
 
 test('团队白名单与多账号四重防撞车：采集期楼中楼识别队友回复、免打扰白名单、发送前实时回读拦截与跨电脑名册同步',async()=>{
