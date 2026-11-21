@@ -372,6 +372,35 @@ document.addEventListener('click',e=>{
  if(e.target.closest('[data-reset-product-filter]')){productSearch='';productStatus='';productLimit=50;render();}
 });
 
+function formatNetworkBadge(net){
+ if(!net)return '待体检';
+ if(!net.ok)return '发现异常';
+ return (net.issues||[]).length?'直连可达':'网络正常';
+}
+
+function cleanNetDetail(raw){
+ const s=String(raw||'').replace(/（公共 DNS：[^）]+）/g,'');
+ const parts=s.split('。');
+ if(parts[0]&&parts[0].includes('→')&&parts[0].length>68){
+  const doms=parts[0].split('；');
+  parts[0]=doms.slice(0,2).join('；')+(doms.length>2?` 等 ${doms.length} 个域名`:'');
+ }
+ return parts.join('。');
+}
+
+function renderNetworkStatus(net){
+ const issues=net?.issues||[];
+ if(!issues.length){
+  return net
+   ?'<div class="mc-status-line"><span>直连与 DoH 加密解析</span><small>无 Clash 残留代理 / 无 198.18 污染</small></div>'
+   :'<div class="mc-status-line"><span>扫码前网络自检</span><small>专治 Clash 残留代理或 DNS 500 报错</small></div>';
+ }
+ return '<div class="net-issue-list">'+issues.map(i=>{
+  const clean=cleanNetDetail(i.detail);
+  return `<div class="net-issue-card ${i.level==='warn'?'is-warn':''}" title="${esc(clean)}"><b>${esc(i.title)}</b><p>${esc(clean)}</p></div>`;
+ }).join('')+'</div>';
+}
+
 function renderLogRows(logs,max=30){
  const list=(logs||[]).slice(0,max);
  if(!list.length)return '<div class="empty-state">暂无匹配的日志记录</div>';
@@ -409,9 +438,9 @@ function masterConsolePage(){
  const xhsLabel=check?.loggedIn?('已登录 · '+(check.username||'小红书')):check?.connected?'待扫码登录':'未连接';
  const dy=state.douyin?.lastCheck;
  const dyLabel=dy?.loggedIn?('已登录 · '+(dy.username||'抖音')):dy?.connected?'已打开 · 待扫码':'待扫码登录';
- const net=state.network,netIssues=net?.issues||[];
- const netState=!net?'待体检':net.ok?'网络正常':'发现异常';
- const netSummary=netIssues.length?netIssues.map(i=>`<div class="record-error" style="${i.level==='warn'?'color:var(--amber-ink);background:var(--amber-soft)':''}"><b>${esc(i.title)}</b><br><small>${esc(i.detail||'')}</small></div>`).join(''):'<div class="mc-status-line"><span>直连与 DoH 加密解析</span><small>无 Clash 残留代理 / 无 198.18 污染</small></div>';
+ const net=state.network;
+ const netState=formatNetworkBadge(net);
+ const netSummary=renderNetworkStatus(net);
  const s=state.settings||{},w=state.workflow||{jobs:[]},nf=state.notifications||{enabled:true,desktopNotify:true};
  const paceText=!w.enabled?'自动发布已暂停':(w.maxIntervalSeconds>0?`${w.minIntervalSeconds}–${w.maxIntervalSeconds}s 拟人间隔`:'极速立即发送');
 
@@ -524,6 +553,7 @@ function masterConsolePage(){
   ${pending.length?pending.slice(0,5).map(t=>`<article class="followup-card"><div class="row"><b>${esc(t.reason||'收到客户新回复')}</b>${badge('待跟进')}<small style="margin-left:auto">${esc(name(t.accountId))}</small></div><p class="text-preview">${esc(t.content||'客户已回复，请尽快跟进')}</p><form class="feedback-done row" data-id="${esc(t.id)}"><input name="note" placeholder="记录沟通结果或微信号…"><button class="primary">完成待办</button><button type="button" data-customer="${esc(t.userId)}">客户档案 →</button></form></article>`).join(''):(feedbackRows.length?feedbackRows.map(x=>{const last=(x.replies||[]).at(-1);return `<div class="action-line"><div><b>${esc(x.targetName||'客户')}</b>：${esc(last?.content||x.content||'')} <small>${time(last?.at||x.lastReadAt)}</small></div><button type="button" data-page="feedback">查看对话 →</button></div>`;}).join(''):'<div class="empty-state"><b>暂无待处理的客户追问</b><small>系统每 10 分钟自动巡检已发评论下的新回复，有追问将立刻弹窗并推送到群</small></div>')}
  </section>`;
 
+ const logRate=Number(hub.totals?.logUploadRate??state.logShipping?.successRate??100);
  const displayDevs=devs.length?devs:[{
   deviceId:'local',
   deviceName:state.reporting?.deviceName||'本机总控工作站',
@@ -532,12 +562,13 @@ function masterConsolePage(){
   xhs:{loggedIn:xhsOk,username:check?.username||''},
   douyin:{loggedIn:!!dy?.loggedIn,username:dy?.username||''},
   network:{ok:net?.ok!==false},
+  logUploadRate:Number(state.logShipping?.successRate??100),
   errors24h:0
  }];
  const teamAndLogsCard=master?`<section class="panel spot">
-  <div class="panel-head"><div><h2>🖥️ 团队在线设备与实时日志监控</h2><p>原 8780 数据看板与日志中心已无缝内嵌，一处查看所有电脑状态与报错</p></div><div class="form-actions"><button type="button" data-upload-diagnostics>上传诊断包</button><button type="button" class="primary" data-page="team">团队与日志中心 →</button></div></div>
+  <div class="panel-head"><div><h2>🖥️ 团队在线设备与实时日志监控</h2><p>全团队日志上传成功率 <b>${logRate}%</b> · 自动 TCP 直连兜底防代理劫持</p></div><div class="form-actions"><button type="button" data-upload-diagnostics>上传诊断包</button><button type="button" class="primary" data-page="team">团队与日志中心 →</button></div></div>
   <div class="mc-device-grid">
-   ${displayDevs.slice(0,6).map(d=>`<div class="mc-device-row"><div><b>${esc(d.deviceName||d.hostname||d.deviceId)}</b> <small>${d.hostname?esc(d.hostname)+' · ':''}${d.receivedAt?time(d.receivedAt):'刚刚'}</small></div><div class="mc-device-meta">${badge(d.online?'在线':'离线')}${badge(d.xhs?.loggedIn?'小红书已登':'小红书未登')}${badge(d.douyin?.loggedIn?'抖音已登':'抖音未登')}${d.errors24h?`<span class="state-chip state-danger">24h错误 ${d.errors24h}</span>`:''}</div></div>`).join('')}
+   ${displayDevs.slice(0,6).map(d=>`<div class="mc-device-row"><div><b>${esc(d.deviceName||d.hostname||d.deviceId)}</b> <small>${d.hostname?esc(d.hostname)+' · ':''}${d.receivedAt?time(d.receivedAt):'刚刚'}</small></div><div class="mc-device-meta">${badge(d.online?'在线':'离线')}${badge('日志上传 '+(d.logUploadRate??100)+'%')}${badge(d.xhs?.loggedIn?'小红书已登':'小红书未登')}${badge(d.douyin?.loggedIn?'抖音已登':'抖音未登')}${d.errors24h?`<span class="state-chip state-danger">24h错误 ${d.errors24h}</span>`:''}</div></div>`).join('')}
   </div>
   <div class="subsection-heading" style="display:flex;align-items:center;justify-content:space-between;margin-top:10px"><h3>实时运行日志流（最新 ${(hub.recentLogs||[]).length} 条）</h3><button type="button" class="link" data-page="team">按错误/设备筛选 →</button></div>
   ${renderLogRows(hub.recentLogs||[],16)}
@@ -566,28 +597,31 @@ function teamWorkspace(){
  const totalValuable=Math.max(Number(t.valuable||0),(state.leads||[]).filter(l=>l.analysis?.value==='可跟进').length);
  const lockedCount=Math.max(Number(hub.lockedCount||0),Number(wl.syncedContactedCount||0));
 
+ const teamLogRate=Number(t.logUploadRate??state.logShipping?.successRate??100);
  const kpis=[
-  ['在线团队设备',`${onlineCount} / ${totalDevs}`,'每 30–60 秒自动同步心跳与数据','var(--sage)'],
+  ['在线团队设备',`${onlineCount} / ${totalDevs}`,'每 30 秒自动同步心跳与日志','var(--sage)'],
+  ['日志上传成功率',`${teamLogRate}%`,'原生 Socket 直连兜底 · 断网自动分块补传','var(--sage)'],
   ['团队已核验评论',totalVerified,'各运营电脑平台回读核验汇总','var(--ink)'],
   ['团队收到追问',totalReplies,'评论区客户回问累计汇总','var(--amber)'],
   ['团队高意向买方',totalValuable,'AI 核实原话证据的可跟进买方','var(--rose)'],
-  ['跨电脑防撞客户锁',lockedCount,'A 电脑已评/已领客户 B 电脑自动跳过','var(--sage)'],
-  ['24h 团队错误告警',Number(t.errors24h||0),`24h 警告 ${Number(t.warns24h||0)} 条`,'var(--rose)']
+  ['跨电脑防撞客户锁',lockedCount,`24h 团队错误 ${Number(t.errors24h||0)} 条`,'var(--ink)']
  ];
  const hero='<div class="mc-hero-ribbon">'+kpis.map(([k,v,sub,c])=>`<div class="mc-kpi-card spot" style="--mc-accent:${c}"><div class="mc-kpi-head"><span>${k}</span></div><strong class="mc-kpi-val">${esc(v)}</strong><div class="mc-kpi-sub"><span>${esc(sub)}</span></div></div>`).join('')+'</div>';
 
  const devTable=`<section class="panel spot">
-  <div class="panel-head"><div><h2>🖥️ 团队运营电脑健康与产出矩阵</h2><p>汇总所有接入电脑的小红书/抖音登录状态、Clash/DNS 网络体检、业务产出与 24 小时异常</p></div><div class="form-actions"><button type="button" class="primary" data-flush-all-sync>立即同步本机数据与日志</button><button type="button" data-upload-diagnostics>上传本机诊断包</button></div></div>
-  ${productTable(['设备名 / 主机','状态 / 最近心跳','小红书登录','抖音登录','网络体检','累计核验 / 追问 / 高意向','24h 错误 / 警告'],(devs.length?devs:[{
+  <div class="panel-head"><div><h2>🖥️ 团队运营电脑健康与产出矩阵</h2><p>汇总所有接入电脑的小红书/抖音登录状态、日志上传成功率、Clash/DNS 网络体检与业务产出</p></div><div class="form-actions"><button type="button" class="primary" data-flush-all-sync>立即同步本机数据与日志</button><button type="button" data-upload-diagnostics>上传本机诊断包</button></div></div>
+  ${productTable(['设备名 / 主机','状态 / 最近心跳','日志上传成功率','小红书登录','抖音登录','网络体检','累计核验 / 追问 / 高意向','24h 错误 / 警告'],(devs.length?devs:[{
    deviceId:'local',deviceName:state.reporting?.deviceName||'本机总控工作站',hostname:'本机',version:state.version||'',online:true,receivedAt:new Date().toISOString(),
+   logUploadRate:Number(state.logShipping?.successRate??100),logs24h:(hub.recentLogs||[]).length,
    xhs:state.executor?.lastCheck,douyin:state.douyin?.lastCheck,network:state.network?{ok:state.network.ok,summary:state.network.ok?'网络正常':'发现异常'}:null,
    stats:{verified:totalVerified,replies:totalReplies,valuable:totalValuable},errors24h:0,warns24h:0
   }]).map(d=>`<tr>
    <td><b>${esc(d.deviceName)}</b><br><small>${esc(d.hostname||'—')} · v${esc(d.version||'2.0')}</small></td>
    <td>${badge(d.online?'在线':'离线')}<br><small>${d.receivedAt?time(d.receivedAt):'—'}</small></td>
+   <td>${badge((d.logUploadRate??100)+'% 成功')}<br><small>24h 已传 ${d.logs24h||0} 条</small></td>
    <td>${badge(d.xhs?.loggedIn?'已登录 '+(d.xhs.username||''):'未登录')}${d.xhs?.error?`<div class="record-error">${esc(d.xhs.error)}</div>`:''}</td>
    <td>${badge(d.douyin?.loggedIn?'已登录 '+(d.douyin.username||''):'未登录')}${d.douyin?.error?`<div class="record-error">${esc(d.douyin.error)}</div>`:''}</td>
-   <td>${badge(d.network?.ok===false?'发现异常':d.network?.ok===true?'网络正常':'待体检')}<br><small>${esc(d.network?.summary||'')}</small></td>
+   <td>${badge(d.network?.ok===false?'发现异常':d.network?.ok===true?'直连正常':'待体检')}<br><small>${esc(cleanNetDetail(d.network?.summary||''))}</small></td>
    <td class="cell-mono"><b>${d.stats?.verified??0}</b> 评 / <b>${d.stats?.replies??0}</b> 追问 / <b>${d.stats?.valuable??0}</b> 买方</td>
    <td class="cell-mono">${d.errors24h?`<span class="state-chip state-danger">${d.errors24h} 错误</span>`:badge('0 错误')} <small>/ ${d.warns24h||0} 警告</small></td>
   </tr>`))}
@@ -675,9 +709,9 @@ function accountWorkspace(){
  const loginState=check?(check.loggedIn?'已扫码登录':check.connected?'已连接 · 待扫码':'执行器未连接'):'尚未检查';
  const dy=state.douyin?.lastCheck;
  const dyState=dy?.loggedIn?'已登录':dy?.connected?'已打开 · 待扫码':'未启动';
- const net=state.network,netIssues=net?.issues||[];
- const netState=!net?'待检测':net.ok?'网络正常':'发现异常';
- const netHtml=netIssues.length?netIssues.map(i=>`<div class="record-error" style="${i.level==='warn'?'color:var(--amber-ink);background:var(--amber-soft)':''}"><b>${esc(i.title)}</b><br><small>${esc(i.detail||'')}</small></div>`).join(''):(net?'<small class="field-hint">未发现 Clash 残留代理或 DNS 污染问题</small>':'<small class="field-hint">若开过 Clash/VPN 导致二维码出不来、报 HTTP 500，可点此一键检测并修复</small>');
+ const net=state.network;
+ const netState=formatNetworkBadge(net);
+ const netHtml=renderNetworkStatus(net);
  const wl=state.whitelist||{teamAccounts:[],ignoredUsers:[],syncedAccounts:[],syncedContactedCount:0};
  const syncedTags=(wl.syncedAccounts||[]).map(a=>esc(a.name||a.platformId)).filter(Boolean);
  const wlSection=`<section class="panel spot" style="margin-top:14px"><div class="panel-head"><div><h2>团队防撞车与白名单</h2><p>防止团队账号 1 评完后账号 2 又扫到重复评论，或误评团队自己人的号</p></div>${badge('四重防撞已开启')}</div><p class="field-hint">已自动纳入本机绑定账号 ${state.accounts?.length||0} 个、总控台同步团队账号 ${syncedTags.length} 个（${syncedTags.slice(0,6).join('、')||'连接总控台后自动同步'}）、跨电脑已触达客户锁 ${wl.syncedContactedCount||0} 人。只要目标评论下已出现团队任一账号回复，或总部已锁该客户，系统会自动跳过不重复评论。</p><form id="whitelist-form"><div class="form-grid"><label>团队自有账号白名单（每行或逗号分隔填写昵称或平台 ID，含手机上手动用的小号）<textarea name="teamAccounts" rows="3" placeholder="如：雨泽的日语日常&#10;小葵学日语">${esc((wl.teamAccounts||[]).join('\n'))}</textarea></label><label>免打扰客户白名单（已加微老学员、合作博主等的昵称或 ID，永不触达）<textarea name="ignoredUsers" rows="3" placeholder="如：已报名学员昵称&#10;合作博主ID">${esc((wl.ignoredUsers||[]).join('\n'))}</textarea></label></div><div class="form-actions"><button class="primary">保存防撞车白名单</button></div></form></section>`;

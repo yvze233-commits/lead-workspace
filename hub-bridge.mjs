@@ -222,7 +222,7 @@ export function createHubBridge({root, dataDir, get, put, now}) {
   const d = getDb();
   const since24h = new Date(Date.now() - 86400000).toISOString();
   const logCounts = Object.fromEntries(
-   d.prepare("SELECT deviceId,SUM(level IN ('error','fatal')) errors,SUM(level='warn') warns,MAX(CASE WHEN level IN ('error','fatal') THEN at END) lastErrorAt FROM logs WHERE at>=? GROUP BY deviceId")
+   d.prepare("SELECT deviceId,COUNT(*) totalLogs,SUM(level IN ('error','fatal')) errors,SUM(level='warn') warns,MAX(CASE WHEN level IN ('error','fatal') THEN at END) lastErrorAt FROM logs WHERE at>=? GROUP BY deviceId")
     .all(since24h)
     .map(r => [r.deviceId, r])
   );
@@ -258,8 +258,11 @@ export function createHubBridge({root, dataDir, get, put, now}) {
    const valuable = collections.reduce((n, j) => n + (Number(j.valuable) || 0), 0);
    const errors24h = Number(logCounts[id]?.errors || 0);
    const warns24h = Number(logCounts[id]?.warns || 0);
+   const logs24h = Number(logCounts[id]?.totalLogs || 0);
    const receivedAt = [hb?.receivedAt, dev?.receivedAt].filter(Boolean).sort().at(-1) || '';
    const online = receivedAt ? (Date.now() - Date.parse(receivedAt) < 600000) : false;
+   const logStats = hb?.body?.logStats || null;
+   const logUploadRate = Number.isFinite(Number(logStats?.successRate)) ? Number(logStats.successRate) : (hb || logs24h > 0 ? 100 : 0);
 
    totalComments += comments;
    totalVerified += verified;
@@ -281,6 +284,9 @@ export function createHubBridge({root, dataDir, get, put, now}) {
     revision: dev?.revision || 0,
     errors24h,
     warns24h,
+    logs24h,
+    logUploadRate,
+    logStats,
     lastErrorAt: logCounts[id]?.lastErrorAt || null,
     xhs: hb?.body?.xhs || null,
     douyin: hb?.body?.douyin || null,
@@ -312,6 +318,7 @@ export function createHubBridge({root, dataDir, get, put, now}) {
    enabled: true
   }, null, 2);
 
+  const avgLogRate = devices.length ? Math.round(devices.reduce((acc, x) => acc + (x.logUploadRate ?? 100), 0) / devices.length) : 100;
   return {
    enabled: true,
    isMaster: true,
@@ -327,6 +334,7 @@ export function createHubBridge({root, dataDir, get, put, now}) {
    totals: {
     devicesTotal: devices.length,
     devicesOnline: devices.filter(x => x.online).length,
+    logUploadRate: avgLogRate,
     comments: totalComments,
     verifiedComments: totalVerified,
     dms: totalDms,

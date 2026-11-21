@@ -13,7 +13,7 @@ export function installReporting({all,get,put,now,fetcher=fetch,managedDeploymen
  const defaults={id:'reporting-config',deviceId:randomUUID(),deviceName:'运营电脑',url:'',token:'',enabled:false};
  if(!get(defaults.id))put('config',defaults);
  const managedUrl=new URL('./deployment/client.json',import.meta.url);const managed=managedDeployment&&existsSync(managedUrl)?JSON.parse(readFileSync(managedUrl,'utf8').replace(/^\uFEFF/,'')):null;
- if(managed){const c=get(defaults.id);if(c.url!==managed.url||c.token!==managed.token){put('reporting-baseline',{id:'reporting-baseline',revision:0,data:{}});put('report-state',{id:'reporting-last',hash:'',revision:get('reporting-last')?.revision||0});}put('config',{...c,url:managed.url,token:managed.token,enabled:true});}
+ if(managed){const c=get(defaults.id);if(c.url!==managed.url||c.token!==managed.token){put('reporting-baseline',{id:'reporting-baseline',revision:0,data:{}});put('report-state',{id:'reporting-last',hash:'',revision:get('reporting-last')?.revision||0});}put('config',{...c,url:managed.url,logUrl:managed.logUrl||c.logUrl||'',deviceName:String(managed.deviceName||c.deviceName||'运营电脑').slice(0,100),role:managed.role||c.role||'',token:managed.token,enabled:true});}
  let busy=false;
  const config=()=>get(defaults.id);
  function capture(force=false){
@@ -44,7 +44,7 @@ export function installReporting({all,get,put,now,fetcher=fetch,managedDeploymen
  return {flush,coordination:()=>({...config(),enabled:isCoordEnabled()}),state(){const c=config(),j=get('reporting-outbox');return {reporting:{...c,managed:!!managed,coordinationEnabled:isCoordEnabled(),token:undefined,hasToken:!!c.token,status:j?.status||'尚未上报',sentAt:j?.sentAt,error:j?.error}};},configure(b){
   if(managed)throw Error('总部同步由部署统一管理，无需运营配置');
   if(busy)throw Error('上报中，请稍后修改配置');const c=config(),u=new URL(b.url);
-  const isLocalOrLan=h=>{if(['127.0.0.1','localhost'].includes(h)||h.endsWith('.local'))return true;const p=h.split('.').map(Number);return p.length===4&&p.every(n=>Number.isInteger(n)&&n>=0&&n<=255)&&(p[0]===10||p[0]===127||(p[0]===172&&p[1]>=16&&p[1]<=31)||(p[0]===192&&p[1]===168)||(p[0]===100&&p[1]>=64&&p[1]<=127));};
+  const isLocalOrLan=h=>{if(['127.0.0.1','localhost'].includes(h)||h.endsWith('.local'))return true;const p=h.split('.').map(Number);return p.length===4&&p.every(n=>Number.isInteger(n)&&n>=0&&n<=255);};
   if(u.username||u.password||u.hash||u.search||!(u.protocol==='https:'||(u.protocol==='http:'&&isLocalOrLan(u.hostname))))throw Error('公网接收地址必须使用 HTTPS；本机或局域网/内网组网 IP 允许 HTTP');
   const token=String(b.token||c.token);if(!token)throw Error('需要设备凭证');
   put('config',{...c,url:u.href,token,deviceName:String(b.deviceName||c.deviceName).slice(0,100),enabled:b.enabled===true,coordinationEnabled:b.coordinationEnabled===true});

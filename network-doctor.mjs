@@ -175,8 +175,9 @@ export async function diagnoseNetwork({platforms = ['xhs', 'douyin'], fetcher = 
   issues.push({code: 'STALE_SYSTEM_PROXY', level: 'error', fix: 'auto', title: '系统代理指向的端口已关闭（Clash 等代理软件退出后残留）',
    detail: `系统代理仍开启并指向 ${proxy.server}，但该端口无人监听，浏览器所有网页都会加载失败，二维码页面因此报 500/超时。`});
  } else if (proxy.enabled && proxyAlive && localTargets.length) {
-  issues.push({code: 'PROXY_RUNNING', level: 'warn', fix: 'manual', title: '代理软件正在接管系统代理',
-   detail: `系统代理 ${proxy.server} 正在运行${processes.length ? '（' + processes.join('、') + '）' : ''}。若使用「全局模式」，小红书/抖音会走海外节点导致二维码加载失败或账号风控。请切到「规则模式」并确保 xiaohongshu.com、xhscdn.com、douyin.com 直连，或直接退出代理软件。抖音浏览器已自动绕过本机代理。`});
+  const procLabel = processes.length ? `（${processes.slice(0, 2).join(' / ')}${processes.length > 2 ? ' 等' : ''}）` : '';
+  issues.push({code: 'PROXY_RUNNING', level: 'warn', fix: 'manual', title: '本机代理运行中 · 建议保持规则模式',
+   detail: `系统代理 ${proxy.server}${procLabel} 正在运行。请勿开「全局模式」，确保小红书/抖音域名走直连（抖音浏览器已自动绕过本机代理）。`});
  }
  const pacTarget = proxy.pac ? parseUrlHostPort(proxy.pac) : null;
  if (pacTarget && isLocalHost(pacTarget.host) && !(await tcpAlive(pacTarget.host, pacTarget.port))) {
@@ -223,11 +224,12 @@ export async function diagnoseNetwork({platforms = ['xhs', 'douyin'], fetcher = 
   const reachable = Object.values(reach).every(r => r.ok);
   // 代理软件 TUN 模式运行中且平台能打开：假 IP 属于正常工作状态，只提示不报错
   const tunWorking = fakeOnly && processes.length > 0 && reachable;
+  const sampleDomains = polluted.slice(0, 2).map(([h, r]) => `${h} → ${r.system[0] || r.systemError || '无结果'}`).join('；') + (polluted.length > 2 ? ` 等 ${polluted.length} 个域名` : '');
   issues.push({code: tunWorking ? 'DNS_FAKE_IP_ACTIVE' : 'DNS_POLLUTED', level: tunWorking ? 'warn' : 'error', fix: tunWorking ? 'manual' : 'auto',
-   title: tunWorking ? '代理软件 TUN 模式正在接管域名解析（198.18.x.x）' : fakeOnly ? '域名被解析到 Clash 假 IP（198.18.x.x），代理已失效' : '本机 DNS 无法解析平台域名',
-   detail: polluted.map(([h, r]) => `${h} → ${r.system.join(',') || r.systemError || '无结果'}（公共 DNS：${r.doh.join(',') || r.dohError}）`).join('；') +
-    (tunWorking ? '。当前能访问，但一旦代理软件退出/切节点/开全局，二维码就会加载失败。建议扫码登录期间关闭 TUN 模式，或把 xiaohongshu.com、xhscdn.com、douyin.com、douyinstatic.com 加入直连规则。'
-     : '。将自动刷新 DNS 缓存；若仍异常请右键「以管理员身份运行」修复网络.cmd。')});
+   title: tunWorking ? '代理 TUN 模式接管解析（198.18.x.x · 当前可达）' : fakeOnly ? '域名被解析到 Clash 假 IP（198.18.x.x），代理已失效' : '本机 DNS 无法解析平台域名',
+   detail: sampleDomains +
+    (tunWorking ? '。当前直连正常；若扫码异常，请关闭 TUN 模式或点下方一键修复。'
+     : '。请点击「一键修复代理与 DNS」刷新缓存，或右键管理员运行「修复网络.cmd」。')});
  }
 
  for (const [p, r] of Object.entries(reach)) {
@@ -297,10 +299,14 @@ export async function repairNetwork({root, report, fetcher = fetch} = {}) {
   // 通知 WinINet 立即刷新代理设置（否则部分已打开的程序要重启才生效）
   await ps("$s='[DllImport(\"wininet.dll\")]public static extern bool InternetSetOption(IntPtr h,int o,IntPtr b,int l);';$t=Add-Type -MemberDefinition $s -Name W -Namespace N -PassThru;[void]$t::InternetSetOption(0,39,0,0);[void]$t::InternetSetOption(0,37,0,0)");
  }
- // DNS 缓存刷新无需管理员权限，任何 DNS 相关问题都先执行
- if (codes.has('DNS_POLLUTED') || codes.has('ADAPTER_DNS_HIJACKED') || codes.has('STALE_SYSTEM_PROXY')) {
+ // DNS 缓存刷新无需管理员权限，任何 DNS 相关问题或用户主动点击修复都执行
+ if (codes.has('DNS_POLLUTED') || codes.has('DNS_FAKE_IP_ACTIVE') || codes.has('ADAPTER_DNS_HIJACKED') || codes.has('STALE_SYSTEM_PROXY') || codes.has('PROXY_RUNNING')) {
   const r = await run('ipconfig.exe', ['/flushdns']);
   actions.push({action: '刷新系统 DNS 缓存', ok: r.ok});
+  if (root) {
+   const dohOk = enableProfileSecureDns(path.join(root, 'data', 'douyin-profile'));
+   if (dohOk) actions.push({action: '已为内置浏览器启用阿里/腾讯 DoH 安全 DNS（绕过 198.18 污染）', ok: true});
+  }
  }
  const after = actions.length ? await diagnoseNetwork({fetcher}) : current;
  return {actions, report: after, needsAdmin: after.issues.some(i => i.fix === 'admin')};

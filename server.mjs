@@ -130,9 +130,10 @@ const logShipper=installLogShipper({root,dataDir:dir,get,put,now,version:package
   reporting:{status:get('reporting-outbox')?.status||'',error:get('reporting-outbox')?.error||''}
  };}});
 if(process.env.NODE_ENV!=='test'){
- setInterval(()=>logShipper.flush().catch(()=>{}),60000).unref();
+ setTimeout(()=>{reporting.flush().catch(()=>{});logShipper.flush({force:true}).catch(()=>{});},3500).unref();
+ setInterval(()=>logShipper.flush().catch(()=>{}),30000).unref();
  // 启动后做一次网络体检（结果进日志与心跳，管理员可远程看到哪台电脑网络有问题）
- setTimeout(()=>networkDoctor.diagnose().catch(e=>logger.warn('network','网络体检失败：'+e.message)),5000).unref();
+ setTimeout(()=>networkDoctor.diagnose().then(()=>logShipper.flush({force:true})).catch(e=>logger.warn('network','网络体检失败：'+e.message)),5000).unref();
  setInterval(()=>networkDoctor.diagnose({force:true}).catch(()=>{}),30*60000).unref();
  logger.info('server','工作台启动 v'+packageInfo.version);
 }
