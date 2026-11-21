@@ -23,6 +23,7 @@ import {installCollector} from './collector.mjs';
 import {installNotifier} from './notifier.mjs';
 import {installHotPosts} from './hot-posts.mjs';
 import {getWhitelistConfig,getTeamRoster,parseWhitelistInput,isWhitelistedUser} from './whitelist.mjs';
+import {createHubBridge} from './hub-bridge.mjs';
 import {createLogger} from './logger.mjs';
 import {createNetworkDoctor,summarizeDiagnosis} from './network-doctor.mjs';
 import {installLogShipper} from './log-shipper.mjs';
@@ -53,6 +54,7 @@ function auditChange(kind,prev,x){
 }
 const put=(kind,x)=>{const prev=watchedKinds.has(kind)?get(x.id):null;db.prepare('INSERT INTO records VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body').run(x.id,kind,JSON.stringify(x));if(watchedKinds.has(kind))auditChange(kind,prev,x);return x};
 db.exec('CREATE INDEX IF NOT EXISTS records_kind ON records(kind)');
+const hubBridge=createHubBridge({root,dataDir:dir,get,put,now:()=>new Date().toISOString()});
 if(process.env.NODE_ENV!=='test')bootstrapConfig({root,get,put});
 const startedAt=new Date().toISOString();
 function health(){let backups=[];try{backups=readdirSync(path.join(dir,'backups')).filter(f=>f.endsWith('.db')).sort().map(f=>({name:f,bytes:statSync(path.join(dir,'backups',f)).size}));}catch{}return {startedAt,uptimeSeconds:Math.floor(process.uptime()),backups,queues:{analysis:all('analysis-job').reduce((a,j)=>(a[j.status]=(a[j.status]||0)+1,a),{}),collections:all('collection').filter(j=>j.status==='运行中').length,followups:all('followup').filter(j=>j.status==='待处理').length},capabilities:{accountHistory:false,privateMessages:false,trackedComments:true,incrementalSync:true}};}
@@ -194,6 +196,12 @@ async function route(method,url,b,{automatic:automaticComment=false,commentAccou
   logger.info('server','已更新团队防撞车与白名单配置',{teamAccounts:cfg.teamAccounts.length,ignoredUsers:cfg.ignoredUsers.length});
   return cfg;
  }
+ if(method==='POST'&&url==='/api/hub/shared-config'){
+  const cfg=hubBridge.saveSharedConfig(b);
+  logger.info('server','总控台已更新并下发全团队共享配置',{teamAccounts:cfg.teamAccounts.length,ignoredUsers:cfg.ignoredUsers.length,peerKeywords:cfg.peerKeywords.length,hasWebhook:!!cfg.webhookUrl});
+  return cfg;
+ }
+ if(method==='POST'&&url==='/api/hub/logs')return {logs:hubBridge.queryLogs(b)};
  if(method==='GET'&&url==='/api/network/diagnose')return networkDoctor.diagnose({force:true});
  if(method==='POST'&&url==='/api/network/diagnose')return networkDoctor.diagnose({force:true});
  if(method==='POST'&&url==='/api/network/repair')return networkDoctor.repair();
@@ -244,7 +252,7 @@ async function route(method,url,b,{automatic:automaticComment=false,commentAccou
  if(method==='POST'&&url==='/api/collection-plan'){must(typeof b.goal==='string'&&b.goal.trim()&&b.goal.length<=2000,'请输入不超过2000字的目标');const result=await ai('plan',{goal:b.goal,capabilities});let parsed;try{parsed=JSON.parse(result.content.replace(/^```(?:json)?\s*|\s*```$/g,''))}catch{throw Error('AI计划格式错误，请重试')}const plan={...validatePlan(parsed),includeAuthors:false};put('plan',{id:randomUUID(),...plan,model:result.model,at:result.at});return {plan,capabilities}}
  if(method==='POST'&&(url==='/api/collect'||url==='/api/collect-stop'||url==='/api/collect-resume'||url==='/api/tikhub/config'||url==='/api/collector/config'))return collector.route(url,b);
 if(method==='GET'&&url==='/api/health')return {app:'tikhub-leads',version:packageInfo.version,workspace:root};
-if(method==='GET'&&url==='/api/state'){const s=settings();feedback.sync();return {version:packageInfo.version,...campaigns.state(),health:health(),...feedback.state(),...schedules.state(),...workflow.state(),...automation.state(),...reporting.state(),customers:customers.state(),...executor.state(),...douyin.state(),...logShipper.state(),...notifier.state(),...hotPosts.state(),network:networkDoctor.last(),whitelist:{...getWhitelistConfig(get),syncedAccounts:getTeamRoster(get).accounts,syncedContactedCount:getTeamRoster(get).contactedUserIds.length,sharedConfig:getTeamRoster(get).sharedConfig||{}},...collector.state(),analysisConfig:analysisQueue.configuration(),analysisJobs:analysisQueue.state(),analysisHistory:all('analysis-history'),metrics:metrics({leads:all('lead'),events:all('event'),accounts:all('account'),executions:all('execution')}),leads:all('lead'),accounts:all('account'),tasks:all('task'),events:all('event'),calls:all('calls'),settings:{...s,apiKey:undefined,hasKey:!!s.apiKey}}}
+if(method==='GET'&&url==='/api/state'){const s=settings();feedback.sync();return {version:packageInfo.version,...campaigns.state(),health:health(),...feedback.state(),...schedules.state(),...workflow.state(),...automation.state(),...reporting.state(),customers:customers.state(),...executor.state(),...douyin.state(),...logShipper.state(),...notifier.state(),...hotPosts.state(),hub:hubBridge.state(),network:networkDoctor.last(),whitelist:{...getWhitelistConfig(get),syncedAccounts:getTeamRoster(get).accounts,syncedContactedCount:getTeamRoster(get).contactedUserIds.length,sharedConfig:getTeamRoster(get).sharedConfig||{}},...collector.state(),analysisConfig:analysisQueue.configuration(),analysisJobs:analysisQueue.state(),analysisHistory:all('analysis-history'),metrics:metrics({leads:all('lead'),events:all('event'),accounts:all('account'),executions:all('execution')}),leads:all('lead'),accounts:all('account'),tasks:all('task'),events:all('event'),calls:all('calls'),settings:{...s,apiKey:undefined,hasKey:!!s.apiKey}}}
  if(method==='POST'&&url==='/api/settings'){const old=settings();must(typeof b.baseUrl==='string'&&typeof b.model==='string','缺少模型配置');const u=new URL(b.baseUrl);must(['http:','https:'].includes(u.protocol),'接口地址无效');put('settings',{id:'settings',baseUrl:b.baseUrl,model:b.model,business:String(b.business||''),apiKey:b.clearKey?'':b.apiKey||old.apiKey});return {ok:true}}
  if(method==='POST'&&url==='/api/leads'){const rows=Array.isArray(b)?b:[b];must(rows.length<=500,'每批最多 500 条');for(const x of rows)must(x.userId&&x.content&&x.sourceId,'每条线索需要用户ID、来源ID和原文');let added=0;for(const x of rows){if(all('lead').some(l=>l.sourceId===String(x.sourceId)))continue;put('lead',{id:randomUUID(),userId:String(x.userId),name:String(x.name||x.userId),sourceId:String(x.sourceId),content:String(x.content),context:String(x.context||''),url:String(x.url||''),createdAt:now(),status:'待处理',analysis:null});added++}return {added}}
  if(method==='POST'&&url==='/api/accounts'){must(b.operator&&b.platformId,'请填写运营和平台账号ID');must(!all('account').some(x=>x.platformId===b.platformId),'该账号已登记');return put('account',{id:randomUUID(),operator:b.operator,platformId:b.platformId,name:b.name||b.platformId,status:'已登记 · 登录待验证'})}

@@ -1,0 +1,289 @@
+import {DatabaseSync} from 'node:sqlite';
+import {existsSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
+import {randomBytes} from 'node:crypto';
+import {hostname as osHostname, networkInterfaces} from 'node:os';
+import path from 'node:path';
+
+function cleanJson(raw) {
+ return JSON.parse(String(raw || '{}').replace(/^\uFEFF/, ''));
+}
+
+export function detectLanIps() {
+ const nets = Object.values(networkInterfaces()).flat().filter(Boolean);
+ const ips = nets
+  .filter(x => x.family === 'IPv4' && !x.internal && !x.address.startsWith('198.18.') && !x.address.startsWith('169.254.'))
+  .map(x => x.address);
+ // 优先排列常见局域网网段
+ ips.sort((a, b) => {
+  const score = ip => ip.startsWith('192.168.') ? 0 : ip.startsWith('10.') ? 1 : /^172\.(1[6-9]|2\d|3[01])\./.test(ip) ? 2 : 3;
+  return score(a) - score(b);
+ });
+ return [...new Set(ips)];
+}
+
+export function ensureLocalHubSetup(root, {hubPort = Number(process.env.HUB_PORT || 8780)} = {}) {
+ const hubDir = process.env.HUB_DATA_DIR || path.join(root, 'hub-data');
+ mkdirSync(hubDir, {recursive: true});
+ const devicesFile = path.join(hubDir, 'devices.json');
+ let creds = {};
+ if (existsSync(devicesFile)) {
+  try {creds = cleanJson(readFileSync(devicesFile, 'utf8'));} catch {}
+ }
+ if (!creds._deployment || typeof creds._deployment !== 'string' || creds._deployment.length < 12) {
+  creds._deployment = randomBytes(24).toString('hex');
+  writeFileSync(devicesFile, JSON.stringify(creds, null, 2));
+ }
+ const deployDir = path.join(root, 'deployment');
+ const clientFile = path.join(deployDir, 'client.json');
+ if (!existsSync(clientFile)) {
+  mkdirSync(deployDir, {recursive: true});
+  const hostName = osHostname() || '总控主机';
+  writeFileSync(clientFile, JSON.stringify({
+   deviceName: hostName + '-主控机',
+   url: `http://127.0.0.1:${hubPort}/api/ingest`,
+   logUrl: `http://127.0.0.1:${hubPort}/api/logs`,
+   token: creds._deployment,
+   enabled: true
+  }, null, 2));
+ }
+ return {hubDir, token: creds._deployment, hubPort};
+}
+
+function readLocalAppLogs(dataDir, limit = 80) {
+ const file = path.join(dataDir, 'logs', 'app.log');
+ if (!existsSync(file)) return [];
+ try {
+  const lines = readFileSync(file, 'utf8').trim().split(/\r?\n/).filter(Boolean).slice(-limit);
+  return lines.map((line, idx) => {
+   try {
+    const j = JSON.parse(line);
+    return {
+     id: 'local-' + idx,
+     deviceId: 'local',
+     deviceName: osHostname() || '本机',
+     at: j.at || new Date().toISOString(),
+     level: j.level || 'info',
+     source: j.source || 'server',
+     msg: j.msg || line,
+     extra: j.extra
+    };
+   } catch {
+    return {id: 'local-' + idx, deviceId: 'local', deviceName: osHostname() || '本机', at: new Date().toISOString(), level: 'info', source: 'server', msg: line};
+   }
+  }).reverse();
+ } catch {
+  return [];
+ }
+}
+
+export function createHubBridge({root, dataDir, get, put, now}) {
+ const isTest = process.env.NODE_ENV === 'test';
+ const hubPort = Number(process.env.HUB_PORT || 8780);
+ const hubDir = process.env.HUB_DATA_DIR || (isTest ? path.join(dataDir, 'hub-data') : path.join(root, 'hub-data'));
+ mkdirSync(hubDir, {recursive: true});
+ let token = '';
+ if (!isTest) {
+  token = ensureLocalHubSetup(root, {hubPort}).token;
+ } else {
+  const f = path.join(hubDir, 'devices.json');
+  if (existsSync(f)) {
+   try {token = cleanJson(readFileSync(f, 'utf8'))._deployment || '';} catch {}
+  }
+ }
+
+ const dbPath = path.join(hubDir, 'hub.db');
+ const db = new DatabaseSync(dbPath);
+ try {db.exec('PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;');} catch {}
+ db.exec('CREATE TABLE IF NOT EXISTS devices(id TEXT PRIMARY KEY,revision INTEGER,body TEXT,receivedAt TEXT)');
+ db.exec('CREATE TABLE IF NOT EXISTS customer_owners(userId TEXT PRIMARY KEY,deviceId TEXT NOT NULL,operationId TEXT NOT NULL,accountId TEXT,state TEXT NOT NULL,updatedAt TEXT NOT NULL)');
+ db.exec('CREATE TABLE IF NOT EXISTS shared_config(id TEXT PRIMARY KEY,body TEXT NOT NULL)');
+ db.exec('CREATE TABLE IF NOT EXISTS logs(id INTEGER PRIMARY KEY AUTOINCREMENT,deviceId TEXT NOT NULL,deviceName TEXT,at TEXT NOT NULL,receivedAt TEXT NOT NULL,level TEXT,source TEXT,msg TEXT,extra TEXT)');
+ db.exec('CREATE INDEX IF NOT EXISTS logs_device_at ON logs(deviceId,at)');
+ db.exec('CREATE INDEX IF NOT EXISTS logs_level_at ON logs(level,at)');
+ db.exec('CREATE TABLE IF NOT EXISTS heartbeats(deviceId TEXT PRIMARY KEY,deviceName TEXT,version TEXT,hostname TEXT,receivedAt TEXT NOT NULL,body TEXT)');
+ db.exec('CREATE TABLE IF NOT EXISTS diagnostics(id INTEGER PRIMARY KEY AUTOINCREMENT,deviceId TEXT NOT NULL,deviceName TEXT,receivedAt TEXT NOT NULL,body TEXT)');
+
+ function readSharedConfig() {
+  const r = db.prepare("SELECT body FROM shared_config WHERE id='global'").get();
+  const c = r ? JSON.parse(r.body) : {};
+  return {
+   teamAccounts: Array.isArray(c.teamAccounts) ? c.teamAccounts : [],
+   ignoredUsers: Array.isArray(c.ignoredUsers) ? c.ignoredUsers : [],
+   peerKeywords: Array.isArray(c.peerKeywords) ? c.peerKeywords : [],
+   webhookUrl: String(c.webhookUrl || ''),
+   updatedAt: c.updatedAt || ''
+  };
+ }
+
+ function saveSharedConfig(b = {}) {
+  const split = v => (Array.isArray(v) ? v : String(v || '').split(/[\r\n,，;；、]+/)).map(x => String(x || '').trim().slice(0, 120)).filter(Boolean).slice(0, 1000);
+  const webhookUrl = String(b.webhookUrl || '').trim().slice(0, 500);
+  if (webhookUrl && !/^https?:\/\//i.test(webhookUrl)) throw Error('Webhook 地址无效，需以 http:// 或 https:// 开头');
+  const cfg = {
+   teamAccounts: [...new Set(split(b.teamAccounts))],
+   ignoredUsers: [...new Set(split(b.ignoredUsers))],
+   peerKeywords: [...new Set(split(b.peerKeywords))],
+   webhookUrl,
+   updatedAt: now()
+  };
+  db.prepare("INSERT OR REPLACE INTO shared_config VALUES('global',?)").run(JSON.stringify(cfg));
+  // 立即同步到本机 team-roster，无需等待下一轮心跳
+  const currentRoster = get('team-roster') || {id: 'team-roster', accounts: [], contactedUserIds: [], contactedCommentIds: []};
+  put('config', {...currentRoster, id: 'team-roster', sharedConfig: cfg, updatedAt: cfg.updatedAt});
+  return cfg;
+ }
+
+ function queryLogs(params = {}) {
+  const where = [], args = [];
+  if (params.device) {where.push('deviceId=?'); args.push(String(params.device));}
+  if (params.level) {
+   const lv = String(params.level);
+   const levels = lv === 'error' ? ['error', 'fatal'] : lv === 'warn' ? ['warn', 'error', 'fatal'] : [lv];
+   where.push('level IN (' + levels.map(() => '?').join(',') + ')');
+   args.push(...levels);
+  }
+  if (params.source) {where.push('source=?'); args.push(String(params.source));}
+  const rangeMs = Number(params.rangeMs) || 86400000;
+  if (rangeMs > 0) {
+   where.push('at>=?');
+   args.push(new Date(Date.now() - rangeMs).toISOString());
+  }
+  if (params.q && String(params.q).trim()) {
+   const q = '%' + String(params.q).trim() + '%';
+   where.push('(msg LIKE ? OR extra LIKE ? OR deviceName LIKE ?)');
+   args.push(q, q, q);
+  }
+  const limit = Math.min(500, Math.max(1, Number(params.limit) || 120));
+  const rows = db.prepare('SELECT id,deviceId,deviceName,at,receivedAt,level,source,msg,extra FROM logs' + (where.length ? ' WHERE ' + where.join(' AND ') : '') + ' ORDER BY at DESC,id DESC LIMIT ' + limit).all(...args).map(r => ({
+   ...r,
+   extra: r.extra ? JSON.parse(r.extra) : undefined
+  }));
+  if (!rows.length && !params.device && !params.level && !params.source && !params.q) {
+   return readLocalAppLogs(dataDir, Math.min(limit, 80));
+  }
+  return rows;
+ }
+
+ function state() {
+  const since24h = new Date(Date.now() - 86400000).toISOString();
+  const logCounts = Object.fromEntries(
+   db.prepare("SELECT deviceId,SUM(level IN ('error','fatal')) errors,SUM(level='warn') warns,MAX(CASE WHEN level IN ('error','fatal') THEN at END) lastErrorAt FROM logs WHERE at>=? GROUP BY deviceId")
+    .all(since24h)
+    .map(r => [r.deviceId, r])
+  );
+  const hbMap = new Map();
+  for (const r of db.prepare('SELECT * FROM heartbeats ORDER BY receivedAt DESC').all()) {
+   let body = {};
+   try {body = JSON.parse(r.body || '{}');} catch {}
+   hbMap.set(r.deviceId, {...r, body});
+  }
+  const devMap = new Map();
+  for (const r of db.prepare('SELECT id,revision,body,receivedAt FROM devices ORDER BY receivedAt DESC').all()) {
+   let parsed = {};
+   try {parsed = JSON.parse(r.body || '{}');} catch {}
+   devMap.set(r.id, {deviceId: r.id, revision: r.revision, receivedAt: r.receivedAt, payload: parsed});
+  }
+  const allIds = new Set([...hbMap.keys(), ...devMap.keys()]);
+  const devices = [];
+  let totalComments = 0, totalVerified = 0, totalDms = 0, totalReplies = 0, totalAdded = 0, totalValuable = 0, totalRequests = 0, totalErrors24h = 0, totalWarns24h = 0;
+
+  for (const id of allIds) {
+   const hb = hbMap.get(id);
+   const dev = devMap.get(id);
+   const data = dev?.payload?.data || {};
+   const events = Array.isArray(data.events) ? data.events : [];
+   const collections = Array.isArray(data.collections) ? data.collections : [];
+   const accounts = Array.isArray(data.accounts) ? data.accounts : [];
+   const comments = events.filter(e => e.action === '评论成功').length;
+   const verified = events.filter(e => e.action === '评论成功' && e.source === '平台核验').length;
+   const dms = events.filter(e => e.action === '私信成功').length;
+   const replies = events.filter(e => e.action === '收到回复').length;
+   const requests = collections.reduce((n, j) => n + (Number(j.requests) || 0), 0);
+   const added = collections.reduce((n, j) => n + (Number(j.added) || 0), 0);
+   const valuable = collections.reduce((n, j) => n + (Number(j.valuable) || 0), 0);
+   const errors24h = Number(logCounts[id]?.errors || 0);
+   const warns24h = Number(logCounts[id]?.warns || 0);
+   const receivedAt = [hb?.receivedAt, dev?.receivedAt].filter(Boolean).sort().at(-1) || '';
+   const online = receivedAt ? (Date.now() - Date.parse(receivedAt) < 600000) : false;
+
+   totalComments += comments;
+   totalVerified += verified;
+   totalDms += dms;
+   totalReplies += replies;
+   totalAdded += added;
+   totalValuable += valuable;
+   totalRequests += requests;
+   totalErrors24h += errors24h;
+   totalWarns24h += warns24h;
+
+   devices.push({
+    deviceId: id,
+    deviceName: hb?.deviceName || dev?.payload?.deviceName || id.slice(0, 8),
+    hostname: hb?.hostname || '',
+    version: hb?.version || '',
+    receivedAt,
+    online,
+    revision: dev?.revision || 0,
+    errors24h,
+    warns24h,
+    lastErrorAt: logCounts[id]?.lastErrorAt || null,
+    xhs: hb?.body?.xhs || null,
+    douyin: hb?.body?.douyin || null,
+    network: hb?.body?.network || null,
+    workflow: hb?.body?.workflow || null,
+    queues: hb?.body?.queues || null,
+    accounts: accounts.map(a => ({name: a.name, operator: a.operator, platform: a.platform || 'xhs', status: a.status})),
+    stats: {comments, verified, dms, replies, requests, added, valuable}
+   });
+  }
+
+  devices.sort((a, b) => Number(b.online) - Number(a.online) || String(b.receivedAt).localeCompare(String(a.receivedAt)));
+
+  const diagnostics = db.prepare('SELECT id,deviceId,deviceName,receivedAt,body FROM diagnostics ORDER BY id DESC LIMIT 10').all().map(r => {
+   let body = {};
+   try {body = JSON.parse(r.body || '{}');} catch {}
+   return {id: r.id, deviceId: r.deviceId, deviceName: r.deviceName, receivedAt: r.receivedAt, note: body.note || '', network: body.network, recentFailures: body.recentFailures || []};
+  });
+
+  const lockedCount = db.prepare('SELECT COUNT(*) c FROM customer_owners').get()?.c || 0;
+  const lanIps = detectLanIps();
+  const primaryHost = lanIps[0] || '127.0.0.1';
+  const clientConfigTemplate = JSON.stringify({
+   deviceName: '运营分机-请改名',
+   url: `http://${primaryHost}:${hubPort}/api/ingest`,
+   logUrl: `http://${primaryHost}:${hubPort}/api/logs`,
+   token: token || '请填入hub-data/devices.json中的_deployment密钥',
+   enabled: true
+  }, null, 2);
+
+  return {
+   enabled: true,
+   port: hubPort,
+   lanIps,
+   primaryHost,
+   ingestUrl: `http://${primaryHost}:${hubPort}/api/ingest`,
+   logUrl: `http://${primaryHost}:${hubPort}/api/logs`,
+   clientConfigTemplate,
+   lockedCount,
+   devices,
+   totals: {
+    devicesTotal: devices.length,
+    devicesOnline: devices.filter(d => d.online).length,
+    comments: totalComments,
+    verifiedComments: totalVerified,
+    dms: totalDms,
+    replies: totalReplies,
+    added: totalAdded,
+    valuable: totalValuable,
+    requests: totalRequests,
+    errors24h: totalErrors24h,
+    warns24h: totalWarns24h
+   },
+   sharedConfig: readSharedConfig(),
+   recentLogs: queryLogs({limit: 60}),
+   diagnostics
+  };
+ }
+
+ return {state, queryLogs, saveSharedConfig, readSharedConfig};
+}

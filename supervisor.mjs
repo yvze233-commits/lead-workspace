@@ -1,4 +1,5 @@
 import {maintainWorkspace} from './maintenance.mjs';
+import {ensureLocalHubSetup} from './hub-bridge.mjs';
 import {spawn} from 'node:child_process';
 import {startBundledExecutor} from './bundled-executor.mjs';
 import {DatabaseSync} from 'node:sqlite';
@@ -12,7 +13,7 @@ const data = path.join(root, 'data');
 const backupDir = path.join(data, 'backups');
 const pidFile = path.join(data, 'supervisor.json');
 const startup = new AbortController();
-let child, bundled, starting, restartTimer, stopping = false;
+let child, hubChild, bundled, starting, restartTimer, stopping = false;
 mkdirSync(backupDir, {recursive: true});
 
 // Claim the launcher before downloads or health checks to prevent concurrent starts.
@@ -53,6 +54,7 @@ async function stop(code = 0) {
  startup.abort();
  clearTimeout(restartTimer);
  child?.kill();
+ hubChild?.kill();
  await starting?.catch(() => {});
  await bundled?.stop();
  process.exit(code);
@@ -114,6 +116,26 @@ function startServer() {
  });
 }
 
+async function ensureHubProcess() {
+ if (process.env.LEAD_NO_HUB === '1' || stopping) return;
+ const hubPort = Number(process.env.HUB_PORT || 8780);
+ ensureLocalHubSetup(root, {hubPort});
+ try {
+  const r = await fetch('http://127.0.0.1:' + hubPort + '/api/dashboard', {signal: AbortSignal.timeout(1000)});
+  if (r.ok || r.status === 403) return;
+ } catch {}
+ const lanEnabled = process.env.LEAD_LAN === '1';
+ const hubHost = process.env.HUB_HOST || (lanEnabled ? '0.0.0.0' : '127.0.0.1');
+ hubChild = spawn(process.execPath, [path.join(root, 'hub.mjs')], {
+  cwd: root, stdio: 'inherit', windowsHide: true,
+  env: {...process.env, HUB_HOST: hubHost, HUB_PORT: String(hubPort)}
+ });
+ hubChild.once('exit', () => {
+  hubChild = null;
+  if (!stopping) setTimeout(() => ensureHubProcess().catch(() => {}), 5000).unref();
+ });
+}
+
 try {
  let health;
  try {
@@ -122,6 +144,7 @@ try {
  } catch {}
  if (health?.app === 'tikhub-leads')throw Error('工作台端口上已有实例，请先停止原工作台。');
  maintainWorkspace(root);
+ await ensureHubProcess();
  starting = startBundledExecutor(root, {autoDownload: true, allowFallbackPort: !process.env.LEAD_EXECUTOR_PORT, signal: startup.signal});
  bundled = await starting;
  if (!stopping) {

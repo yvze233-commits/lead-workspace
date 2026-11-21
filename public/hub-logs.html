@@ -1,16 +1,40 @@
-<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>团队日志中心</title>
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>线索站 · 团队日志中心</title>
 <style>
-body{margin:0;background:#f5f6f4;color:#243d32;font:13px/1.6 'Segoe UI','Microsoft YaHei',sans-serif}main{max-width:1500px;margin:24px auto;padding:0 20px}
-h1{margin:0 0 4px}p,small{color:#6b7c71}section{background:#fff;border:1px solid #e0e8df;border-radius:9px;margin:14px 0;padding:16px;overflow:auto}
-table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:7px 9px;border-bottom:1px solid #edf0eb;vertical-align:top}th{background:#fafbf9;position:sticky;top:0}
-button,input,select{padding:6px 8px;border:1px solid #d5dfd2;border-radius:5px;background:#fff;color:#365c43}.bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-.lv{font-weight:600;border-radius:4px;padding:1px 6px}.fatal,.error{background:#fde8e8;color:#b42318}.warn{background:#fff4dc;color:#9a6700}.info{background:#eef5f0;color:#3d6b4f}
-.msg{white-space:pre-wrap;word-break:break-all;max-width:900px;font-family:Consolas,monospace;font-size:12px}.ok{color:#2e7d4f}.bad{color:#b42318}.dim{color:#98a59c}
-details summary{cursor:pointer;color:#167568}pre{white-space:pre-wrap;word-break:break-all;background:#fafbf9;padding:8px;border-radius:6px;max-height:300px;overflow:auto}
+:root{--bg:#f2f0eb;--card:#fbfaf7;--soft:#ebe8e0;--ink:#141413;--muted:#686662;--line:rgba(20,20,19,0.1);--rose:#c93b40;--rose-soft:rgba(201,59,64,0.12);--sage:#1b6e49;--sage-soft:rgba(27,110,73,0.12);--amber:#9a5b13;--amber-soft:rgba(154,91,19,0.14)}
+@media (prefers-color-scheme:dark){:root{--bg:#0e0e10;--card:#17171a;--soft:#1f1f24;--ink:#f4f3ef;--muted:#9b9a95;--line:rgba(255,255,255,0.1);--rose:#e0464a;--rose-soft:rgba(224,70,74,0.18);--sage:#28a86b;--sage-soft:rgba(40,168,107,0.18);--amber:#e09b3e;--amber-soft:rgba(224,155,62,0.18)}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:13px/1.6 -apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif}
+main{max-width:1440px;margin:24px auto;padding:0 20px 48px}
+.top-bridge{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;padding:14px 20px;border-radius:14px;background:var(--card);border:1px solid var(--line);margin-bottom:16px}
+.btn{display:inline-flex;align-items:center;gap:6px;height:34px;padding:0 14px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);font-weight:550;text-decoration:none;cursor:pointer}
+.btn-primary{background:var(--rose);border-color:var(--rose);color:#fff}
+h1,h2{margin:0 0 6px}p,small{color:var(--muted);margin:2px 0}
+section{background:var(--card);border:1px solid var(--line);border-radius:14px;margin:14px 0;padding:18px;overflow:auto}
+table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}th{background:var(--soft);color:var(--muted);position:sticky;top:0}
+button,input,select,textarea{padding:6px 10px;border:1px solid var(--line);border-radius:7px;background:var(--soft);color:var(--ink);font:inherit}.bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.lv{font-weight:600;border-radius:5px;padding:1px 7px;font-size:11px;text-transform:uppercase}.fatal,.error{background:var(--rose-soft);color:var(--rose)}.warn{background:var(--amber-soft);color:var(--amber)}.info{background:var(--sage-soft);color:var(--sage)}
+.msg{white-space:pre-wrap;word-break:break-all;max-width:900px;font-family:Consolas,monospace;font-size:12px}.ok{color:var(--sage);font-weight:600}.bad{color:var(--rose);font-weight:600}.dim{color:var(--muted)}
+details summary{cursor:pointer;color:var(--rose)}pre{white-space:pre-wrap;word-break:break-all;background:var(--soft);padding:10px;border-radius:8px;max-height:300px;overflow:auto}
 </style>
+</head>
+<body>
 <main>
-<h1>团队日志中心</h1><p>各运营电脑每分钟上报日志与心跳（已脱敏）。超过 10 分钟无心跳视为离线。<a href="./">← 返回运营数据总控制台</a></p>
-<section><h2 style="margin-top:0">设备健康</h2><table id="devices"></table></section>
+<div class="top-bridge">
+ <div>
+  <h1 style="font-size:17px">线索站 · 团队集中日志与全局广播中心</h1>
+  <p>各运营电脑每分钟自动上报日志与心跳（已脱敏）。本页功能已完整内嵌至 8770 一体化总控台「团队与日志」模块。</p>
+ </div>
+ <div style="display:flex;gap:8px">
+  <a class="btn" href="./">← 数据汇总表</a>
+  <a class="btn btn-primary" id="open-master" href="http://127.0.0.1:8770">🎛️ 进入 8770 一体化总控台 →</a>
+ </div>
+</div>
+<section><h2>设备健康矩阵</h2><table id="devices"></table></section>
 <section>
  <div class="bar">
   <label>设备 <select id="device"><option value="">全部</option></select></label>
@@ -18,24 +42,25 @@ details summary{cursor:pointer;color:#167568}pre{white-space:pre-wrap;word-break
   <label>来源 <select id="source"><option value="">全部</option><option>server</option><option>executor</option><option>douyin</option><option>network</option><option>send</option><option>supervisor</option></select></label>
   <label>关键词 <input id="q" placeholder="如：二维码 / 500 / 超时"></label>
   <label>最近 <select id="range"><option value="3600000">1 小时</option><option value="86400000" selected>24 小时</option><option value="604800000">7 天</option><option value="2592000000">30 天</option></select></label>
-  <button id="refresh">查询</button><label><input type="checkbox" id="auto" checked> 自动刷新</label><span id="status" class="dim"></span>
+  <button id="refresh" class="btn">查询</button><label><input type="checkbox" id="auto" checked> 自动刷新</label><span id="status" class="dim"></span>
  </div>
  <table id="logs" style="margin-top:10px"></table>
 </section>
-<section><h2 style="margin-top:0">诊断包</h2><p>运营在工作台点击「上传诊断包」后出现在这里，含网络体检、执行器状态与最近日志。</p><div id="diag"></div></section>
+<section><h2>诊断包快照</h2><p>运营在工作台点击「上传诊断包」后出现在这里，含网络体检、执行器状态与最近日志。</p><div id="diag"></div></section>
 <section>
- <h2 style="margin-top:0">全团队统一下发配置（白名单 · 同行黑名单 · 客户追问群机器人）</h2>
+ <h2>全团队统一下发配置（白名单 · 同行黑名单 · 客户追问群机器人）</h2>
  <p>在此保存后，所有团队电脑每次上报或心跳时会自动同步，无需每台电脑单独填写。</p>
- <form id="shared-form" style="display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(260px,1fr))">
-  <label>团队自有账号白名单（昵称或 ID，防误评/防撞车）<br><textarea id="sh-team" rows="3" style="width:95%"></textarea></label>
-  <label>免打扰客户白名单（老学员/合作博主昵称或 ID）<br><textarea id="sh-ignored" rows="3" style="width:95%"></textarea></label>
-  <label>全局补充同行黑名单词（昵称命中即排除）<br><textarea id="sh-peer" rows="3" style="width:95%"></textarea></label>
-  <label>客户追问群机器人 Webhook（企微/飞书/钉钉）<br><input id="sh-webhook" style="width:95%" placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=..."><br><button type="submit" style="margin-top:8px">保存并下发全团队</button> <span id="sh-status" class="dim"></span></label>
+ <form id="shared-form" style="display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));margin-top:10px">
+  <label>团队自有账号白名单（昵称或 ID，防误评/防撞车）<br><textarea id="sh-team" rows="3" style="width:95%;margin-top:6px"></textarea></label>
+  <label>免打扰客户白名单（老学员/合作博主昵称或 ID）<br><textarea id="sh-ignored" rows="3" style="width:95%;margin-top:6px"></textarea></label>
+  <label>全局补充同行黑名单词（昵称命中即排除）<br><textarea id="sh-peer" rows="3" style="width:95%;margin-top:6px"></textarea></label>
+  <label>客户追问群机器人 Webhook（企微/飞书/钉钉）<br><input id="sh-webhook" style="width:95%;margin-top:6px" placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=..."><br><button type="submit" class="btn btn-primary" style="margin-top:10px">保存并下发全团队</button> <span id="sh-status" class="dim"></span></label>
  </form>
 </section>
 </main>
 <script>
 const $=s=>document.querySelector(s),esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+$('#open-master').href=location.protocol+'//'+location.hostname+':8770';
 const key=new URLSearchParams(location.search).get('key')||'';const q=o=>{const p=new URLSearchParams(o);if(key)p.set('key',key);return p.toString();};
 const t=x=>x?new Date(x).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}):'—';
 async function getJson(path,params={}){const r=await fetch(path+'?'+q(params));if(!r.ok)throw Error(path+' HTTP '+r.status);return r.json();}
@@ -80,4 +105,6 @@ $('#shared-form').onsubmit=async e=>{
 async function load(){try{await loadDevices();await loadLogs();await loadDiag();await loadShared();}catch(e){$('#status').textContent=e.message;}}
 $('#refresh').onclick=load;for(const id of ['device','level','source','range'])$('#'+id).onchange=load;$('#q').onkeydown=e=>{if(e.key==='Enter')load();};
 load();setInterval(()=>{if($('#auto').checked)load();},20000);
-</script></html>
+</script>
+</body>
+</html>

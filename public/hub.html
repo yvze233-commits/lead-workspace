@@ -1,7 +1,64 @@
-<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>运营数据总控制台</title><style>body{margin:0;background:#f5f6f4;color:#243d32;font:14px/1.7 'Segoe UI','Microsoft YaHei',sans-serif}main{max-width:1300px;margin:36px auto;padding:0 24px}h1{margin-bottom:4px}p,small{color:#6b7c71}.cards{display:flex;gap:16px;flex-wrap:wrap}.card,section{background:white;padding:22px;border:1px solid #e0e8df;border-radius:9px;margin:18px 0}.card{flex:1;min-width:150px}.card b{display:block;font-size:30px}table{width:100%;border-collapse:collapse;white-space:nowrap}td,th{text-align:left;padding:12px;border-bottom:1px solid #edf0eb}section{overflow:auto}button,input,select{padding:8px;border:1px solid #d5dfd2;border-radius:5px;background:white;color:#365c43}a{color:#167568}.note{max-width:330px;white-space:normal}</style><main><h1>运营数据总控制台</h1><p>仅收集与分析运营记录 · 不下发任务 · 时间按北京时间统计 · <a href="logs">团队日志中心 →</a></p><label>开始日期 <input type="date" id="from"></label> <label>结束日期 <input type="date" id="to"></label> <label>设备 <select id="device"><option value="">全部设备</option></select></label> <button id="refresh">刷新数据</button><div id="status"></div><div id="content"></div></main><script>
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>线索站 · 团队数据总控</title>
+<style>
+:root{--bg:#f2f0eb;--card:#fbfaf7;--soft:#ebe8e0;--ink:#141413;--muted:#686662;--line:rgba(20,20,19,0.1);--rose:#c93b40;--rose-soft:rgba(201,59,64,0.1);--sage:#1b6e49;--sage-soft:rgba(27,110,73,0.12)}
+@media (prefers-color-scheme:dark){:root{--bg:#0e0e10;--card:#17171a;--soft:#1f1f24;--ink:#f4f3ef;--muted:#9b9a95;--line:rgba(255,255,255,0.1);--rose:#e0464a;--rose-soft:rgba(224,70,74,0.16);--sage:#28a86b;--sage-soft:rgba(40,168,107,0.16)}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:13.5px/1.6 -apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif}
+main{max-width:1360px;margin:24px auto;padding:0 24px 48px}
+.top-bridge{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;padding:14px 20px;border-radius:14px;background:var(--card);border:1px solid var(--line);margin-bottom:18px;box-shadow:0 4px 16px rgba(0,0,0,0.06)}
+.bridge-title{display:flex;align-items:center;gap:12px}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--sage);box-shadow:0 0 0 4px var(--sage-soft)}
+.btn{display:inline-flex;align-items:center;gap:6px;height:34px;padding:0 14px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);font-weight:550;text-decoration:none;cursor:pointer}
+.btn-primary{background:var(--rose);border-color:var(--rose);color:#fff}
+.toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:12px 16px;border-radius:12px;background:var(--card);border:1px solid var(--line);margin-bottom:16px}
+input,select,button{height:34px;padding:0 10px;border-radius:8px;border:1px solid var(--line);background:var(--soft);color:var(--ink);font:inherit}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:14px;margin:16px 0}
+.card,section{background:var(--card);padding:18px 20px;border:1px solid var(--line);border-radius:14px;margin:14px 0}
+.card b{display:block;font:700 28px/1.2 Consolas,monospace;margin-top:6px;color:var(--ink)}
+table{width:100%;border-collapse:collapse;white-space:nowrap}
+th,td{text-align:left;padding:11px 14px;border-bottom:1px solid var(--line)}
+th{background:var(--soft);color:var(--muted);font-size:12px}
+section{overflow:auto}
+p,small{color:var(--muted);margin:4px 0}
+.note{max-width:360px;white-space:normal}
+</style>
+</head>
+<body>
+<main>
+ <div class="top-bridge">
+  <div class="bridge-title">
+   <span class="dot"></span>
+   <div>
+    <h1 style="margin:0;font-size:17px">线索站 · 团队运营数据总控 (8780 接收节点)</h1>
+    <p style="margin:2px 0 0">本节点已与 8770 一体化总控台无缝打通，日常扫码、找客、热帖蹲守与团队日志建议直接在一体化总控台操作。</p>
+   </div>
+  </div>
+  <div style="display:flex;gap:8px">
+   <a class="btn" href="logs">查看日志中心 →</a>
+   <a class="btn btn-primary" id="open-master" href="http://127.0.0.1:8770">🎛️ 进入 8770 一体化总控台 →</a>
+  </div>
+ </div>
+ <div class="toolbar">
+  <label>开始日期 <input type="date" id="from"></label>
+  <label>结束日期 <input type="date" id="to"></label>
+  <label>设备 <select id="device"><option value="">全部设备</option></select></label>
+  <button id="refresh" class="btn">刷新数据</button>
+  <span id="status" style="color:var(--muted)"></span>
+ </div>
+ <div id="content"></div>
+</main>
+<script>
 const $=s=>document.querySelector(s),esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),day=x=>new Date(x).toLocaleDateString('en-CA',{timeZone:'Asia/Shanghai'});$('#from').value=$('#to').value=day(new Date());let rows=[];
+$('#open-master').href=location.protocol+'//'+location.hostname+':8770';
 function render(){const devices=rows.filter(r=>!$('#device').value||r.deviceId===$('#device').value),inRange=x=>x&&day(x)>=$('#from').value&&day(x)<=$('#to').value;const events=devices.flatMap(r=>r.data.events.map(e=>({...e,device:r.deviceName,deviceId:r.deviceId}))).filter(e=>inRange(e.at)),jobs=devices.flatMap(r=>r.data.collections).filter(j=>inRange(j.createdAt)),comments=events.filter(e=>e.action==='评论成功'),dms=events.filter(e=>e.action==='私信成功'),replies=events.filter(e=>e.action==='收到回复'),requests=jobs.reduce((n,j)=>n+j.requests,0),added=jobs.reduce((n,j)=>n+j.added,0),valuable=jobs.reduce((n,j)=>n+j.valuable,0);
 const allEvents=devices.flatMap(r=>r.data.events.map(e=>({...e,deviceId:r.deviceId})));const rate=actions=>{if(!actions.length)return '—';const replied=actions.filter(a=>allEvents.some(e=>e.action==='收到回复'&&e.deviceId===a.deviceId&&e.relatedEventId===a.id)).length;return (replied/actions.length*100).toFixed(1)+'%（'+replied+'/'+actions.length+'）';};
-$('#content').innerHTML='<div class="cards">'+[['评论成功记录',comments.length],['私信成功记录',dms.length],['回复记录',replies.length],['新增线索',added],['可跟进线索',valuable]].map(([t,n])=>'<div class="card">'+t+'<b>'+n+'</b></div>').join('')+'</div><p>评论：平台核验 '+comments.filter(e=>e.source==='平台核验').length+'，人工回填 '+comments.filter(e=>e.source!=='平台核验').length+'。私信当前为人工回填。采集效率：'+(requests?(added/requests).toFixed(2):'—')+' 条/请求；可跟进占比：'+(added?(valuable/added*100).toFixed(1)+'%':'—')+'。评论回复率：'+rate(comments)+'；私信回复率：'+rate(dms)+'。按所选日期内成功触达为分母，按截至当前关联回复为分子；未关联回复不计入。</p><section><h2>设备上报状态</h2><table><tr><th>设备</th><th>最近接收</th><th>版本</th></tr>'+devices.map(r=>'<tr><td>'+esc(r.deviceName)+'</td><td>'+esc(new Date(r.receivedAt).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'}))+'</td><td>'+r.revision+'</td></tr>').join('')+'</table></section><section><h2>运营动作明细</h2><table><tr><th>时间</th><th>设备 / 运营</th><th>账号</th><th>动作 / 来源</th><th>目标用户 / 帖子</th><th>内容</th></tr>'+events.sort((a,b)=>b.at.localeCompare(a.at)).map(e=>'<tr><td>'+esc(new Date(e.at).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'}))+'</td><td>'+esc(e.device)+'<br>'+esc(e.account?.operator)+'</td><td>'+esc(e.account?.name)+'</td><td>'+esc(e.action)+'<br><small>'+esc(e.source)+'</small></td><td>'+esc(e.target?.name)+'<br><small>'+esc(e.target?.userId)+'</small><br>'+esc(e.target?.feedId)+'</td><td class="note">'+esc(e.note)+'</td></tr>').join('')+'</table></section><section><h2>关键词采集效果</h2><table><tr><th>关键词</th><th>状态</th><th>请求</th><th>新增 / 重复</th><th>分析完成 / 可跟进</th></tr>'+jobs.map(j=>'<tr><td>'+esc(j.keyword)+'</td><td>'+esc(j.status)+'</td><td>'+j.requests+'</td><td>'+j.added+' / '+j.duplicates+'</td><td>'+j.analyzed+' / '+j.valuable+'</td></tr>').join('')+'</table></section>';}
-async function load(){try{const r=await fetch('/api/dashboard');if(!r.ok)throw Error('加载失败');rows=await r.json();const value=$('#device').value;$('#device').innerHTML='<option value="">全部设备</option>'+rows.map(r=>'<option value="'+esc(r.deviceId)+'">'+esc(r.deviceName)+'</option>').join('');$('#device').value=value;$('#status').textContent=rows.length?'':'尚未接收数据';render();}catch(e){$('#status').textContent=e.message;}}$('#refresh').onclick=load;for(const id of ['from','to','device'])$('#'+id).onchange=render;load();setInterval(load,15000);
-</script></html>
+$('#content').innerHTML='<div class="cards">'+[['评论成功记录',comments.length],['私信成功记录',dms.length],['回复记录',replies.length],['新增线索',added],['可跟进线索',valuable]].map(([t,n])=>'<div class="card">'+t+'<b>'+n+'</b></div>').join('')+'</div><p>评论：平台核验 '+comments.filter(e=>e.source==='平台核验').length+'，人工回填 '+comments.filter(e=>e.source!=='平台核验').length+'。采集效率：'+(requests?(added/requests).toFixed(2):'—')+' 条/请求；可跟进占比：'+(added?(valuable/added*100).toFixed(1)+'%':'—')+'。评论回复率：'+rate(comments)+'；私信回复率：'+rate(dms)+'。</p><section><h2 style="margin-top:0">设备上报状态</h2><table><tr><th>设备</th><th>最近接收</th><th>版本</th></tr>'+devices.map(r=>'<tr><td><b>'+esc(r.deviceName)+'</b></td><td>'+esc(new Date(r.receivedAt).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'}))+'</td><td>'+r.revision+'</td></tr>').join('')+'</table></section><section><h2 style="margin-top:0">运营动作明细</h2><table><tr><th>时间</th><th>设备 / 运营</th><th>账号</th><th>动作 / 来源</th><th>目标用户 / 帖子</th><th>内容</th></tr>'+events.sort((a,b)=>b.at.localeCompare(a.at)).map(e=>'<tr><td>'+esc(new Date(e.at).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'}))+'</td><td>'+esc(e.device)+'<br>'+esc(e.account?.operator)+'</td><td>'+esc(e.account?.name)+'</td><td>'+esc(e.action)+'<br><small>'+esc(e.source)+'</small></td><td>'+esc(e.target?.name)+'<br><small>'+esc(e.target?.userId)+'</small><br>'+esc(e.target?.feedId)+'</td><td class="note">'+esc(e.note)+'</td></tr>').join('')+'</table></section><section><h2 style="margin-top:0">关键词采集效果</h2><table><tr><th>关键词</th><th>状态</th><th>请求</th><th>新增 / 重复</th><th>分析完成 / 可跟进</th></tr>'+jobs.map(j=>'<tr><td>'+esc(j.keyword)+'</td><td>'+esc(j.status)+'</td><td>'+j.requests+'</td><td>'+j.added+' / '+j.duplicates+'</td><td>'+j.analyzed+' / '+j.valuable+'</td></tr>').join('')+'</table></section>';}
+async function load(){try{const r=await fetch('/api/dashboard');if(!r.ok)throw Error('加载失败');rows=await r.json();const value=$('#device').value;$('#device').innerHTML='<option value="">全部设备</option>'+rows.map(r=>'<option value="'+esc(r.deviceId)+'">'+esc(r.deviceName)+'</option>').join('');$('#device').value=value;$('#status').textContent=rows.length?'':'尚未接收分机数据（可在 8770 一体化总控台点击「立即同步本机数据」）';render();}catch(e){$('#status').textContent=e.message;}}$('#refresh').onclick=load;for(const id of ['from','to','device'])$('#'+id).onchange=render;load();setInterval(load,15000);
+</script>
+</body>
+</html>

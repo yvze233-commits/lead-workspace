@@ -30,10 +30,15 @@ test('所有新主页面在空数据下可渲染，保留主要表单入口',asy
  const source=script.replace(/^import .*;\r?\n/gm,'').replace("refresh().catch(e=>toast(e.message));",'');
  vm.runInContext(source,context);
  context.fixture=fixture;vm.runInContext('state=fixture;',context);
- const expectations={overview:'最近任务',sources:'脚本采集批次',customers:'客户工作台',deliveries:'发布记录',feedback:'互动收件箱',collect:'campaign-goal',accounts:'account-form',executor:'execution-prepare-form',health:'处理队列',ai:'接口与服务',automation:'当前执行规则',reports:'模型调用',tasks:'跟进记录',sync:'reporting-form',leads:'采集数据'};
+ const expectations={overview:'最近任务',team:'hub-shared-form',hotposts:'hot-post-pin-form',sources:'脚本采集批次',customers:'客户工作台',deliveries:'发布记录',feedback:'互动收件箱',collect:'campaign-goal',accounts:'account-form',executor:'execution-prepare-form',health:'处理队列',ai:'接口与服务',automation:'当前执行规则',reports:'模型调用',tasks:'跟进记录',sync:'reporting-form',leads:'采集数据'};
  // campaignWorkspace is imported separately; retain its real renderer in this contract.
  context.campaignWorkspace=(await import('./public/campaign-view.js')).campaignWorkspace;
  for(const [page,expected] of Object.entries(expectations)){vm.runInContext(`page='${page}';render();`,context);const html=el('#content').innerHTML;assert.ok(html.includes(expected),page+' missing '+expected);assert.ok(!html.includes('NaN'),page+' has invalid number');}
+ vm.runInContext(`page='overview';render();`,context);
+ const masterHtml=el('#content').innerHTML;
+ for(const item of ['双平台账号与直扫舱','Clash / DNS 网络自愈舱','运行模式与 AI 引擎舱','追问群提醒与防撞白名单','高转化热帖持续蹲守池','团队在线设备与实时日志监控']){
+  assert.ok(masterHtml.includes(item),'overview missing '+item);
+ }
  for(const tab of ['rules','publish','budget','monitor','schedule']){vm.runInContext(`page='automation';settingsTab='${tab}';render();`,context);assert.ok(!el('#content').innerHTML.includes('NaN'),tab);}
 });
 

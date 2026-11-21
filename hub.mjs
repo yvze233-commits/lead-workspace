@@ -1,12 +1,16 @@
 import {applyDelta} from './sync-protocol.mjs';
 import http from 'node:http';
 import {DatabaseSync} from 'node:sqlite';
-import {mkdirSync,readFileSync} from 'node:fs';
+import {existsSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {timingSafeEqual} from 'node:crypto';
+import {randomBytes,timingSafeEqual} from 'node:crypto';
 const root=path.dirname(fileURLToPath(import.meta.url)),dir=process.env.HUB_DATA_DIR||path.join(root,'hub-data');mkdirSync(dir,{recursive:true});
-const db=new DatabaseSync(path.join(dir,'hub.db'));db.exec('CREATE TABLE IF NOT EXISTS devices(id TEXT PRIMARY KEY,revision INTEGER,body TEXT,receivedAt TEXT)');
+const devicesFile=path.join(dir,'devices.json');
+if(!existsSync(devicesFile))writeFileSync(devicesFile,JSON.stringify({_deployment:randomBytes(24).toString('hex')},null,2));
+const db=new DatabaseSync(path.join(dir,'hub.db'));
+try{db.exec('PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;');}catch{}
+db.exec('CREATE TABLE IF NOT EXISTS devices(id TEXT PRIMARY KEY,revision INTEGER,body TEXT,receivedAt TEXT)');
 db.exec('CREATE TABLE IF NOT EXISTS customer_owners(userId TEXT PRIMARY KEY,deviceId TEXT NOT NULL,operationId TEXT NOT NULL,accountId TEXT,state TEXT NOT NULL,updatedAt TEXT NOT NULL)');
 function rememberContacts(deviceId,data){
  const upsert=db.prepare("INSERT INTO customer_owners VALUES(?,?,?,?,?,?) ON CONFLICT(userId) DO UPDATE SET state='attempted' WHERE customer_owners.deviceId=excluded.deviceId AND customer_owners.operationId=excluded.operationId");
