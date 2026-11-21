@@ -12,7 +12,7 @@ export function reportingData({all}){
 export function installReporting({all,get,put,now,fetcher=fetch,managedDeployment=false}){
  const defaults={id:'reporting-config',deviceId:randomUUID(),deviceName:'运营电脑',url:'',token:'',enabled:false};
  if(!get(defaults.id))put('config',defaults);
- const managedUrl=new URL('./deployment/client.json',import.meta.url);const managed=managedDeployment&&existsSync(managedUrl)?JSON.parse(readFileSync(managedUrl,'utf8')):null;
+ const managedUrl=new URL('./deployment/client.json',import.meta.url);const managed=managedDeployment&&existsSync(managedUrl)?JSON.parse(readFileSync(managedUrl,'utf8').replace(/^\uFEFF/,'')):null;
  if(managed){const c=get(defaults.id);if(c.url!==managed.url||c.token!==managed.token){put('reporting-baseline',{id:'reporting-baseline',revision:0,data:{}});put('report-state',{id:'reporting-last',hash:'',revision:get('reporting-last')?.revision||0});}put('config',{...c,url:managed.url,token:managed.token,enabled:true});}
  let busy=false;
  const config=()=>get(defaults.id);

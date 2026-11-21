@@ -115,7 +115,7 @@ const customers=installCustomers({all,get,put,now});
 const reporting=installReporting({all,get,put,now,managedDeployment:process.env.NODE_ENV!=='test'});
 if(process.env.NODE_ENV!=='test'){const reportTimer=setInterval(()=>reporting.flush(),30000);reportTimer.unref();}
 // 日志集中上报：默认沿用总部接收地址（/lead-ingest → /lead-logs），可在 deployment/client.json 里用 logUrl 单独指定
-const managedLogUrl=(()=>{try{const f=path.join(root,'deployment','client.json');return existsSync(f)?JSON.parse(readFileSync(f,'utf8')).logUrl||'':'';}catch{return '';}})();
+const managedLogUrl=(()=>{try{const f=path.join(root,'deployment','client.json');return existsSync(f)?JSON.parse(readFileSync(f,'utf8').replace(/^\uFEFF/,'')).logUrl||'':'';}catch{return '';}})();
 const logShipper=installLogShipper({root,dataDir:dir,get,put,now,version:packageInfo.version,
  config:()=>{const c=get('reporting-config')||{};return {...c,logUrl:process.env.LEAD_LOG_URL||managedLogUrl||c.logUrl||''};},
  heartbeat:()=>{const xhs=get('executor-check')||{},dy=get('douyin-check')||{},net=networkDoctor.last(),h=health();return {

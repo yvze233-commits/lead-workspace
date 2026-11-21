@@ -53,7 +53,7 @@ function buildTeamRoster(excludeDeviceId=''){
  };
 }
 for(const r of db.prepare('SELECT id,body FROM devices').all())rememberContacts(r.id,JSON.parse(r.body).data);
-const credentials=JSON.parse(readFileSync(path.join(dir,'devices.json'),'utf8'));
+const credentials=JSON.parse(readFileSync(path.join(dir,'devices.json'),'utf8').replace(/^\uFEFF/,''));
 const equal=(a,b)=>{const x=Buffer.from(a||''),y=Buffer.from(b||'');return x.length===y.length&&timingSafeEqual(x,y);};
 // 日志与设备心跳：各运营电脑通过 log-shipper.mjs 上报，管理员在 /logs 页面集中排查
 db.exec('CREATE TABLE IF NOT EXISTS logs(id INTEGER PRIMARY KEY AUTOINCREMENT,deviceId TEXT NOT NULL,deviceName TEXT,at TEXT NOT NULL,receivedAt TEXT NOT NULL,level TEXT,source TEXT,msg TEXT,extra TEXT)');

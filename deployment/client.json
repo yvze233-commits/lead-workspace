@@ -1,0 +1,6 @@
+﻿{
+    "logUrl":  "http://127.0.0.1:8780/api/logs",
+    "url":  "http://127.0.0.1:8780/api/ingest",
+    "token":  "f137f74a2776429c97f5787f170f6adab878a4901e8d4ac1",
+    "coordinationEnabled":  true
+}
