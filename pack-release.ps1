@@ -12,10 +12,13 @@ New-Item -ItemType Directory -Force -Path $pkgDir | Out-Null
 Write-Host '[2/5] 复制前后端业务代码与启动脚本...' -ForegroundColor Cyan
 Get-ChildItem -Path $root -File | Where-Object {
  ($_.Extension -eq '.mjs' -and $_.Name -notlike '*.test.mjs') -or
- $_.Name -in @('package.json','start.cmd','start-visible.cmd','stop.cmd','stop.ps1','admin-setup.cmd','admin-maintain.cmd','restore.cmd','upgrade.cmd','upgrade.ps1','启动抖音浏览器.cmd','README.md','THIRD-PARTY-NOTICES.md')
+ $_.Name -in @('package.json','start.cmd','start-visible.cmd','stop.cmd','stop.ps1','check.cmd','diagnostics.cmd','backup.cmd','admin-setup.cmd','admin-maintain.cmd','restore.cmd','upgrade.cmd','upgrade.ps1','启动抖音浏览器.cmd','修复网络.cmd','启动总控台.cmd','README.md','THIRD-PARTY-NOTICES.md')
 } | ForEach-Object { Copy-Item $_.FullName (Join-Path $pkgDir $_.Name) -Force }
 
 Copy-Item (Join-Path $root 'public') (Join-Path $pkgDir 'public') -Recurse -Force
+if (Test-Path (Join-Path $root 'deployment')) {
+ Copy-Item (Join-Path $root 'deployment') (Join-Path $pkgDir 'deployment') -Recurse -Force
+}
 
 Write-Host '[3/5] 内置 Node.js 便携运行时...' -ForegroundColor Cyan
 $nodeExe = (Get-Command node -ErrorAction Stop).Source

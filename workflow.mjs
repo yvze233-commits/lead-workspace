@@ -22,6 +22,16 @@ export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,publish
   const delaySec=max>0?Math.round(min+Math.random()*(max-min)):0;
   put('config',{id:'workflow-pace',lastPublishedAt:t,nextPublishAt:delaySec>0?new Date(Date.parse(t)+delaySec*1000).toISOString():''});
  };
+ function resolveAccountId(lead){
+  const ownerId=get('customer:'+lead.userId)?.ownerAccountId;
+  if(ownerId&&get(ownerId)?.platformId)return ownerId;
+  const defaultId=config().accountId,defaultAcc=get(defaultId);
+  const isDy=lead.platform==='douyin';
+  const isDyAcc=a=>a?.platform==='douyin'||String(a?.platformId||'').startsWith('dy:');
+  if(defaultAcc?.platformId&&isDy===isDyAcc(defaultAcc))return defaultId;
+  const matched=all('account').find(a=>a.platformId&&isDy===isDyAcc(a));
+  return matched?matched.id:defaultId;
+ }
  function reconcile(){
   for(const job of all('workflow-job')){
    const xs=all('execution').filter(x=>x.taskId===job.taskId),x=xs.at(-1);if(!x)continue;
@@ -72,7 +82,7 @@ export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,publish
     }
     if(!task){
       if(all('task').some(t=>t.userId===lead.userId)){save({status:'已跳过',error:'已有历史任务，请人工决定是否再次触达'});continue;}
-      const accountId=get('customer:'+lead.userId)?.ownerAccountId||config().accountId;
+      const accountId=resolveAccountId(lead);
       if(!get(accountId)?.platformId){save({status:'等待配置',error:'请选择默认跟进账号'});continue;}
       task=put('task',{id:randomUUID(),leadId:lead.id,userId:lead.userId,accountId,status:'待处理',createdAt:now(),source:'自动分配'});
      }

@@ -1,0 +1,83 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>团队日志中心</title>
+<style>
+body{margin:0;background:#f5f6f4;color:#243d32;font:13px/1.6 'Segoe UI','Microsoft YaHei',sans-serif}main{max-width:1500px;margin:24px auto;padding:0 20px}
+h1{margin:0 0 4px}p,small{color:#6b7c71}section{background:#fff;border:1px solid #e0e8df;border-radius:9px;margin:14px 0;padding:16px;overflow:auto}
+table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:7px 9px;border-bottom:1px solid #edf0eb;vertical-align:top}th{background:#fafbf9;position:sticky;top:0}
+button,input,select{padding:6px 8px;border:1px solid #d5dfd2;border-radius:5px;background:#fff;color:#365c43}.bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.lv{font-weight:600;border-radius:4px;padding:1px 6px}.fatal,.error{background:#fde8e8;color:#b42318}.warn{background:#fff4dc;color:#9a6700}.info{background:#eef5f0;color:#3d6b4f}
+.msg{white-space:pre-wrap;word-break:break-all;max-width:900px;font-family:Consolas,monospace;font-size:12px}.ok{color:#2e7d4f}.bad{color:#b42318}.dim{color:#98a59c}
+details summary{cursor:pointer;color:#167568}pre{white-space:pre-wrap;word-break:break-all;background:#fafbf9;padding:8px;border-radius:6px;max-height:300px;overflow:auto}
+</style>
+<main>
+<h1>团队日志中心</h1><p>各运营电脑每分钟上报日志与心跳（已脱敏）。超过 10 分钟无心跳视为离线。<a href="./">← 返回运营数据总控制台</a></p>
+<section><h2 style="margin-top:0">设备健康</h2><table id="devices"></table></section>
+<section>
+ <div class="bar">
+  <label>设备 <select id="device"><option value="">全部</option></select></label>
+  <label>级别 <select id="level"><option value="">全部</option><option value="warn">警告及以上</option><option value="error" selected>仅错误</option></select></label>
+  <label>来源 <select id="source"><option value="">全部</option><option>server</option><option>executor</option><option>douyin</option><option>network</option><option>send</option><option>supervisor</option></select></label>
+  <label>关键词 <input id="q" placeholder="如：二维码 / 500 / 超时"></label>
+  <label>最近 <select id="range"><option value="3600000">1 小时</option><option value="86400000" selected>24 小时</option><option value="604800000">7 天</option><option value="2592000000">30 天</option></select></label>
+  <button id="refresh">查询</button><label><input type="checkbox" id="auto" checked> 自动刷新</label><span id="status" class="dim"></span>
+ </div>
+ <table id="logs" style="margin-top:10px"></table>
+</section>
+<section><h2 style="margin-top:0">诊断包</h2><p>运营在工作台点击「上传诊断包」后出现在这里，含网络体检、执行器状态与最近日志。</p><div id="diag"></div></section>
+<section>
+ <h2 style="margin-top:0">全团队统一下发配置（白名单 · 同行黑名单 · 客户追问群机器人）</h2>
+ <p>在此保存后，所有团队电脑每次上报或心跳时会自动同步，无需每台电脑单独填写。</p>
+ <form id="shared-form" style="display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(260px,1fr))">
+  <label>团队自有账号白名单（昵称或 ID，防误评/防撞车）<br><textarea id="sh-team" rows="3" style="width:95%"></textarea></label>
+  <label>免打扰客户白名单（老学员/合作博主昵称或 ID）<br><textarea id="sh-ignored" rows="3" style="width:95%"></textarea></label>
+  <label>全局补充同行黑名单词（昵称命中即排除）<br><textarea id="sh-peer" rows="3" style="width:95%"></textarea></label>
+  <label>客户追问群机器人 Webhook（企微/飞书/钉钉）<br><input id="sh-webhook" style="width:95%" placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=..."><br><button type="submit" style="margin-top:8px">保存并下发全团队</button> <span id="sh-status" class="dim"></span></label>
+ </form>
+</section>
+</main>
+<script>
+const $=s=>document.querySelector(s),esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const key=new URLSearchParams(location.search).get('key')||'';const q=o=>{const p=new URLSearchParams(o);if(key)p.set('key',key);return p.toString();};
+const t=x=>x?new Date(x).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}):'—';
+async function getJson(path,params={}){const r=await fetch(path+'?'+q(params));if(!r.ok)throw Error(path+' HTTP '+r.status);return r.json();}
+async function loadDevices(){
+ const rows=await getJson('api/devices');const sel=$('#device'),v=sel.value;
+ sel.innerHTML='<option value="">全部</option>'+rows.map(r=>'<option value="'+esc(r.deviceId)+'">'+esc(r.deviceName||r.hostname||r.deviceId)+'</option>').join('');sel.value=v;
+ $('#devices').innerHTML='<tr><th>设备</th><th>状态</th><th>版本</th><th>小红书登录</th><th>抖音登录</th><th>网络体检</th><th>队列</th><th>24h 错误/警告</th><th>最近错误</th></tr>'+rows.map(r=>{
+  const b=r.body||{},online=Date.now()-Date.parse(r.receivedAt)<600000,xhs=b.xhs||{},dy=b.douyin||{},net=b.network||{};
+  return '<tr><td><b>'+esc(r.deviceName)+'</b><br><small>'+esc(r.hostname)+' · '+esc(r.deviceId.slice(0,8))+'</small></td><td class="'+(online?'ok':'bad')+'">'+(online?'在线':'离线')+'<br><small>'+t(r.receivedAt)+'</small></td><td>'+esc(r.version)+'</td>'+
+   '<td class="'+(xhs.loggedIn?'ok':'bad')+'">'+(xhs.loggedIn?'已登录 '+esc(xhs.username||''):'未登录')+'<br><small>'+esc(xhs.error||'')+'</small></td>'+
+   '<td class="'+(dy.loggedIn?'ok':'dim')+'">'+(dy.loggedIn?'已登录 '+esc(dy.username||''):'未登录')+'<br><small>'+esc(dy.error||'')+'</small></td>'+
+   '<td class="'+(net.ok===false?'bad':'ok')+'">'+(net.summary?esc(net.summary):'—')+'<br><small>'+t(net.at)+'</small></td>'+
+   '<td><small>'+esc(JSON.stringify(b.queues||{}))+'</small></td><td><span class="'+(r.errors24h?'bad':'')+'">'+r.errors24h+'</span> / '+r.warns24h+'</td><td>'+t(r.lastErrorAt)+'</td></tr>';}).join('');
+}
+async function loadLogs(){
+ const since=new Date(Date.now()-Number($('#range').value)).toISOString();
+ const rows=await getJson('api/logs',Object.fromEntries(Object.entries({device:$('#device').value,level:$('#level').value,source:$('#source').value,q:$('#q').value.trim(),since,limit:500}).filter(([,v])=>v)));
+ $('#logs').innerHTML='<tr><th style="width:150px">时间</th><th>设备</th><th>级别</th><th>来源</th><th>内容</th></tr>'+rows.map(r=>'<tr><td>'+t(r.at)+'</td><td>'+esc(r.deviceName)+'</td><td><span class="lv '+esc(r.level)+'">'+esc(r.level)+'</span></td><td>'+esc(r.source)+'</td><td class="msg">'+esc(r.msg)+(r.extra?'<details><summary>详情</summary><pre>'+esc(JSON.stringify(r.extra,null,2))+'</pre></details>':'')+'</td></tr>').join('');
+ $('#status').textContent='共 '+rows.length+' 条 · '+t(new Date());
+}
+async function loadDiag(){
+ const rows=await getJson('api/diagnostics',$('#device').value?{device:$('#device').value}:{});
+ $('#diag').innerHTML=rows.length?rows.map(r=>'<details><summary>'+t(r.receivedAt)+' · '+esc(r.deviceName)+'</summary><pre>'+esc(JSON.stringify(r.body,null,2))+'</pre></details>').join(''):'<p class="dim">暂无</p>';
+}
+async function loadShared(){
+ const c=await getJson('api/shared-config');
+ if(document.activeElement?.tagName!=='TEXTAREA'&&document.activeElement?.tagName!=='INPUT'){
+  $('#sh-team').value=(c.teamAccounts||[]).join('\n');
+  $('#sh-ignored').value=(c.ignoredUsers||[]).join('\n');
+  $('#sh-peer').value=(c.peerKeywords||[]).join('\n');
+  $('#sh-webhook').value=c.webhookUrl||'';
+ }
+}
+$('#shared-form').onsubmit=async e=>{
+ e.preventDefault();
+ try{
+  const r=await fetch('api/shared-config?'+q({}),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({teamAccounts:$('#sh-team').value,ignoredUsers:$('#sh-ignored').value,peerKeywords:$('#sh-peer').value,webhookUrl:$('#sh-webhook').value})});
+  if(!r.ok)throw Error('保存失败');
+  $('#sh-status').textContent='已保存（各电脑下次心跳自动生效）';
+ }catch(err){$('#sh-status').textContent=err.message;}
+};
+async function load(){try{await loadDevices();await loadLogs();await loadDiag();await loadShared();}catch(e){$('#status').textContent=e.message;}}
+$('#refresh').onclick=load;for(const id of ['device','level','source','range'])$('#'+id).onchange=load;$('#q').onkeydown=e=>{if(e.key==='Enter')load();};
+load();setInterval(()=>{if($('#auto').checked)load();},20000);
+</script></html>

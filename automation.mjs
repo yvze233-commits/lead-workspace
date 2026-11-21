@@ -10,8 +10,9 @@ export function recordReplies({execution:x,rows,all,get,put,now,onLead=()=>{}}){
   const eventId='platform-reply:'+id;if(get(eventId))continue;
   const stamp=Number(c.createTime||c.create_time||0),ms=stamp<1e12?stamp*1000:stamp;
   if(!ms||ms<Date.parse(x.startedAt)-5000)continue;
-  let lead=all('lead').find(l=>l.sourceId==='xhs:comment:'+id);
-  if(!lead){lead={id:randomUUID(),userId:uid,name:author.nickname||author.nickName||uid,sourceId:'xhs:comment:'+id,content:c.content,context:x.content,feedId:x.feedId,xsecToken:x.xsecToken,commentId:id,sourceType:'comment',url:'https://www.xiaohongshu.com/explore/'+x.feedId,createdAt:now(),status:'待处理',analysis:null};put('lead',lead);}
+  const isDouyin=x.platform==='douyin',prefix=isDouyin?'dy':'xhs';
+  let lead=all('lead').find(l=>l.sourceId===prefix+':comment:'+id);
+  if(!lead){lead={id:randomUUID(),platform:isDouyin?'douyin':'xhs',userId:uid,name:author.nickname||author.nickName||uid,sourceId:prefix+':comment:'+id,content:c.content,context:x.content,feedId:x.feedId,xsecToken:x.xsecToken,commentId:id,sourceType:'comment',url:(isDouyin?'https://www.douyin.com/video/':'https://www.xiaohongshu.com/explore/')+x.feedId,createdAt:now(),status:'待处理',analysis:null};put('lead',lead);}
   put('event',{id:eventId,taskId:x.taskId,leadId:lead.id,accountId:x.accountId,executionId:x.id,relatedEventId:'verified-comment:'+x.verifiedCommentId,channel:'comment',commentId:id,responderUserId:uid,action:'收到回复',note:c.content,source:'平台自动读取',at:new Date(ms).toISOString(),observedAt:now()});
   const saved=get('customer:'+uid),terminal=['已拒绝','已成交','已流失'];
   if(!terminal.includes(saved?.stage)&&!all('lead').some(l=>l.userId===uid&&['已拒绝','已成交'].includes(l.status))){if(!saved||['待判断','可跟进','已触达'].includes(saved.stage))put('customer',{...saved,id:'customer:'+uid,userId:uid,stage:'已回复',tags:saved?.tags||[],nextFollowAt:saved?.nextFollowAt||'',updatedAt:now()});}
@@ -46,9 +47,9 @@ export function installAutomation({all,get,put,now,executor}){
    for(const x of candidates){
     if(all('execution').some(e=>e.status==='发送中'))break;
     checked++;let error='';
-    if(auditIds.has(x.id)){let success=false;try{const result=await executor.route('/api/executor/verify',{id:x.id});success=settled(result);if(!success)errors++;}catch(e){errors++;put('execution',{...get(x.id),visibilityReadError:e.message});}const latest=get(x.id),count=(latest.visibilityAuditCount||0)+1;put('execution',{...latest,visibilityAuditCount:count,nextVisibilityAuditAt:!success&&count<3?new Date(Date.parse(now())+(count===1?300000:900000)).toISOString():null,lastMonitorAt:now(),nextMonitorAt:new Date(Date.parse(now())+cfg.intervalMinutes*60000).toISOString()});continue;}
+    if(auditIds.has(x.id)){let success=false;try{const result=await executor.route('/api/executor/verify',{id:x.id});replies+=result?.addedReplies||0;success=settled(result);if(!success)errors++;}catch(e){errors++;put('execution',{...get(x.id),visibilityReadError:e.message});}const latest=get(x.id),count=(latest.visibilityAuditCount||0)+1;put('execution',{...latest,visibilityAuditCount:count,nextVisibilityAuditAt:!success&&count<3?new Date(Date.parse(now())+(count===1?300000:900000)).toISOString():null,lastMonitorAt:now(),nextMonitorAt:new Date(Date.parse(now())+cfg.intervalMinutes*60000).toISOString()});continue;}
     if(unsettled(x)){
-     try{const result=await executor.route('/api/executor/verify',{id:x.id});if(result.status!=='已核验成功')errors++;}
+     try{const result=await executor.route('/api/executor/verify',{id:x.id});replies+=result?.addedReplies||0;if(result.status!=='已核验成功')errors++;}
      catch(e){errors++;const latest=get(x.id),failures=(latest.verificationRequestFailures||0)+1;put('execution',{...latest,verificationRequestFailures:failures,lastVerifiedAt:now(),monitorError:e.message,nextVerificationAt:new Date(Date.parse(now())+Math.min(300000,15000*2**Math.min(failures,5))).toISOString()});}
      continue;
     }

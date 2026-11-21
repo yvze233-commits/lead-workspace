@@ -277,8 +277,9 @@ function reportingPage(){
 }
 
 function automationPanel(){
- const a=state.automation||{exceptions:[]};
- return '<section class="panel spot"><div class="panel-head"><div><h2>回复自动巡检</h2><p>自动回收已发布评论下的客户新回复</p></div>'+badge(a.enabled?'已启用':'已暂停')+'</div><form id="automation-form"><label class="check-line"><input type="checkbox" name="enabled" '+(a.enabled?'checked':'')+'>启用已核验评论的回复自动巡检</label><details class="advanced-fold"><summary>高级巡检频率（每 '+(a.intervalMinutes||10)+' 分钟 · 每次 '+(a.maxPerRun||3)+' 条 · 回看 '+(a.lookbackDays||7)+' 天）</summary><div class="form-grid"><label>巡检间隔（分钟）<input name="intervalMinutes" type="number" min="2" max="1440" value="'+(a.intervalMinutes||10)+'"></label><label>每轮最多检查条数<input name="maxPerRun" type="number" min="1" max="20" value="'+(a.maxPerRun||3)+'"></label><label>回看天数范围<input name="lookbackDays" type="number" min="1" max="30" value="'+(a.lookbackDays||7)+'"></label></div></details><div class="form-actions"><button class="primary">保存设置</button><button type="button" data-run-monitor>立即读取一次</button></div></form><div class="subsection-heading"><h3>最近巡检：'+(a.lastRun?time(a.lastRun.at)+'（检查 '+a.lastRun.checked+' / 新回复 '+a.lastRun.replies+' / 异常 '+a.lastRun.errors+'）':'尚未执行')+'</h3></div>'+((a.exceptions||[]).length?(a.exceptions||[]).map(x=>'<div class="record-error"><b>'+esc(name(x.accountId))+'</b> · '+esc(x.error)+'（下次：'+(x.nextAttemptAt?time(x.nextAttemptAt):'已结束')+'）</div>').join(''):'<div class="empty-state">无巡检异常</div>')+'</section>';
+ const a=state.automation||{exceptions:[]},nf=state.notifications||{enabled:true,desktopNotify:true,webhookUrl:'',effectiveWebhookUrl:'',usingSharedWebhook:false,recentSent:[]};
+ const notifyCard=`<section class="panel spot" style="margin-top:14px"><div class="panel-head"><div><h2>客户追问实时提醒（抓黄金 5 分钟转化）</h2><p>一旦巡检发现客户在我们评论下追问（如“求指路/哪位老师”），立即推送到企微/飞书/钉钉群并弹出桌面提醒</p></div>${badge(nf.effectiveWebhookUrl?'群机器人已就绪':nf.desktopNotify?'桌面提醒已开':'未配置')}</div>${nf.usingSharedWebhook?`<p class="field-hint">当前已自动继承总控台统一下发的团队群机器人 Webhook。</p>`:''}<form id="notification-form"><label>企业微信 / 飞书 / 钉钉群机器人 Webhook 地址（留空则使用总控台全局配置或仅桌面提醒）<input name="webhookUrl" type="url" placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=... 或飞书/钉钉 hook 地址" value="${esc(nf.webhookUrl||'')}"></label><div class="row"><label class="check-line"><input type="checkbox" name="enabled" ${nf.enabled!==false?'checked':''}>启用新追问实时推送</label><label class="check-line"><input type="checkbox" name="desktopNotify" ${nf.desktopNotify!==false?'checked':''}>同时触发本机 Windows 桌面弹窗与提示音</label></div><div class="form-actions"><button class="primary">保存提醒设置</button><button type="button" data-test-webhook>发送测试提醒</button></div></form>${(nf.recentSent||[]).length?`<div class="subsection-heading"><h3>最近推送记录</h3></div>`+(nf.recentSent||[]).slice(0,5).map(r=>`<div class="action-line"><div><b>${esc(r.customerName)}</b>：${esc(r.replyContent)} <small>${time(r.at)}</small></div>${badge(r.webhookOk?'群推送成功':r.error?'失败':'桌面提醒')}</div>`).join(''):''}</section>`;
+ return '<section class="panel spot"><div class="panel-head"><div><h2>回复自动巡检</h2><p>自动回收已发布评论下的客户新回复</p></div>'+badge(a.enabled?'已启用':'已暂停')+'</div><form id="automation-form"><label class="check-line"><input type="checkbox" name="enabled" '+(a.enabled?'checked':'')+'>启用已核验评论的回复自动巡检</label><details class="advanced-fold"><summary>高级巡检频率（每 '+(a.intervalMinutes||10)+' 分钟 · 每次 '+(a.maxPerRun||3)+' 条 · 回看 '+(a.lookbackDays||7)+' 天）</summary><div class="form-grid"><label>巡检间隔（分钟）<input name="intervalMinutes" type="number" min="2" max="1440" value="'+(a.intervalMinutes||10)+'"></label><label>每轮最多检查条数<input name="maxPerRun" type="number" min="1" max="20" value="'+(a.maxPerRun||3)+'"></label><label>回看天数范围<input name="lookbackDays" type="number" min="1" max="30" value="'+(a.lookbackDays||7)+'"></label></div></details><div class="form-actions"><button class="primary">保存设置</button><button type="button" data-run-monitor>立即读取一次</button></div></form><div class="subsection-heading"><h3>最近巡检：'+(a.lastRun?time(a.lastRun.at)+'（检查 '+a.lastRun.checked+' / 新回复 '+a.lastRun.replies+' / 异常 '+a.lastRun.errors+'）':'尚未执行')+'</h3></div>'+((a.exceptions||[]).length?(a.exceptions||[]).map(x=>'<div class="record-error"><b>'+esc(name(x.accountId))+'</b> · '+esc(x.error)+'（下次：'+(x.nextAttemptAt?time(x.nextAttemptAt):'已结束')+'）</div>').join(''):'<div class="empty-state">无巡检异常</div>')+'</section>'+notifyCard;
 }
 
 function workflowPanel(){
@@ -294,7 +295,9 @@ function workflowPanel(){
 }
 
 function schedulesPanel(){
- return `<section class="panel spot"><div class="panel-head"><h2>定时采集</h2></div><form id="schedule-form"><div class="form-grid"><label>复用采集批次<select name="collectionId" required>${(state.collections||[]).length?(state.collections||[]).map(j=>`<option value="${esc(j.id)}">${esc(j.keyword)} · ${j.maxRequests} 请求 / ${j.maxAI} AI</option>`).join(''):'<option value="">暂无可选采集批次</option>'}</select></label><label>间隔（分钟，≥30）<input name="intervalMinutes" type="number" min="30" max="10080" value="1440"></label></div><div class="row"><label class="check-line"><input name="incremental" type="checkbox" checked>跳过 6 小时内扫过的笔记</label><label class="check-line"><input type="checkbox" name="enabled">启用定时任务</label></div><div class="form-actions"><button class="primary">保存定时策略</button></div></form>${(state.schedules||[]).length?(state.schedules||[]).map(s=>`<div class="action-line"><div><b>${esc(s.plan.keyword)}</b> ${badge(s.enabled?'已启用':'已暂停')} <small>下次：${time(s.nextRunAt)}</small></div><button data-schedule-toggle="${esc(s.id)}">${s.enabled?'暂停':'启用'}</button></div>`).join(''):'<div class="empty-state">暂无定时采集计划</div>'}<div class="subsection-heading"><h3>可恢复采集</h3></div>${(state.collections||[]).filter(j=>['已中断','部分完成','失败','已停止'].includes(j.status)&&j.requests<j.maxRequests).map(j=>`<div class="action-line"><div><b>${esc(j.keyword)}</b> ${badge(j.status)}</div><button data-collect-resume="${esc(j.id)}">恢复采集</button></div>`).join('')||'<div class="empty-state">无中断待恢复批次</div>'}</section>`;
+ const hp=state.hotPosts||[],hpc=state.hotPostsConfig||{enabled:true,intervalMinutes:30,maxPostsPerRun:3,minBuyers:1};
+ const hotPostsCard=`<section class="panel spot" style="margin-bottom:14px"><div class="panel-head"><div><h2>高转化热帖持续蹲守池（Hot Post Watcher · ${hp.length} 篇）</h2><p>自动把产出过买方或收到过追问的爆款选课帖纳入蹲守池，定时只刷最新评论抢首评，也可手动粘贴爆帖链接</p></div><div class="form-actions"><button type="button" class="primary" data-hot-poll-all>立即巡检热帖新评论</button></div></div><form id="hot-post-pin-form"><div class="form-grid"><label>小红书笔记链接（含 xsec_token）或抖音视频链接/ID<input name="url" required placeholder="粘贴 https://www.xiaohongshu.com/explore/... 或 https://www.douyin.com/video/..."></label><label>备注标题（可选）<input name="title" placeholder="如：2026 日语网课测评爆帖"></label></div><div class="form-actions"><button>＋ 手动加入热帖蹲守池</button></div></form><details class="advanced-fold"><summary>蹲守频率与自动入池门槛（每 ${hpc.intervalMinutes||30} 分钟 · 单轮 ${hpc.maxPostsPerRun||3} 篇 · ≥${hpc.minBuyers||1} 位买方自动入池）</summary><form id="hot-posts-config-form"><div class="form-grid"><label>巡检间隔（分钟）<input name="intervalMinutes" type="number" min="5" max="1440" value="${hpc.intervalMinutes||30}"></label><label>每轮最多巡检篇数<input name="maxPostsPerRun" type="number" min="1" max="20" value="${hpc.maxPostsPerRun||3}"></label><label>自动入池买方数门槛（1–10）<input name="minBuyers" type="number" min="1" max="10" value="${hpc.minBuyers||1}"></label></div><label class="check-line"><input type="checkbox" name="enabled" ${hpc.enabled!==false?'checked':''}>启用后台自动定时蹲守热帖</label><div class="form-actions"><button class="primary">保存蹲守策略</button></div></form></details>${productTable(['热帖标题 / 平台','产出买方 / 收到追问','最近巡检 / 新增评论','操作'],hp.slice(0,20).map(p=>`<tr><td><b>${esc(p.title)}</b> ${p.pinned?badge('手动置顶'):''} ${p.muted?badge('已暂停'):''}<br><small>${badge(p.platform==='douyin'?'抖音':'小红书')} · 累计 ${p.totalComments} 条评论</small></td><td class="cell-mono"><b>${p.buyerCount}</b> 位买方 / <b>${p.replyCount}</b> 条追问</td><td>${p.lastPolledAt?time(p.lastPolledAt)+'（+'+p.lastNewLeads+' / 累计 +'+p.totalNewLeads+'）':'尚未单独刷新'}${p.lastError?`<div class="record-error">${esc(p.lastError)}</div>`:''}</td><td><div class="record-row-actions"><button type="button" data-hot-poll="${esc(p.feedId)}">刷最新评论</button><button type="button" data-hot-mute="${esc(p.feedId)}" data-muted="${!p.muted}">${p.muted?'恢复':'暂停'}</button><a class="source-link" href="${esc(p.url)}" target="_blank" rel="noopener">原帖 ↗</a></div></td></tr>`))}</section>`;
+ return hotPostsCard+`<section class="panel spot"><div class="panel-head"><h2>定时采集</h2></div><form id="schedule-form"><div class="form-grid"><label>复用采集批次<select name="collectionId" required>${(state.collections||[]).length?(state.collections||[]).map(j=>`<option value="${esc(j.id)}">${esc(j.keyword)} · ${j.maxRequests} 请求 / ${j.maxAI} AI</option>`).join(''):'<option value="">暂无可选采集批次</option>'}</select></label><label>间隔（分钟，≥30）<input name="intervalMinutes" type="number" min="30" max="10080" value="1440"></label></div><div class="row"><label class="check-line"><input name="incremental" type="checkbox" checked>跳过 6 小时内扫过的笔记</label><label class="check-line"><input type="checkbox" name="enabled">启用定时任务</label></div><div class="form-actions"><button class="primary">保存定时策略</button></div></form>${(state.schedules||[]).length?(state.schedules||[]).map(s=>`<div class="action-line"><div><b>${esc(s.plan.keyword)}</b> ${badge(s.enabled?'已启用':'已暂停')} <small>下次：${time(s.nextRunAt)}</small></div><button data-schedule-toggle="${esc(s.id)}">${s.enabled?'暂停':'启用'}</button></div>`).join(''):'<div class="empty-state">暂无定时采集计划</div>'}<div class="subsection-heading"><h3>可恢复采集</h3></div>${(state.collections||[]).filter(j=>['已中断','部分完成','失败','已停止'].includes(j.status)&&j.requests<j.maxRequests).map(j=>`<div class="action-line"><div><b>${esc(j.keyword)}</b> ${badge(j.status)}</div><button data-collect-resume="${esc(j.id)}">恢复采集</button></div>`).join('')||'<div class="empty-state">无中断待恢复批次</div>'}</section>`;
 }
 
 function analysisSettingsPanel(){
@@ -370,12 +373,18 @@ function accountWorkspace(){
  const loginState=check?(check.loggedIn?'已扫码登录':check.connected?'已连接 · 待扫码':'执行器未连接'):'尚未检查';
  const dy=state.douyin?.lastCheck;
  const dyState=dy?.loggedIn?'已登录':dy?.connected?'已打开 · 待扫码':'未启动';
- return title('账号与登录','小红书与抖音账号均在登录后自动识别绑定，通常无需手动登记。')+'<div class="admin-layout"><div>'+productTable(['账号名称','平台','运营人','平台用户 ID','状态'],(state.accounts||[]).map(a=>'<tr><td><b>'+esc(a.name)+'</b></td><td>'+badge(a.platform==='douyin'?'抖音':'小红书')+'</td><td>'+esc(a.operator)+'</td><td><code>'+esc(a.platformId)+'</code></td><td>'+badge(a.status)+'</td></tr>'))+'<details class="advanced-fold"><summary>备用：手动登记账号（扫码后会自动识别，通常无需填）</summary><form id="account-form"><div class="form-grid"><label>运营人<input name="operator" required placeholder="如：雨泽"></label><label>平台用户 ID<input name="platformId" required placeholder="小红书 / 抖音 ID"></label><label>显示名称<input name="name" placeholder="如：雨泽的日语日常"></label></div><div class="form-actions"><button class="primary">登记账号</button></div></form></details></div><div style="display:grid;gap:14px"><aside class="panel admin-aside spot" style="margin:0"><div class="panel-head"><h2>小红书扫码登录</h2>'+badge(loginState)+'</div><div class="form-actions"><button data-exec-action="status" class="primary">检查登录</button><button data-exec-action="qrcode">获取二维码</button></div><div id="login-qr" role="status"></div>'+(check?.error?'<div class="record-error">'+esc(check.error)+'</div>':'')+'<small class="field-hint">最近检查：'+(check?.at?time(check.at):'未记录')+'</small></aside><aside class="panel admin-aside spot" style="margin:0"><div class="panel-head"><div><h2>抖音扫码登录</h2><p>点击「获取抖音登录二维码」直接网页内扫码，或双击目录「启动抖音浏览器.cmd」扫码</p></div>'+badge(dyState)+'</div><div class="form-actions"><button data-douyin-action="open" class="primary">获取抖音登录二维码</button><button data-douyin-action="status">检查登录</button></div><div id="douyin-status" role="status"></div>'+(dy?.error?'<div class="record-error">'+esc(dy.error)+'</div>':'')+'<small class="field-hint">账号：'+esc(dy?.username||'未登录')+' · 最近检查：'+(dy?.at?time(dy.at):'未记录')+'</small></aside></div></div>';
+ const net=state.network,netIssues=net?.issues||[];
+ const netState=!net?'待检测':net.ok?'网络正常':'发现异常';
+ const netHtml=netIssues.length?netIssues.map(i=>`<div class="record-error" style="${i.level==='warn'?'color:var(--amber-ink);background:var(--amber-soft)':''}"><b>${esc(i.title)}</b><br><small>${esc(i.detail||'')}</small></div>`).join(''):(net?'<small class="field-hint">未发现 Clash 残留代理或 DNS 污染问题</small>':'<small class="field-hint">若开过 Clash/VPN 导致二维码出不来、报 HTTP 500，可点此一键检测并修复</small>');
+ const wl=state.whitelist||{teamAccounts:[],ignoredUsers:[],syncedAccounts:[],syncedContactedCount:0};
+ const syncedTags=(wl.syncedAccounts||[]).map(a=>esc(a.name||a.platformId)).filter(Boolean);
+ const wlSection=`<section class="panel spot" style="margin-top:14px"><div class="panel-head"><div><h2>团队防撞车与白名单</h2><p>防止团队账号 1 评完后账号 2 又扫到重复评论，或误评团队自己人的号</p></div>${badge('四重防撞已开启')}</div><p class="field-hint">已自动纳入本机绑定账号 ${state.accounts?.length||0} 个、总控台同步团队账号 ${syncedTags.length} 个（${syncedTags.slice(0,6).join('、')||'连接总控台后自动同步'}）、跨电脑已触达客户锁 ${wl.syncedContactedCount||0} 人。只要目标评论下已出现团队任一账号回复，或总部已锁该客户，系统会自动跳过不重复评论。</p><form id="whitelist-form"><div class="form-grid"><label>团队自有账号白名单（每行或逗号分隔填写昵称或平台 ID，含手机上手动用的小号）<textarea name="teamAccounts" rows="3" placeholder="如：雨泽的日语日常&#10;小葵学日语">${esc((wl.teamAccounts||[]).join('\n'))}</textarea></label><label>免打扰客户白名单（已加微老学员、合作博主等的昵称或 ID，永不触达）<textarea name="ignoredUsers" rows="3" placeholder="如：已报名学员昵称&#10;合作博主ID">${esc((wl.ignoredUsers||[]).join('\n'))}</textarea></label></div><div class="form-actions"><button class="primary">保存防撞车白名单</button></div></form></section>`;
+ return title('账号与登录','小红书与抖音账号均在登录后自动识别绑定，通常无需手动登记。')+'<div class="admin-layout"><div>'+productTable(['账号名称','平台','运营人','平台用户 ID','状态'],(state.accounts||[]).map(a=>'<tr><td><b>'+esc(a.name)+'</b></td><td>'+badge(a.platform==='douyin'?'抖音':'小红书')+'</td><td>'+esc(a.operator)+'</td><td><code>'+esc(a.platformId)+'</code></td><td>'+badge(a.status)+'</td></tr>'))+'<details class="advanced-fold"><summary>备用：手动登记账号（扫码后会自动识别，通常无需填）</summary><form id="account-form"><div class="form-grid"><label>运营人<input name="operator" required placeholder="如：雨泽"></label><label>平台用户 ID<input name="platformId" required placeholder="小红书 / 抖音 ID"></label><label>显示名称<input name="name" placeholder="如：雨泽的日语日常"></label></div><div class="form-actions"><button class="primary">登记账号</button></div></form></details>'+wlSection+'</div><div style="display:grid;gap:14px"><aside class="panel admin-aside spot" style="margin:0"><div class="panel-head"><h2>小红书扫码登录</h2>'+badge(loginState)+'</div><div class="form-actions"><button data-exec-action="status" class="primary">检查登录</button><button data-exec-action="qrcode">获取二维码</button></div><div id="login-qr" role="status"></div>'+(check?.error?'<div class="record-error">'+esc(check.error)+'</div>':'')+'<small class="field-hint">最近检查：'+(check?.at?time(check.at):'未记录')+'</small></aside><aside class="panel admin-aside spot" style="margin:0"><div class="panel-head"><div><h2>抖音扫码登录</h2><p>点击「获取抖音登录二维码」直接网页内扫码，或双击目录「启动抖音浏览器.cmd」扫码</p></div>'+badge(dyState)+'</div><div class="form-actions"><button data-douyin-action="open" class="primary">获取抖音登录二维码</button><button data-douyin-action="status">检查登录</button></div><div id="douyin-status" role="status"></div>'+(dy?.error?'<div class="record-error">'+esc(dy.error)+'</div>':'')+'<small class="field-hint">账号：'+esc(dy?.username||'未登录')+' · 最近检查：'+(dy?.at?time(dy.at):'未记录')+'</small></aside><aside class="panel admin-aside spot" style="margin:0"><div class="panel-head"><div><h2>扫码网络体检与修复</h2><p>专治开过 Clash/代理后 DNS 污染、二维码加载 500 或空白</p></div>'+badge(netState)+'</div><div class="form-actions"><button type="button" data-network-action="repair" class="primary">一键修复代理与 DNS</button><button type="button" data-network-action="diagnose">重新体检</button></div><div id="network-status">'+netHtml+'</div></aside></div></div>';
 }
 
 function runtimeWorkspace(){
- const h=state.health||{},q=h.queues||{};
- return title('运行与诊断','队列、同步及备份状态。')+'<div class="admin-layout"><div><div class="register-heading"><h2>处理队列</h2><div class="form-actions"><button data-page="reports">调用日志 →</button><button data-page="sync">总部同步 →</button><button data-feedback-refresh>刷新状态</button></div></div>'+productTable(['队列名称','当前数量'],[['正在采集任务',q.collections??0],['待处理跟进',q.followups??0],...Object.entries(q.analysis||{}).map(([k,v])=>['AI 分析 · '+k,v])].map(([k,v])=>'<tr><td>'+esc(k)+'</td><td class="cell-mono"><strong>'+esc(v??0)+'</strong></td></tr>'))+'<div class="register-heading"><h2>数据库备份</h2></div>'+productTable(['备份文件名','大小'],(h.backups||[]).map(b=>'<tr><td><code>'+esc(b.name)+'</code></td><td class="cell-mono">'+Math.round(b.bytes/1024)+' KB</td></tr>'))+'</div><aside class="panel admin-aside spot"><div class="panel-head"><h2>本机服务</h2>'+badge('在线')+'</div><dl class="evidence-list"><div><dt>启动时间</dt><dd>'+(h.startedAt?time(h.startedAt):'未记录')+'</dd></div><div><dt>已运行</dt><dd>'+Math.floor((h.uptimeSeconds||0)/60)+' 分钟</dd></div><div><dt>总部同步</dt><dd>'+badge(state.reporting?.status||'尚未上报')+'</dd></div></dl>'+(state.reporting?.error?'<div class="record-error">'+esc(state.reporting.error)+'</div>':'')+'</aside></div>';
+ const h=state.health||{},q=h.queues||{},ls=state.logShipping||{};
+ return title('运行与诊断','队列、同步及备份状态。')+'<div class="admin-layout"><div><div class="register-heading"><h2>处理队列</h2><div class="form-actions"><button data-page="reports">调用日志 →</button><button data-page="sync">总部同步 →</button><button type="button" data-upload-diagnostics>上传诊断日志到总部</button><button data-feedback-refresh>刷新状态</button></div></div>'+productTable(['队列名称','当前数量'],[['正在采集任务',q.collections??0],['待处理跟进',q.followups??0],...Object.entries(q.analysis||{}).map(([k,v])=>['AI 分析 · '+k,v])].map(([k,v])=>'<tr><td>'+esc(k)+'</td><td class="cell-mono"><strong>'+esc(v??0)+'</strong></td></tr>'))+'<div class="register-heading"><h2>数据库备份</h2></div>'+productTable(['备份文件名','大小'],(h.backups||[]).map(b=>'<tr><td><code>'+esc(b.name)+'</code></td><td class="cell-mono">'+Math.round(b.bytes/1024)+' KB</td></tr>'))+'</div><aside class="panel admin-aside spot"><div class="panel-head"><h2>本机服务</h2>'+badge('在线')+'</div><dl class="evidence-list"><div><dt>启动时间</dt><dd>'+(h.startedAt?time(h.startedAt):'未记录')+'</dd></div><div><dt>已运行</dt><dd>'+Math.floor((h.uptimeSeconds||0)/60)+' 分钟</dd></div><div><dt>总部同步</dt><dd>'+badge(state.reporting?.status||'尚未上报')+'</dd></div><div><dt>日志上报</dt><dd>'+(ls.lastSentAt?time(ls.lastSentAt):'等待上报')+'</dd></div></dl>'+(state.reporting?.error?'<div class="record-error">'+esc(state.reporting.error)+'</div>':'')+(ls.lastError?'<div class="record-error">日志上报：'+esc(ls.lastError)+'</div>':'')+'</aside></div>';
 }
 
 function serviceWorkspace(){
@@ -648,6 +657,50 @@ document.addEventListener('click',async e=>{
    }finally{clearInterval(timer);b.disabled=false;b.textContent=orig;}
    return;
   }
+  if(b.dataset.networkAction){
+   b.disabled=true;const orig=b.textContent;b.textContent=b.dataset.networkAction==='repair'?'正在修复…':'正在体检…';
+   try{
+    const res=await api('network/'+b.dataset.networkAction,{});
+    await refresh();
+    const actions=(res.actions||[]).map(a=>a.action).join('；');
+    toast(actions?'已执行：'+actions:(res.ok||res.report?.ok?'网络正常，未发现代理或 DNS 异常':'已更新体检结果，请按提示处理'));
+   }catch(err){toast(err.message);}
+   finally{b.disabled=false;b.textContent=orig;}
+   return;
+  }
+  if(b.hasAttribute('data-upload-diagnostics')){
+   b.disabled=true;const orig=b.textContent;b.textContent='正在上传…';
+   try{const r=await api('logs/upload-diagnostics',{});await refresh();toast('诊断包与最近 '+r.sent+' 条日志已上传到总部');}
+   catch(err){toast(err.message);}
+   finally{b.disabled=false;b.textContent=orig;}
+   return;
+  }
+  if(b.hasAttribute('data-test-webhook')){
+   b.disabled=true;const orig=b.textContent;b.textContent='发送中…';
+   try{
+    const input=$('#notification-form input[name="webhookUrl"]');
+    await api('notifications/test',{webhookUrl:input?.value||''});
+    toast('测试提醒已发送，请查看企微/飞书/钉钉群或桌面弹窗');
+   }catch(err){toast(err.message);}
+   finally{b.disabled=false;b.textContent=orig;}
+   return;
+  }
+  if(b.hasAttribute('data-hot-poll-all')||b.dataset.hotPoll){
+   b.disabled=true;const orig=b.textContent;b.textContent='正在刷评论…';
+   try{
+    const r=await api('hot-posts/poll',{feedId:b.dataset.hotPoll||''});
+    await refresh();
+    toast(r.skipped?(r.reason||'未执行'):`已刷新 ${r.checked} 篇热帖，发现 ${r.added} 条新评论`);
+   }catch(err){toast(err.message);}
+   finally{b.disabled=false;b.textContent=orig;}
+   return;
+  }
+  if(b.dataset.hotMute){
+   b.disabled=true;
+   await api('hot-posts/toggle',{feedId:b.dataset.hotMute,muted:b.dataset.muted==='true'});
+   await refresh();
+   return;
+  }
   if(b.dataset.execCancel){b.disabled=true;await api('executor/cancel',{id:b.dataset.execCancel});await refresh();return;}
   if(b.hasAttribute('data-run-monitor')){
    b.disabled=true;const orig=b.textContent;b.textContent='读取中…';
@@ -744,6 +797,7 @@ document.addEventListener('submit',async e=>{
    return;
   }
   if(f.id==='account-form')await api('accounts',b);
+  else if(f.id==='whitelist-form'){await api('whitelist/save',b);toast('防撞车白名单已保存');}
   else if(f.id==='task-form')await api('tasks',{...b,leadId:f.dataset.id});
   else if(f.id==='review-form')await api('review',{...b,leadId:f.dataset.id});
   else if(f.classList.contains('event-form'))await api('event',{...b,taskId:f.dataset.task,eventId:crypto.randomUUID()});
@@ -756,6 +810,9 @@ document.addEventListener('submit',async e=>{
   else if(f.id==='customer-form')await api('customers/save',{...b,userId:f.dataset.user,nextFollowAt:b.nextFollowAt?b.nextFollowAt+':00+08:00':''});
   else if(f.id==='customer-note-form')await api('customers/note',{...b,userId:f.dataset.user});
   else if(f.id==='automation-form')await api('automation/config',{...b,enabled:b.enabled==='on'});
+  else if(f.id==='notification-form'){await api('notifications/config',{...b,enabled:b.enabled==='on',desktopNotify:b.desktopNotify==='on'});toast('客户追问提醒设置已保存');}
+  else if(f.id==='hot-post-pin-form'){await api('hot-posts/pin',b);f.reset();toast('已加入高转化热帖蹲守池');}
+  else if(f.id==='hot-posts-config-form'){await api('hot-posts/config',{...b,enabled:b.enabled==='on'});toast('热帖蹲守策略已保存');}
   else if(f.id==='workflow-form')await api('workflow/config',{...b,enabled:b.enabled==='on',activeHoursEnabled:b.activeHoursEnabled==='on'});
   else if(f.id==='collector-config-form')await api('collector/config',b);
   else if(f.id==='ai-settings-form')await api('settings',b);

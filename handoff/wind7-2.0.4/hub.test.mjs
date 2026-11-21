@@ -32,3 +32,36 @@ test('两台设备争抢客户只能一台领取，提交占用后即使原设�
   assert.equal((await send({action:'reserve-customer',operationId:'third'})).status,409);
  }finally{await new Promise(r=>hub.close(r));}
 });
+
+test('总控台接收团队集中日志、设备心跳与诊断包并支持按级别筛选',async()=>{
+ await new Promise(r=>hub.listen(0,'127.0.0.1',r));
+ const base='http://127.0.0.1:'+hub.address().port;
+ try{
+  const unauth=await fetch(base+'/api/logs',{method:'POST',headers:{Authorization:'Bearer wrong'},body:JSON.stringify({deviceId:'device',entries:[]})});
+  assert.equal(unauth.status,401);
+  const res=await fetch(base+'/api/logs',{
+   method:'POST',
+   headers:{'Content-Type':'application/json',Authorization:'Bearer test'},
+   body:JSON.stringify({
+    protocol:1,deviceId:'device',deviceName:'运营1号机',version:'2.0.6',hostname:'PC-01',
+    heartbeat:{xhs:{loggedIn:true,username:'小红书1号'},network:{ok:false,summary:'【异常】系统代理指向的端口已关闭'}},
+    entries:[
+     {at:'2026-11-21T10:00:00.000Z',level:'info',source:'server',msg:'工作台启动'},
+     {at:'2026-11-21T10:01:00.000Z',level:'error',source:'executor',msg:'小红书二维码获取超时 HTTP 500'}
+    ],
+    diagnostics:{note:'扫码500诊断包'}
+   })
+  });
+  assert.equal(res.status,200);
+  const errors=await(await fetch(base+'/api/logs?device=device&level=error&q=500')).json();
+  assert.equal(errors.length,1);
+  assert.equal(errors[0].source,'executor');
+  const devices=await(await fetch(base+'/api/devices')).json();
+  const dev=devices.find(d=>d.deviceId==='device');
+  assert.equal(dev.deviceName,'运营1号机');
+  assert.equal(dev.errors24h,1);
+  const diags=await(await fetch(base+'/api/diagnostics?device=device')).json();
+  assert.equal(diags.length,1);
+  assert.equal(diags[0].body.note,'扫码500诊断包');
+ }finally{await new Promise(r=>hub.close(r));}
+});

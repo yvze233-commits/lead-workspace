@@ -5,6 +5,7 @@ import net from 'node:net';
 import path from 'node:path';
 import {verifyRuntime, connectionToken} from './runtime-check.mjs';
 import {appendBoundedLog} from './maintenance.mjs';
+import {directEnv} from './network-doctor.mjs';
 
 const executorVersion = 'v2.7.4';
 const executorDownloadUrl = 'https://github.com/xpzouying/xiaohongshu-mcp/releases/download/' + executorVersion + '/xiaohongshu-mcp-windows-amd64.exe';
@@ -104,6 +105,8 @@ export async function startBundledExecutor(root, {port = Number(process.env.LEAD
  const connection = {baseUrl: 'http://127.0.0.1:' + port, token};
  writeFileSync(paths.connection, JSON.stringify(connection), {mode: 0o600});
  const log = path.join(paths.data, 'service.log');
+ const cleanEnv = await directEnv(process.env).catch(() => ({...process.env}));
+ const noProxy = [cleanEnv.NO_PROXY, cleanEnv.no_proxy, '127.0.0.1,localhost,xiaohongshu.com,.xiaohongshu.com,xhscdn.com,.xhscdn.com,rednotecdn.com,.rednotecdn.com'].filter(Boolean).join(',');
  let child, timer, stopping = false, launchError;
 
  function launch() {
@@ -111,7 +114,7 @@ export async function startBundledExecutor(root, {port = Number(process.env.LEAD
   const visible = process.env.LEAD_BROWSER_VISIBLE === '1';
   child = spawn(executable, ['-headless=' + (visible ? 'false' : 'true'), '-port', '127.0.0.1:' + port], {
    cwd: paths.data, windowsHide: !visible, stdio: ['ignore', 'pipe', 'pipe'],
-   env: {...process.env, LOCALAPPDATA: paths.cache, COOKIES_PATH: paths.cookies, TEMP: paths.temp, TMP: paths.temp, AUTH_TOKEN: token}
+   env: {...cleanEnv, NO_PROXY: noProxy, no_proxy: noProxy, LOCALAPPDATA: paths.cache, COOKIES_PATH: paths.cookies, TEMP: paths.temp, TMP: paths.temp, AUTH_TOKEN: token}
   });
   for (const stream of [child.stdout, child.stderr]) {
    stream.on('data', chunk => {

@@ -9,32 +9,134 @@ const root=path.dirname(fileURLToPath(import.meta.url)),dir=process.env.HUB_DATA
 const db=new DatabaseSync(path.join(dir,'hub.db'));db.exec('CREATE TABLE IF NOT EXISTS devices(id TEXT PRIMARY KEY,revision INTEGER,body TEXT,receivedAt TEXT)');
 db.exec('CREATE TABLE IF NOT EXISTS customer_owners(userId TEXT PRIMARY KEY,deviceId TEXT NOT NULL,operationId TEXT NOT NULL,accountId TEXT,state TEXT NOT NULL,updatedAt TEXT NOT NULL)');
 function rememberContacts(deviceId,data){
+ const upsert=db.prepare("INSERT INTO customer_owners VALUES(?,?,?,?,?,?) ON CONFLICT(userId) DO UPDATE SET state='attempted' WHERE customer_owners.deviceId=excluded.deviceId AND customer_owners.operationId=excluded.operationId");
+ const at=new Date().toISOString();
  for(const x of data?.executions||[]){
-  const userId=x.target?.userId||(data.leads||[]).find(l=>l.id===x.leadId)?.userId;
+  const lead=(data.leads||[]).find(l=>l.id===x.leadId);
+  const userId=x.target?.userId||lead?.userId;
+  const commentId=x.target?.commentId||lead?.commentId||'';
   if(x.sendPhase==='preflight')continue;
   if(!userId||!['发送中','结果未知','执行器报告成功','已核验成功'].includes(x.status))continue;
-  db.prepare("INSERT INTO customer_owners VALUES(?,?,?,?,?,?) ON CONFLICT(userId) DO UPDATE SET state='attempted' WHERE customer_owners.deviceId=excluded.deviceId AND customer_owners.operationId=excluded.operationId").run(userId,deviceId,x.taskId||x.id,x.accountId||'','attempted',new Date().toISOString());
+  upsert.run(userId,deviceId,x.taskId||x.id,x.accountId||'','attempted',at);
+  if(commentId)upsert.run('comment:'+commentId,deviceId,x.taskId||x.id,x.accountId||'','attempted',at);
  }
+}
+db.exec('CREATE TABLE IF NOT EXISTS shared_config(id TEXT PRIMARY KEY,body TEXT NOT NULL)');
+function readSharedConfig(){
+ const r=db.prepare("SELECT body FROM shared_config WHERE id='global'").get();
+ const c=r?JSON.parse(r.body):{};
+ return {teamAccounts:Array.isArray(c.teamAccounts)?c.teamAccounts:[],ignoredUsers:Array.isArray(c.ignoredUsers)?c.ignoredUsers:[],peerKeywords:Array.isArray(c.peerKeywords)?c.peerKeywords:[],webhookUrl:String(c.webhookUrl||''),updatedAt:c.updatedAt||''};
+}
+function saveSharedConfig(b){
+ const split=v=>(Array.isArray(v)?v:String(v||'').split(/[\r\n,，;；、]+/)).map(x=>String(x||'').trim().slice(0,120)).filter(Boolean).slice(0,1000);
+ const webhookUrl=String(b.webhookUrl||'').trim().slice(0,500);
+ if(webhookUrl&&!/^https?:\/\//i.test(webhookUrl))throw Error('Webhook 地址无效');
+ const cfg={teamAccounts:[...new Set(split(b.teamAccounts))],ignoredUsers:[...new Set(split(b.ignoredUsers))],peerKeywords:[...new Set(split(b.peerKeywords))],webhookUrl,updatedAt:new Date().toISOString()};
+ db.prepare("INSERT OR REPLACE INTO shared_config VALUES('global',?)").run(JSON.stringify(cfg));
+ return cfg;
+}
+function buildTeamRoster(excludeDeviceId=''){
+ const accMap=new Map();
+ for(const r of db.prepare('SELECT body FROM devices').all()){
+  try{for(const a of JSON.parse(r.body)?.data?.accounts||[])if(a?.platformId||a?.name)accMap.set((a.platformId||'')+'|'+(a.name||''),{platformId:a.platformId||'',name:a.name||''});}catch{}
+ }
+ for(const h of db.prepare('SELECT body FROM heartbeats').all()){
+  try{const b=JSON.parse(h.body||'{}');for(const p of [b.xhs,b.douyin])if(p?.loggedIn&&(p.platformId||p.username))accMap.set((p.platformId||'')+'|'+(p.username||''),{platformId:p.platformId||'',name:p.username||''});}catch{}
+ }
+ // 只向当前设备下发「其他设备」已领取/已触达的客户与评论，避免本机待发送草稿误把自己的总部锁当成其他电脑撞车
+ const owners=db.prepare('SELECT userId FROM customer_owners WHERE deviceId!=? ORDER BY updatedAt DESC LIMIT 5000').all(String(excludeDeviceId||'')).map(r=>r.userId);
+ return {
+  accounts:[...accMap.values()],
+  contactedUserIds:owners.filter(k=>!k.startsWith('comment:')),
+  contactedCommentIds:owners.filter(k=>k.startsWith('comment:')).map(k=>k.slice(8)),
+  sharedConfig:readSharedConfig()
+ };
 }
 for(const r of db.prepare('SELECT id,body FROM devices').all())rememberContacts(r.id,JSON.parse(r.body).data);
 const credentials=JSON.parse(readFileSync(path.join(dir,'devices.json'),'utf8'));
 const equal=(a,b)=>{const x=Buffer.from(a||''),y=Buffer.from(b||'');return x.length===y.length&&timingSafeEqual(x,y);};
+// 日志与设备心跳：各运营电脑通过 log-shipper.mjs 上报，管理员在 /logs 页面集中排查
+db.exec('CREATE TABLE IF NOT EXISTS logs(id INTEGER PRIMARY KEY AUTOINCREMENT,deviceId TEXT NOT NULL,deviceName TEXT,at TEXT NOT NULL,receivedAt TEXT NOT NULL,level TEXT,source TEXT,msg TEXT,extra TEXT)');
+db.exec('CREATE INDEX IF NOT EXISTS logs_device_at ON logs(deviceId,at)');db.exec('CREATE INDEX IF NOT EXISTS logs_level_at ON logs(level,at)');
+db.exec('CREATE TABLE IF NOT EXISTS heartbeats(deviceId TEXT PRIMARY KEY,deviceName TEXT,version TEXT,hostname TEXT,receivedAt TEXT NOT NULL,body TEXT)');
+db.exec('CREATE TABLE IF NOT EXISTS diagnostics(id INTEGER PRIMARY KEY AUTOINCREMENT,deviceId TEXT NOT NULL,deviceName TEXT,receivedAt TEXT NOT NULL,body TEXT)');
+const logRetentionDays=Number(process.env.HUB_LOG_DAYS||30);
+function pruneLogs(){const cutoff=new Date(Date.now()-logRetentionDays*86400000).toISOString();db.prepare('DELETE FROM logs WHERE receivedAt<?').run(cutoff);db.prepare('DELETE FROM diagnostics WHERE receivedAt<?').run(cutoff);}
+if(process.env.NODE_ENV!=='test'){pruneLogs();setInterval(pruneLogs,6*3600000).unref();}
+const authorized=(req,deviceId)=>{const token=credentials[deviceId]||credentials._deployment;return !!token&&equal(req.headers.authorization,'Bearer '+token);};
+// 看板/日志查询：本机（回环地址）直接允许；其他来源需 HUB_ADMIN_TOKEN（Authorization: Bearer 或 ?key=）
+const loopback=req=>['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress)&&!req.headers['x-forwarded-for'];
+function adminAllowed(req,url){if(loopback(req))return true;const key=process.env.HUB_ADMIN_TOKEN;if(!key)return false;return equal(req.headers.authorization,'Bearer '+key)||equal(url.searchParams.get('key')||'',key);}
+async function readBody(req,limit){let raw='';for await(const c of req){raw+=c;if(Buffer.byteLength(raw)>limit)throw Error('上报内容过大');}return JSON.parse(raw);}
+function ingestLogs(body){
+ const receivedAt=new Date().toISOString(),entries=Array.isArray(body.entries)?body.entries.slice(-2000):[];
+ const insert=db.prepare('INSERT INTO logs(deviceId,deviceName,at,receivedAt,level,source,msg,extra) VALUES(?,?,?,?,?,?,?,?)');
+ db.exec('BEGIN');
+ try{
+  for(const e of entries){const at=Number.isFinite(Date.parse(e?.at))?new Date(e.at).toISOString():receivedAt;insert.run(body.deviceId,String(body.deviceName||'').slice(0,100),at,receivedAt,String(e?.level||'info').slice(0,10),String(e?.source||'').slice(0,40),String(e?.msg||'').slice(0,4000),e?.extra===undefined?null:JSON.stringify(e.extra).slice(0,8000));}
+  if(body.heartbeat)db.prepare('INSERT OR REPLACE INTO heartbeats VALUES(?,?,?,?,?,?)').run(body.deviceId,String(body.deviceName||'').slice(0,100),String(body.version||'').slice(0,40),String(body.hostname||'').slice(0,100),receivedAt,JSON.stringify(body.heartbeat).slice(0,50000));
+  if(body.diagnostics)db.prepare('INSERT INTO diagnostics(deviceId,deviceName,receivedAt,body) VALUES(?,?,?,?)').run(body.deviceId,String(body.deviceName||'').slice(0,100),receivedAt,JSON.stringify(body.diagnostics).slice(0,2000000));
+  db.exec('COMMIT');
+ }catch(e){db.exec('ROLLBACK');throw e;}
+ return {accepted:entries.length,receivedAt};
+}
+function queryLogs(url){
+ const where=[],args=[];const p=url.searchParams;
+ if(p.get('device')){where.push('deviceId=?');args.push(p.get('device'));}
+ if(p.get('level')){const levels=p.get('level')==='error'?['error','fatal']:p.get('level')==='warn'?['warn','error','fatal']:[p.get('level')];where.push('level IN ('+levels.map(()=>'?').join(',')+')');args.push(...levels);}
+ if(p.get('source')){where.push('source=?');args.push(p.get('source'));}
+ if(p.get('since')){where.push('at>=?');args.push(p.get('since'));}
+ if(p.get('until')){where.push('at<=?');args.push(p.get('until'));}
+ if(p.get('q')){where.push('(msg LIKE ? OR extra LIKE ?)');args.push('%'+p.get('q')+'%','%'+p.get('q')+'%');}
+ const limit=Math.min(2000,Math.max(1,Number(p.get('limit'))||300));
+ return db.prepare('SELECT id,deviceId,deviceName,at,receivedAt,level,source,msg,extra FROM logs'+(where.length?' WHERE '+where.join(' AND '):'')+' ORDER BY at DESC,id DESC LIMIT '+limit).all(...args).map(r=>({...r,extra:r.extra?JSON.parse(r.extra):undefined}));
+}
 export const hub=http.createServer(async(req,res)=>{
  res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Cache-Control','no-store');
  try{
+  const url=new URL(req.url,'http://hub');
+  if(req.method==='POST'&&url.pathname==='/api/logs'){
+   const body=await readBody(req,8e6);
+   if(typeof body.deviceId!=='string'||!body.deviceId||body.deviceId.length>200||!authorized(req,body.deviceId)){res.writeHead(401);return res.end();}
+   res.setHeader('Content-Type','application/json');return res.end(JSON.stringify({...ingestLogs(body),teamRoster:buildTeamRoster(body.deviceId)}));
+  }
+  if(url.pathname==='/api/shared-config'){
+   if(!adminAllowed(req,url)){res.writeHead(403);return res.end('forbidden');}
+   res.setHeader('Content-Type','application/json');
+   if(req.method==='GET')return res.end(JSON.stringify(readSharedConfig()));
+   if(req.method==='POST')return res.end(JSON.stringify(saveSharedConfig(await readBody(req,1e6))));
+  }
+  if(req.method==='GET'&&['/api/logs','/api/devices','/api/diagnostics','/logs'].includes(url.pathname)){
+   if(!adminAllowed(req,url)){res.writeHead(403);return res.end('forbidden');}
+   if(url.pathname==='/logs'){res.setHeader('Content-Type','text/html; charset=utf-8');return res.end(readFileSync(path.join(root,'public','hub-logs.html')));}
+   res.setHeader('Content-Type','application/json');
+   if(url.pathname==='/api/logs')return res.end(JSON.stringify(queryLogs(url)));
+   if(url.pathname==='/api/diagnostics')return res.end(JSON.stringify(db.prepare('SELECT id,deviceId,deviceName,receivedAt,body FROM diagnostics'+(url.searchParams.get('device')?' WHERE deviceId=?':'')+' ORDER BY id DESC LIMIT 20').all(...(url.searchParams.get('device')?[url.searchParams.get('device')]:[])).map(r=>({...r,body:JSON.parse(r.body)}))));
+   const since=new Date(Date.now()-86400000).toISOString();
+   const counts=Object.fromEntries(db.prepare("SELECT deviceId,SUM(level IN ('error','fatal')) errors,SUM(level='warn') warns,MAX(CASE WHEN level IN ('error','fatal') THEN at END) lastErrorAt FROM logs WHERE at>=? GROUP BY deviceId").all(since).map(r=>[r.deviceId,r]));
+   return res.end(JSON.stringify(db.prepare('SELECT * FROM heartbeats ORDER BY receivedAt DESC').all().map(r=>({...r,body:JSON.parse(r.body||'{}'),errors24h:counts[r.deviceId]?.errors||0,warns24h:counts[r.deviceId]?.warns||0,lastErrorAt:counts[r.deviceId]?.lastErrorAt||null}))));
+  }
   if(req.method==='POST'&&req.url==='/api/ingest'){
    let raw='';for await(const c of req){raw+=c;if(Buffer.byteLength(raw)>20e6)throw Error('上报超过20MB');}const body=JSON.parse(raw);
    if(!(credentials[body.deviceId]||credentials._deployment)||!equal(req.headers.authorization,'Bearer '+(credentials[body.deviceId]||credentials._deployment))){res.writeHead(401);return res.end();}
    if(body.action){
     if(!['reserve-customer','begin-contact','release-customer'].includes(body.action)||![body.userId,body.deviceId,body.operationId].every(x=>typeof x==='string'&&x.length>0&&x.length<=200))throw Error('客户归属请求无效');
-    const old=db.prepare('SELECT * FROM customer_owners WHERE userId=?').get(body.userId);
-    const own=old&&old.deviceId===body.deviceId&&old.operationId===body.operationId;
+    const commentKey=typeof body.commentId==='string'&&body.commentId.trim()&&body.commentId.length<=200?'comment:'+body.commentId.trim():'';
+    const keys=commentKey?[body.userId,commentKey]:[body.userId];
     res.setHeader('Content-Type','application/json');
-    if(old&&(!own||old.state==='attempted')){res.writeHead(409);return res.end(JSON.stringify({allowed:false,error:old.state==='attempted'?'总部已有该客户的触达或待核验记录，已阻止重复评论':'客户已由其他任务领取，请勿重复触达'}));}
+    for(const k of keys){
+     const old=db.prepare('SELECT * FROM customer_owners WHERE userId=?').get(k);
+     const own=old&&old.deviceId===body.deviceId&&old.operationId===body.operationId;
+     if(old&&(!own||old.state==='attempted')){res.writeHead(409);return res.end(JSON.stringify({allowed:false,error:old.state==='attempted'?'总部已有该客户或该条评论的触达记录，已阻止重复评论':'客户或该条评论已由团队其他任务领取，请勿重复触达'}));}
+    }
     if(body.action==='release-customer'){
-     if(own)db.prepare("DELETE FROM customer_owners WHERE userId=? AND state='reserved'").run(body.userId);
+     for(const k of keys){
+      const old=db.prepare('SELECT * FROM customer_owners WHERE userId=?').get(k);
+      if(old&&old.deviceId===body.deviceId&&old.operationId===body.operationId)db.prepare("DELETE FROM customer_owners WHERE userId=? AND state='reserved'").run(k);
+     }
     }else{
-     db.prepare('INSERT OR REPLACE INTO customer_owners VALUES(?,?,?,?,?,?)').run(body.userId,body.deviceId,body.operationId,String(body.accountId||''),body.action==='begin-contact'?'attempted':'reserved',new Date().toISOString());
+     const at=new Date().toISOString(),st=body.action==='begin-contact'?'attempted':'reserved';
+     for(const k of keys)db.prepare('INSERT OR REPLACE INTO customer_owners VALUES(?,?,?,?,?,?)').run(k,body.deviceId,body.operationId,String(body.accountId||''),st,at);
     }
     return res.end(JSON.stringify({allowed:true}));
    }
@@ -43,13 +145,15 @@ export const hub=http.createServer(async(req,res)=>{
    if(body.protocol===2&&old&&body.revision<=old.revision&&JSON.parse(old.body).id!==body.id){res.writeHead(409);return res.end(JSON.stringify({code:body.revision<old.revision?'revision_regression':'revision_conflict',revision:old.revision,error:'restore reconciliation required'}));}
    if(body.mode==='delta'&&(!old||body.revision>old.revision)){if(!old||old.revision!==body.baseRevision){res.writeHead(409);return res.end(JSON.stringify({error:'base revision mismatch'}));}body.data=applyDelta(JSON.parse(old.body).data,body.patch);delete body.patch;}
    if(!old||body.revision>old.revision){db.prepare('INSERT OR REPLACE INTO devices VALUES(?,?,?,?)').run(body.deviceId,body.revision,JSON.stringify(body),new Date().toISOString());rememberContacts(body.deviceId,body.data);}
-   res.setHeader('Content-Type','application/json');return res.end(JSON.stringify({acceptedId:body.id,applied:!old||body.revision>old.revision||JSON.parse(old.body).id===body.id,revision:Math.max(old?.revision||0,body.revision)}));
+   res.setHeader('Content-Type','application/json');return res.end(JSON.stringify({acceptedId:body.id,applied:!old||body.revision>old.revision||JSON.parse(old.body).id===body.id,revision:Math.max(old?.revision||0,body.revision),teamRoster:buildTeamRoster(body.deviceId)}));
   }
   if(req.method==='GET'&&req.url==='/api/dashboard'){
+    if(!adminAllowed(req,url)){res.writeHead(403);return res.end('forbidden');}
    res.setHeader('Content-Type','application/json');return res.end(JSON.stringify(db.prepare('SELECT body,receivedAt FROM devices').all().map(r=>({...JSON.parse(r.body),receivedAt:r.receivedAt}))));
   }
-  if(req.method==='GET'&&req.url==='/'){res.setHeader('Content-Type','text/html; charset=utf-8');return res.end(readFileSync(path.join(root,'public','hub.html')));}
+  if(req.method==='GET'&&url.pathname==='/'){if(!adminAllowed(req,url)){res.writeHead(403);return res.end('forbidden');}res.setHeader('Content-Type','text/html; charset=utf-8');return res.end(readFileSync(path.join(root,'public','hub.html')));}
   res.writeHead(404);res.end();
  }catch(e){res.writeHead(400,{'Content-Type':'application/json'});res.end(JSON.stringify({error:e.message}));}
 });
-if(process.env.NODE_ENV!=='test')hub.listen(Number(process.env.HUB_PORT||8780),'127.0.0.1',()=>console.log('数据总控制台 http://127.0.0.1:8780'));
+// 默认只监听本机；在管理员电脑上直接接收局域网/内网穿透上报时设置 HUB_HOST=0.0.0.0 并配置 HUB_ADMIN_TOKEN
+if(process.env.NODE_ENV!=='test')hub.listen(Number(process.env.HUB_PORT||8780),process.env.HUB_HOST||'127.0.0.1',()=>console.log('数据总控制台 http://127.0.0.1:'+(process.env.HUB_PORT||8780)+'  ·  日志中心 http://127.0.0.1:'+(process.env.HUB_PORT||8780)+'/logs'));

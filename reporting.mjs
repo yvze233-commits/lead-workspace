@@ -2,6 +2,7 @@ import {sanitizeReport} from './report-redaction.mjs';
 import {existsSync,readFileSync} from 'node:fs';
 import {diffData} from './sync-protocol.mjs';
 import {createHash,randomUUID} from 'node:crypto';
+import {mergeTeamRoster} from './whitelist.mjs';
 export function reportingData({all}){
  const leads=all('lead'),accounts=all('account'),campaigns=all('campaign'),history=all('analysis-history');
  const account=id=>{const a=accounts.find(a=>a.id===id);return a?{id:a.id,operator:a.operator,name:a.name,platformId:a.platformId}:null;};
@@ -34,16 +35,19 @@ export function installReporting({all,get,put,now,fetcher=fetch,managedDeploymen
    if(response.status===409){const conflict=await response.json().catch(()=>({}));if(['revision_regression','revision_conflict'].includes(conflict.code)){put('report-outbox',{...job,status:'恢复校验暂停',recoveryBlocked:true,error:'本机数据版本落后或与总部冲突。已暂停同步，保留两端数据；请管理员核对恢复记录。总部版本：'+conflict.revision});return {ok:false,error:'恢复版本冲突，未覆盖总部数据'};}put('report-outbox',{...job,envelope:{...job.envelope,mode:'snapshot',data:job.snapshot,patch:undefined,baseRevision:undefined},status:'待重试',error:'接收端版本缺失，下次发送完整快照'});return {ok:false,error:'接收端版本缺失，已准备完整快照'};}
    if(!response.ok)throw Error('接收端 HTTP '+response.status);
    const receipt=await response.json();if(receipt.acceptedId!==job.envelope.id)throw Error('接收端未确认这次上报');if(receipt.applied!==true||receipt.revision!==job.envelope.revision)throw Error('接收端尚未提供可靠版本确认，请升级 wind7 接收协议；本机保留待传数据');
+   if(receipt.teamRoster)mergeTeamRoster({get,put,now},receipt.teamRoster);
    put('reporting-baseline',{id:'reporting-baseline',revision:job.envelope.revision,data:job.snapshot});
    put('report-outbox',{...job,status:'已上报',sentAt:now(),error:'',failures:0,nextAttemptAt:null});return {ok:true};
   }catch(e){const job=get('reporting-outbox');if(job)put('report-outbox',{...job,status:'待重试',error:e.message,failures:(job.failures||0)+1,nextAttemptAt:new Date(Date.parse(now())+Math.min(1800000,30000*2**Math.min(job.failures||0,6))).toISOString()});return {ok:false,error:e.message};}finally{busy=false;}
  }
- return {flush,coordination:()=>({...config(),enabled:!!managed&&managed.coordinationEnabled===true}),state(){const c=config(),j=get('reporting-outbox');return {reporting:{...c,managed:!!managed,coordinationEnabled:!!managed&&managed.coordinationEnabled===true,token:undefined,hasToken:!!c.token,status:j?.status||'尚未上报',sentAt:j?.sentAt,error:j?.error}};},configure(b){
+ const isCoordEnabled=()=>{const c=config();return !!c?.enabled&&((!!managed&&managed.coordinationEnabled!==false)||c.coordinationEnabled===true);};
+ return {flush,coordination:()=>({...config(),enabled:isCoordEnabled()}),state(){const c=config(),j=get('reporting-outbox');return {reporting:{...c,managed:!!managed,coordinationEnabled:isCoordEnabled(),token:undefined,hasToken:!!c.token,status:j?.status||'尚未上报',sentAt:j?.sentAt,error:j?.error}};},configure(b){
   if(managed)throw Error('总部同步由部署统一管理，无需运营配置');
   if(busy)throw Error('上报中，请稍后修改配置');const c=config(),u=new URL(b.url);
-  if(u.username||u.password||u.hash||u.search||!(u.protocol==='https:'||(u.protocol==='http:'&&['127.0.0.1','localhost'].includes(u.hostname))))throw Error('正式接收地址必须使用 HTTPS；本机允许 HTTP');
+  const isLocalOrLan=h=>{if(['127.0.0.1','localhost'].includes(h)||h.endsWith('.local'))return true;const p=h.split('.').map(Number);return p.length===4&&p.every(n=>Number.isInteger(n)&&n>=0&&n<=255)&&(p[0]===10||p[0]===127||(p[0]===172&&p[1]>=16&&p[1]<=31)||(p[0]===192&&p[1]===168)||(p[0]===100&&p[1]>=64&&p[1]<=127));};
+  if(u.username||u.password||u.hash||u.search||!(u.protocol==='https:'||(u.protocol==='http:'&&isLocalOrLan(u.hostname))))throw Error('公网接收地址必须使用 HTTPS；本机或局域网/内网组网 IP 允许 HTTP');
   const token=String(b.token||c.token);if(!token)throw Error('需要设备凭证');
-  put('config',{...c,url:u.href,token,deviceName:String(b.deviceName||c.deviceName).slice(0,100),enabled:b.enabled===true});
+  put('config',{...c,url:u.href,token,deviceName:String(b.deviceName||c.deviceName).slice(0,100),enabled:b.enabled===true,coordinationEnabled:b.coordinationEnabled===true});
   put('reporting-baseline',{id:'reporting-baseline',revision:0,data:{}});
   put('report-state',{id:'reporting-last',hash:'',revision:get('reporting-last')?.revision||0});return {ok:true};
  }};

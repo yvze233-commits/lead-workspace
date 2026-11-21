@@ -14,6 +14,7 @@ if not defined BROWSER (
   exit /b 1
 )
 
-echo 正在启动抖音专用浏览器窗口（调试端口 9222）...
+ipconfig /flushdns >nul 2>&1
+echo 正在启动抖音专用浏览器窗口（调试端口 9222，已绕过本机系统代理）...
 echo 请在弹出的窗口中扫码登录抖音，登录后保持窗口开启，回到工作台点击「检查登录」。
-start "" "%BROWSER%" --remote-debugging-port=9222 --user-data-dir="%PROFILE%" --no-first-run --no-default-browser-check --disable-blink-features=AutomationControlled --new-window --window-size=1180,820 "https://www.douyin.com/"
+start "" "%BROWSER%" --remote-debugging-port=9222 --user-data-dir="%PROFILE%" --no-first-run --no-default-browser-check --disable-blink-features=AutomationControlled --no-proxy-server --new-window --window-size=1180,820 "https://www.douyin.com/"

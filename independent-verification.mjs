@@ -4,7 +4,7 @@ import {payload} from './collector.mjs';
 // TikHub's app user IDs differ from web IDs; match the web-verified comment ID,
 // exact body and target instead of guessing an identity mapping.
 export async function readIndependentReply(x,{apiKey,fetcher=fetch,maxPages=3}){
- if(!apiKey||!x.verifiedCommentId||x.kind!=='reply')return null;
+ if(!apiKey||!x.verifiedCommentId||x.kind!=='reply'||(x.platform&&x.platform!=='xhs'))return null;
  let cursor='',index=1;const pages=[];
  for(let page=0;page<maxPages;page++){
   const url=new URL('https://api.tikhub.io/api/v1/xiaohongshu/app_v2/get_note_sub_comments');

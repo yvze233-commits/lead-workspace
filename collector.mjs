@@ -1,5 +1,6 @@
 import {capabilities} from './collection-plan.mjs';
 import {isLowValueComment} from './contact-policy.mjs';
+import {isTeamAccount,findTeamReplyInSubComments,collisionReason} from './whitelist.mjs';
 import {randomUUID} from 'node:crypto';
 import {sourceTime} from './source-time.mjs';
 export function payload(raw){
@@ -89,16 +90,22 @@ export function installCollector({all,get,put,aiRoute,enqueueAnalysis,now,fetche
   }
   const associate=(lead,metadata={})=>put('lead',{...lead,...metadata,
    collectionIds:[...new Set([...(lead.collectionIds||[]),lead.collectionId,job.id].filter(Boolean))]});
-  async function add(item,note,kind,parent='',rank=0){
+  async function add(item,note,kind,parent='',rank=0,teamReplier=''){
    if(get(job.id)?.cancelRequested)throw Error('已停止采集');
-   const user=authorOf(item),userId=authorIdOf(item),noteAuthorId=authorIdOf(note);const source=item.comment_id||item.id||item.note_id;const content=kind==='note'?[item.title||item.display_title,item.desc||item.content].filter(Boolean).join('\n'):item.content||item.text;
+   const user=authorOf(item),userId=authorIdOf(item),noteAuthorId=authorIdOf(note),nick=user.nickname||user.nick_name||'';const source=item.comment_id||item.id||item.note_id;const content=kind==='note'?[item.title||item.display_title,item.desc||item.content].filter(Boolean).join('\n'):item.content||item.text;
    if(!userId||!source||!content){job.skipped++;return}
    if(job.commentersOnly&&(!noteAuthorId||userId===noteAuthorId)){job.skipped++;return}
+   // 团队自己的账号发出的评论，直接跳过不作为客户线索入库
+   if(kind==='comment'&&isTeamAccount({all,get},{userId,name:nick})){job.skipped++;return}
+   const collision=kind==='comment'?(teamReplier?`团队账号「${teamReplier}」已在该评论下回复过`:collisionReason({all,get},{userId,name:nick,commentId:String(source)})):'';
    const prefix=useDouyin?'dy':'xhs',sourceId=`${prefix}:${kind}:${source}`,existing=all('lead').find(l=>l.sourceId===sourceId);if(existing){if(!replay)job.duplicates++;const context=[note.title||note.display_title,note.desc,parent].filter(Boolean).join('\n');const changed=existing.content!==String(content)||existing.context!==context;
     if(changed&&existing.analysis)put('analysis-history',{id:randomUUID(),leadId:existing.id,analysis:existing.analysis,analyzedAt:existing.analyzedAt,replacedAt:now(),reason:'来源原文更新'});
-    associate(existing,{content:String(content),context,...(changed?{analysis:null,analyzedAt:null,reviewed:false,comment:'',commentVersion:null}:{}),sourcePublishedAt:existing.sourcePublishedAt||sourceTime(item),lastSeenAt:now(),xsecToken:note.xsec_token||note.xsecToken||existing.xsecToken,noteAuthorId:noteAuthorId||existing.noteAuthorId,...(rank?{commentRank:rank}:{})});if(changed&&enqueueAnalysis)enqueueAnalysis(existing.id,{force:true});return}
+    const collisionPatch=collision&&existing.status==='待处理'?{analysis:{demandType:'非目标',identity:'潜在学员',need:'团队已触达或白名单免打扰',intent:'无',value:'无效',evidence:String(content).slice(0,40),reason:'防撞车/白名单拦截：'+collision},analyzedAt:now(),model:'team-collision-guard'}:{};
+    associate(existing,{content:String(content),context,...(changed?{analysis:null,analyzedAt:null,reviewed:false,comment:'',commentVersion:null}:{}),...collisionPatch,sourcePublishedAt:existing.sourcePublishedAt||sourceTime(item),lastSeenAt:now(),xsecToken:note.xsec_token||note.xsecToken||existing.xsecToken,noteAuthorId:noteAuthorId||existing.noteAuthorId,...(rank?{commentRank:rank}:{})});if(changed&&!collision&&enqueueAnalysis)enqueueAnalysis(existing.id,{force:true});return}
    const noteUrl=useDouyin?`https://www.douyin.com/video/${note.id||note.note_id}`:`https://www.xiaohongshu.com/explore/${note.id||note.note_id}`;
-   const lowValue=kind==='comment'&&isLowValueComment(content);const l={id:randomUUID(),platform:useDouyin?'douyin':'xhs',userId,name:user.nickname||user.nick_name||userId,sourceId,content:String(content),context:[note.title||note.display_title,note.desc,parent].filter(Boolean).join('\n'),url:noteUrl,sourcePublishedAt:sourceTime(item),firstSeenAt:now(),createdAt:now(),status:'待处理',analysis:lowValue?{demandType:'非目标',identity:'其他',need:'互动水词或非选课留言',intent:'无',value:'无效',evidence:String(content).slice(0,40),reason:'本地预筛：纯表情、打卡水词、求免费资料或同行引流，跳过 AI 计费'}:null,...(lowValue?{analyzedAt:now(),model:'local-prefilter'}:{}),keyword:job.keyword,collectionId:job.id,feedId:String(note.id||note.note_id),xsecToken:note.xsec_token||note.xsecToken||'',commentId:kind==='comment'?String(source):'',sourceType:kind,noteAuthorId,collectionGoal:job.goal,excludeCriteria:job.exclude,...(rank?{commentRank:rank}:{})};put('lead',l);job.added++;save();if(lowValue)return;
+   const lowValue=kind==='comment'&&isLowValueComment(content,{name:nick});
+   const skipAI=lowValue||!!collision;
+   const l={id:randomUUID(),platform:useDouyin?'douyin':'xhs',userId,name:nick||userId,sourceId,content:String(content),context:[note.title||note.display_title,note.desc,parent].filter(Boolean).join('\n'),url:noteUrl,sourcePublishedAt:sourceTime(item),firstSeenAt:now(),createdAt:now(),status:'待处理',analysis:collision?{demandType:'非目标',identity:'潜在学员',need:'团队已触达或白名单免打扰',intent:'无',value:'无效',evidence:String(content).slice(0,40),reason:'防撞车/白名单拦截：'+collision}:lowValue?{demandType:'非目标',identity:'其他',need:'互动水词或非选课留言',intent:'无',value:'无效',evidence:String(content).slice(0,40),reason:'本地预筛：纯表情、打卡水词、求免费资料或同行引流，跳过 AI 计费'}:null,...(skipAI?{analyzedAt:now(),model:collision?'team-collision-guard':'local-prefilter'}:{}),keyword:job.keyword,collectionId:job.id,feedId:String(note.id||note.note_id),xsecToken:note.xsec_token||note.xsecToken||'',commentId:kind==='comment'?String(source):'',sourceType:kind,noteAuthorId,collectionGoal:job.goal,excludeCriteria:job.exclude,...(rank?{commentRank:rank}:{})};put('lead',l);job.added++;save();if(skipAI)return;
    if(job.autoAI&&enqueueAnalysis){const paused=(job.aiQueued||0)>=job.maxAI;enqueueAnalysis(l.id,{paused,reason:paused?'首批分析已入队，剩余原文按每日预算自动处理':''});if(!paused)job.aiQueued=(job.aiQueued||0)+1;save();return;}
    if(job.autoAI&&job.analyzed+job.aiErrors<job.maxAI){try{await aiRoute('POST','/api/ai',{scene:'classify',leadId:l.id});job.analyzed++}catch(e){job.aiErrors++;job.lastAIError=e.message}save()}
   }
@@ -129,7 +136,12 @@ export function installCollector({all,get,put,aiRoute,enqueueAnalysis,now,fetche
       }
       const rows=Array.isArray(comments)?comments:comments.comments;if(!Array.isArray(rows))throw Error('评论响应中未找到评论列表，原始响应已保存');
       let rank=0;
-      for(const c of rows){rank++;await add(c,note,'comment','',rank);for(const sub of c.sub_comments||[]){rank++;await add(sub,note,'comment',c.content,rank);}}
+      for(const c of rows){
+       rank++;
+       const teamReplier=findTeamReplyInSubComments({all,get},c.sub_comments||[]);
+       await add(c,note,'comment','',rank,teamReplier);
+       for(const sub of c.sub_comments||[]){rank++;await add(sub,note,'comment',c.content,rank,teamReplier);}
+      }
       save();if(!comments.has_more||!comments.cursor||comments.cursor===cursor)break;cursor=comments.cursor;index=comments.index??index;pageArea=comments.pageArea||pageArea;
      }
      put('note-scan',{id:'note-scan:'+id,jobId:job.id,commentSort:job.commentSort,commentPages:job.commentPages,at:now()});
@@ -156,13 +168,13 @@ export function installCollector({all,get,put,aiRoute,enqueueAnalysis,now,fetche
   }
  }
  return {
-  state:()=>({tikhub:{hasKey:!!config().apiKey,lastCall:get('tikhub-connection')||null},collectorConfig:collectorConfig(),collections:all('collection').map(j=>{const leads=all('lead').filter(l=>l.collectionId===j.id||l.collectionIds?.includes(j.id)),jobs=all('analysis-job').filter(a=>leads.some(l=>l.id===a.leadId));return {...j,autoAnalyzed:j.analyzed,analyzed:leads.filter(l=>l.analysis).length,pending:leads.filter(l=>!l.analysis).length,aiErrors:jobs.length?jobs.filter(a=>a.status==='失败'&&!get(a.leadId)?.analysis).length:j.aiErrors};})}),
+  state:()=>{const allLeads=all('lead'),jobByLead=new Map(all('analysis-job').map(a=>[a.leadId,a]));return {tikhub:{hasKey:!!config().apiKey,lastCall:get('tikhub-connection')||null},collectorConfig:collectorConfig(),collections:all('collection').map(j=>{const leads=allLeads.filter(l=>l.collectionId===j.id||l.collectionIds?.includes(j.id)),jobs=leads.map(l=>jobByLead.get(l.id)).filter(Boolean);return {...j,autoAnalyzed:j.analyzed,analyzed:leads.filter(l=>l.analysis).length,pending:leads.filter(l=>!l.analysis).length,aiErrors:jobs.length?jobs.filter(a=>a.status==='失败'&&!leads.find(l=>l.id===a.leadId)?.analysis).length:j.aiErrors};})};},
   async recover(){
    if(all('collection').some(x=>x.status==='运行中'))return;
    const job=all('collection').find(j=>{
     const campaign=get('campaign:'+j.id);
-    const useExec=j.provider==='executor';
-    if(useExec?!executorSource:!config().apiKey)return false;
+    const useExec=j.provider==='executor',useDy=j.provider==='douyin';
+    if(useDy?!douyinSource:useExec?!executorSource:!config().apiKey)return false;
     return campaign&&!campaign.paused&&j.nextResumeAt&&!j.cancelRequested&&
      ['已中断','部分完成','失败'].includes(j.status)&&j.requests<j.maxRequests&&Date.parse(j.nextResumeAt)<=Date.parse(now());
    });

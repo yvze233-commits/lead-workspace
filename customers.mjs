@@ -1,16 +1,22 @@
 import {randomUUID} from 'node:crypto';
 export const stages=['待判断','可跟进','已触达','已回复','有效咨询','预约试听','已成交','已流失','已拒绝'];
 export function installCustomers({all,get,put,now}){
- function state(){const leads=all('lead'),eventRows=all('event'),notes=all('customer-note'),tasks=all('task');return [...new Set(leads.map(l=>l.userId))].map(userId=>{
-  const signals=leads.filter(l=>l.userId===userId),ids=new Set(signals.map(l=>l.id)),events=eventRows.filter(e=>ids.has(e.leadId)),saved=get('customer:'+userId);
-  const lastStage=events.slice().sort((a,b)=>(b.at||'').localeCompare(a.at||'')).find(e=>['有效咨询','预约试听','已成交','已拒绝'].includes(e.action))?.action;
-  const inferred=signals.some(l=>l.status==='已拒绝')?'已拒绝':signals.some(l=>l.status==='已成交')?'已成交':lastStage?lastStage:events.some(e=>e.action==='收到回复')?'已回复':events.some(e=>['评论成功','私信成功'].includes(e.action))?'已触达':signals.some(l=>l.analysis?.value==='可跟进')?'可跟进':'待判断';
+ function state(){
+  const leads=all('lead'),eventRows=all('event'),notes=all('customer-note'),tasks=all('task');
+  const byUser=(rows,key='userId')=>{const m=new Map();for(const r of rows){const k=r[key];if(!k)continue;let list=m.get(k);if(!list){list=[];m.set(k,list);}list.push(r);}return m;};
+  const leadsByUser=byUser(leads),notesByUser=byUser(notes),tasksByUser=byUser(tasks),eventsByLead=byUser(eventRows,'leadId');
   const sequence=['待判断','可跟进','已触达','已回复','有效咨询','预约试听','已成交'];
   const stopped=['已拒绝','已成交','已流失'];
-  const stage=stopped.includes(inferred)?inferred:stopped.includes(saved?.stage)?saved.stage:sequence[Math.max(sequence.indexOf(inferred),sequence.indexOf(saved?.stage))]||inferred;
-  const latest=signals.slice().sort((a,b)=>(b.sourcePublishedAt||b.createdAt||'').localeCompare(a.sourcePublishedAt||a.createdAt||'')).find(l=>l.analysis);
-  return {id:'customer:'+userId,userId,name:signals[0].name,stage:inferred,tags:[],nextFollowAt:'',...saved,stage,analysis:latest?.analysis,analyzedAt:latest?.analyzedAt,analysisLeadId:latest?.id,ownerAccountId:saved?.ownerAccountId||tasks.filter(t=>t.userId===userId&&t.status!=='已取消').at(-1)?.accountId||'',signals,events,notes:notes.filter(n=>n.userId===userId),tasks:tasks.filter(t=>t.userId===userId)};
- });}
+  return [...leadsByUser.keys()].map(userId=>{
+   const signals=leadsByUser.get(userId)||[],events=signals.flatMap(l=>eventsByLead.get(l.id)||[]),saved=get('customer:'+userId);
+   const lastStage=events.slice().sort((a,b)=>(b.at||'').localeCompare(a.at||'')).find(e=>['有效咨询','预约试听','已成交','已拒绝'].includes(e.action))?.action;
+   const inferred=signals.some(l=>l.status==='已拒绝')?'已拒绝':signals.some(l=>l.status==='已成交')?'已成交':lastStage?lastStage:events.some(e=>e.action==='收到回复')?'已回复':events.some(e=>['评论成功','私信成功'].includes(e.action))?'已触达':signals.some(l=>l.analysis?.value==='可跟进')?'可跟进':'待判断';
+   const stage=stopped.includes(inferred)?inferred:stopped.includes(saved?.stage)?saved.stage:sequence[Math.max(sequence.indexOf(inferred),sequence.indexOf(saved?.stage))]||inferred;
+   const latest=signals.slice().sort((a,b)=>(b.sourcePublishedAt||b.createdAt||'').localeCompare(a.sourcePublishedAt||a.createdAt||'')).find(l=>l.analysis);
+   const userTasks=tasksByUser.get(userId)||[];
+   return {id:'customer:'+userId,userId,name:signals[0].name,stage:inferred,tags:[],nextFollowAt:'',...saved,stage,analysis:latest?.analysis,analyzedAt:latest?.analyzedAt,analysisLeadId:latest?.id,ownerAccountId:saved?.ownerAccountId||userTasks.filter(t=>t.status!=='已取消').at(-1)?.accountId||'',signals,events,notes:notesByUser.get(userId)||[],tasks:userTasks};
+  });
+ }
  return {state,route(url,b){
   const customer=state().find(c=>c.userId===b.userId);if(!customer)throw Error('客户不存在');
   if(url==='/api/customers/remind'){
