@@ -76,13 +76,15 @@ function statusTone(s){
  return 'state-neutral';
 }
 const badge=s=>`<span class="state-chip ${statusTone(s)}">${esc(s||'未记录')}</span>`;
+const isMasterConsole=()=>state.hub?.isMaster!==false;
 
 function sheetTabsFor(currentPage){
+ const master=isMasterConsole();
  const groups=[
-  [['overview','一体化总控台'],['team','团队与日志中心'],['accounts','账号扫码与网络'],['ai','AI 模型配置']],
+  master?[['overview','一体化总控台'],['team','团队与日志中心'],['accounts','账号扫码与网络'],['ai','AI 模型配置']]:[['overview','运营工作台'],['accounts','账号扫码与网络'],['ai','AI 模型配置']],
   [['collect','AI 找客任务'],['hotposts','热帖持续蹲守池'],['sources','采集原文库']],
   [['customers','客户工作台'],['feedback','互动收件箱'],['deliveries','发布记录'],['executor','待发队列'],['tasks','线下转化']],
-  [['team','团队总控与日志'],['sync','本机上报配置'],['reports','本机调用明细']],
+  master?[['team','团队总控与日志'],['sync','本机上报配置'],['reports','本机调用明细']]:[['sync','本机上报配置'],['reports','本机调用明细']],
   [['automation','自动化策略'],['accounts','账号与扫码'],['ai','接口与状态'],['health','运行诊断']]
  ];
  const normalized=currentPage==='leads'?'sources':currentPage;
@@ -162,14 +164,17 @@ function navIcon(key){
 }
 
 function renderNavigation(){
+ const master=isMasterConsole();
  const pendingFollowups=(state.followups||[]).filter(x=>x.status==='待处理').length;
  const onlineDevs=Math.max(1,Number(state.hub?.totals?.devicesOnline||0));
+ const brandTag=document.querySelector('.workspace-brand .brand-copy span');
+ if(brandTag)brandTag.textContent=master?'一体化总控':'客户运营';
  const navItems=[
-  ['overview','一体化总控台','全局 · 扫码 · 热帖 · 团队',['overview'],pendingFollowups],
+  ['overview',master?'一体化总控台':'运营工作台',master?'全局 · 扫码 · 热帖 · 团队':'扫码 · 找客 · 热帖 · 追问',['overview'],pendingFollowups],
   ['collect','找客与热帖','AI 搜客与爆帖蹲守',['collect','hotposts','sources','leads'],(state.campaigns||[]).length+(state.hotPosts||[]).length],
   ['customers','客户与追问','买方台账与互动收件箱',['customers','feedback','deliveries','executor','tasks'],pendingFollowups||(state.customers||[]).length],
-  ['team','团队与日志','多机汇总 · 防撞 · 报错流',['team','sync','reports'],onlineDevs],
-  ['automation','底座与设置','账号 · 网络修复 · AI',['automation','accounts','ai','health'],0]
+  ...(master?[['team','团队与日志','多机汇总 · 防撞 · 报错流',['team','sync','reports'],onlineDevs]]:[]),
+  ['automation','底座与设置','账号 · 网络修复 · AI',master?['automation','accounts','ai','health']:['automation','accounts','ai','health','sync','reports'],0]
  ];
  const nav=$('#nav');
  const navScrollTop=nav?.scrollTop||0;
@@ -410,13 +415,14 @@ function masterConsolePage(){
  const s=state.settings||{},w=state.workflow||{jobs:[]},nf=state.notifications||{enabled:true,desktopNotify:true};
  const paceText=!w.enabled?'自动发布已暂停':(w.maxIntervalSeconds>0?`${w.minIntervalSeconds}–${w.maxIntervalSeconds}s 拟人间隔`:'极速立即发送');
 
+ const master=isMasterConsole();
  const kpiTiles=[
-  ['在线团队设备',`${onlineDevs} / ${totalDevs}`,`24h 错误 ${errors24h} · 跨机实时汇总`,'team','var(--sage)'],
+  master?['在线团队设备',`${onlineDevs} / ${totalDevs}`,`24h 错误 ${errors24h} · 跨机实时汇总`,'team','var(--sage)']:['累计采集原文',(state.leads||[]).length,'已过滤水词与同行信号','sources','var(--sage)'],
   ['高意向可跟进买方',valuableCusts,`去重客户库 ${custs.length} 人`,'customers','var(--rose)'],
   ['待处理客户追问',pending.length,`累计收到追问 ${totalReplies} 条`,'feedback','var(--amber)'],
   ['平台已核验评论',verified,`待发 ${pendingExecs} · 核验中 ${unresolved}`,'deliveries','var(--sage)'],
   ['持续蹲守爆帖',hp.length,'定时刷最新评论抢首评','hotposts','var(--rose)'],
-  ['四重防撞车保护',protectedTotal,`团队号 ${teamAccCount} · 跨机锁 ${lockedCount}`,'team','var(--ink)']
+  ['四重防撞车保护',protectedTotal,`团队号 ${teamAccCount} · 跨机锁 ${lockedCount}`,master?'team':'accounts','var(--ink)']
  ];
  const heroRibbon='<div class="mc-hero-ribbon">'+kpiTiles.map(([label,val,sub,targetPage,accent])=>`<button type="button" class="mc-kpi-card spot" data-page="${targetPage}" style="--mc-accent:${accent}"><div class="mc-kpi-head"><span>${label}</span><span class="setup-arrow">→</span></div><strong class="mc-kpi-val">${esc(val)}</strong><div class="mc-kpi-sub"><span>${esc(sub)}</span></div></button>`).join('')+'</div>';
 
@@ -474,7 +480,7 @@ function masterConsolePage(){
    <div class="mc-pod-actions">
     <button type="button" class="primary" data-run-monitor>立即读新回复</button>
     <button type="button" data-test-webhook>测试群提醒</button>
-    <button type="button" data-page="team">白名单与团队 →</button>
+    <button type="button" data-page="${master?'team':'accounts'}">${master?'白名单与团队 →':'防撞白名单 →'}</button>
    </div>
   </section>
  </div>`;
@@ -528,19 +534,25 @@ function masterConsolePage(){
   network:{ok:net?.ok!==false},
   errors24h:0
  }];
- const teamAndLogsCard=`<section class="panel spot">
+ const teamAndLogsCard=master?`<section class="panel spot">
   <div class="panel-head"><div><h2>🖥️ 团队在线设备与实时日志监控</h2><p>原 8780 数据看板与日志中心已无缝内嵌，一处查看所有电脑状态与报错</p></div><div class="form-actions"><button type="button" data-upload-diagnostics>上传诊断包</button><button type="button" class="primary" data-page="team">团队与日志中心 →</button></div></div>
   <div class="mc-device-grid">
    ${displayDevs.slice(0,6).map(d=>`<div class="mc-device-row"><div><b>${esc(d.deviceName||d.hostname||d.deviceId)}</b> <small>${d.hostname?esc(d.hostname)+' · ':''}${d.receivedAt?time(d.receivedAt):'刚刚'}</small></div><div class="mc-device-meta">${badge(d.online?'在线':'离线')}${badge(d.xhs?.loggedIn?'小红书已登':'小红书未登')}${badge(d.douyin?.loggedIn?'抖音已登':'抖音未登')}${d.errors24h?`<span class="state-chip state-danger">24h错误 ${d.errors24h}</span>`:''}</div></div>`).join('')}
   </div>
   <div class="subsection-heading" style="display:flex;align-items:center;justify-content:space-between;margin-top:10px"><h3>实时运行日志流（最新 ${(hub.recentLogs||[]).length} 条）</h3><button type="button" class="link" data-page="team">按错误/设备筛选 →</button></div>
   ${renderLogRows(hub.recentLogs||[],16)}
+ </section>`:`<section class="panel spot">
+  <div class="panel-head"><div><h2>⏳ 本机待发与最新评论核验</h2><p>实时跟进本机已生成草稿与平台回读核验进度</p></div><div class="form-actions"><button type="button" data-page="executor">待发队列 (${pendingExecs}) →</button><button type="button" class="primary" data-page="deliveries">发布记录 →</button></div></div>
+  ${productTable(['目标客户','回复正文','状态'],xs.slice(-6).reverse().map(x=>{const l=(state.leads||[]).find(l=>l.id===x.leadId)||{};return `<tr><td><b>${esc(l.name||'客户')}</b></td><td><p class="text-preview">${esc(x.content||'')}</p></td><td>${badge(executionResult(x))}</td></tr>`;}))}
  </section>`;
 
- return title('一体化总控台','单页打通扫码登录、Clash网络自愈、AI找客、热帖蹲守、客户追问提醒与全团队设备日志监控')+heroRibbon+bentoGrid+`<div class="mc-ops-deck"><div class="mc-ops-col">${quickLauncher}${recentCampaigns}${hotPostsMini}</div><div class="mc-ops-col">${inboxCard}${teamAndLogsCard}</div></div>`;
+ return title(master?'一体化总控台':'运营工作台',master?'单页打通扫码登录、Clash网络自愈、AI找客、热帖蹲守、客户追问提醒与全团队设备日志监控':'单页打通扫码登录、Clash网络自愈、AI找客、热帖蹲守与客户追问跟进')+heroRibbon+bentoGrid+`<div class="mc-ops-deck"><div class="mc-ops-col">${quickLauncher}${recentCampaigns}${hotPostsMini}</div><div class="mc-ops-col">${inboxCard}${teamAndLogsCard}</div></div>`;
 }
 
 function teamWorkspace(){
+ if(!isMasterConsole()){
+  return title('运营工作台','当前为员工分机模式')+'<div class="empty-state"><b>当前为员工分机工作台</b><small>团队汇总数据、全局配置下发与集中日志仅在管理员主控机可见</small></div>';
+ }
  const hub=state.hub||{devices:[],totals:{},sharedConfig:{},recentLogs:[],diagnostics:[],lockedCount:0,lanIps:[],clientConfigTemplate:''};
  const devs=hub.devices||[];
  const sh=hub.sharedConfig||{teamAccounts:[],ignoredUsers:[],peerKeywords:[],webhookUrl:''};

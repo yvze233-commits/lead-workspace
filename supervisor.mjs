@@ -119,13 +119,14 @@ function startServer() {
 async function ensureHubProcess() {
  if (process.env.LEAD_NO_HUB === '1' || stopping) return;
  const hubPort = Number(process.env.HUB_PORT || 8780);
- ensureLocalHubSetup(root, {hubPort});
+ const setup = ensureLocalHubSetup(root, {hubPort});
+ if (!setup.isMaster) return;
  try {
   const r = await fetch('http://127.0.0.1:' + hubPort + '/api/dashboard', {signal: AbortSignal.timeout(1000)});
   if (r.ok || r.status === 403) return;
  } catch {}
- const lanEnabled = process.env.LEAD_LAN === '1';
- const hubHost = process.env.HUB_HOST || (lanEnabled ? '0.0.0.0' : '127.0.0.1');
+ // 主控机的 8780 接收端口对局域网开放（仅允许带 token 的后台上报，任何非本机浏览器查看看板/日志均被 hub.mjs 403 拦截）
+ const hubHost = process.env.HUB_HOST || '0.0.0.0';
  hubChild = spawn(process.execPath, [path.join(root, 'hub.mjs')], {
   cwd: root, stdio: 'inherit', windowsHide: true,
   env: {...process.env, HUB_HOST: hubHost, HUB_PORT: String(hubPort)}

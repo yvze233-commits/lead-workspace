@@ -13,7 +13,6 @@ export function detectLanIps() {
  const ips = nets
   .filter(x => x.family === 'IPv4' && !x.internal && !x.address.startsWith('198.18.') && !x.address.startsWith('169.254.'))
   .map(x => x.address);
- // 优先排列常见局域网网段
  ips.sort((a, b) => {
   const score = ip => ip.startsWith('192.168.') ? 0 : ip.startsWith('10.') ? 1 : /^172\.(1[6-9]|2\d|3[01])\./.test(ip) ? 2 : 3;
   return score(a) - score(b);
@@ -21,7 +20,39 @@ export function detectLanIps() {
  return [...new Set(ips)];
 }
 
+function isRemoteUrl(rawUrl, localIps = []) {
+ if (!rawUrl || typeof rawUrl !== 'string') return false;
+ try {
+  const h = new URL(rawUrl).hostname.toLowerCase();
+  if (!h || h === '127.0.0.1' || h === 'localhost' || h === '::1') return false;
+  if (localIps.includes(h)) return false;
+  return true;
+ } catch {
+  return false;
+ }
+}
+
+export function detectWorkspaceRole(root, reportingConfig = null) {
+ if (process.env.LEAD_ROLE === 'client') return 'client';
+ if (process.env.LEAD_ROLE === 'master') return 'master';
+ const localIps = detectLanIps();
+ const clientFile = path.join(root, 'deployment', 'client.json');
+ if (existsSync(clientFile)) {
+  try {
+   const cfg = cleanJson(readFileSync(clientFile, 'utf8'));
+   if (cfg.role === 'client') return 'client';
+   if (cfg.role === 'master') return 'master';
+   if (isRemoteUrl(cfg.url, localIps)) return 'client';
+  } catch {}
+ }
+ if (reportingConfig?.role === 'client') return 'client';
+ if (isRemoteUrl(reportingConfig?.url, localIps)) return 'client';
+ return 'master';
+}
+
 export function ensureLocalHubSetup(root, {hubPort = Number(process.env.HUB_PORT || 8780)} = {}) {
+ const role = detectWorkspaceRole(root);
+ if (role === 'client') return {role: 'client', isMaster: false, hubDir: '', token: '', hubPort};
  const hubDir = process.env.HUB_DATA_DIR || path.join(root, 'hub-data');
  mkdirSync(hubDir, {recursive: true});
  const devicesFile = path.join(hubDir, 'devices.json');
@@ -39,6 +70,7 @@ export function ensureLocalHubSetup(root, {hubPort = Number(process.env.HUB_PORT
   mkdirSync(deployDir, {recursive: true});
   const hostName = osHostname() || '总控主机';
   writeFileSync(clientFile, JSON.stringify({
+   role: 'master',
    deviceName: hostName + '-主控机',
    url: `http://127.0.0.1:${hubPort}/api/ingest`,
    logUrl: `http://127.0.0.1:${hubPort}/api/logs`,
@@ -46,7 +78,7 @@ export function ensureLocalHubSetup(root, {hubPort = Number(process.env.HUB_PORT
    enabled: true
   }, null, 2));
  }
- return {hubDir, token: creds._deployment, hubPort};
+ return {role: 'master', isMaster: true, hubDir, token: creds._deployment, hubPort};
 }
 
 function readLocalAppLogs(dataDir, limit = 80) {
@@ -79,32 +111,44 @@ function readLocalAppLogs(dataDir, limit = 80) {
 export function createHubBridge({root, dataDir, get, put, now}) {
  const isTest = process.env.NODE_ENV === 'test';
  const hubPort = Number(process.env.HUB_PORT || 8780);
+ const isMaster = () => detectWorkspaceRole(root, get?.('reporting-config')) === 'master';
+
  const hubDir = process.env.HUB_DATA_DIR || (isTest ? path.join(dataDir, 'hub-data') : path.join(root, 'hub-data'));
- mkdirSync(hubDir, {recursive: true});
+ let db = null;
  let token = '';
- if (!isTest) {
-  token = ensureLocalHubSetup(root, {hubPort}).token;
- } else {
-  const f = path.join(hubDir, 'devices.json');
-  if (existsSync(f)) {
-   try {token = cleanJson(readFileSync(f, 'utf8'))._deployment || '';} catch {}
+
+ function getDb() {
+  if (db) return db;
+  mkdirSync(hubDir, {recursive: true});
+  if (!isTest && isMaster()) {
+   token = ensureLocalHubSetup(root, {hubPort}).token;
+  } else {
+   const f = path.join(hubDir, 'devices.json');
+   if (existsSync(f)) {
+    try {token = cleanJson(readFileSync(f, 'utf8'))._deployment || '';} catch {}
+   }
   }
+  const dbPath = path.join(hubDir, 'hub.db');
+  db = new DatabaseSync(dbPath);
+  try {db.exec('PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;');} catch {}
+  db.exec('CREATE TABLE IF NOT EXISTS devices(id TEXT PRIMARY KEY,revision INTEGER,body TEXT,receivedAt TEXT)');
+  db.exec('CREATE TABLE IF NOT EXISTS customer_owners(userId TEXT PRIMARY KEY,deviceId TEXT NOT NULL,operationId TEXT NOT NULL,accountId TEXT,state TEXT NOT NULL,updatedAt TEXT NOT NULL)');
+  db.exec('CREATE TABLE IF NOT EXISTS shared_config(id TEXT PRIMARY KEY,body TEXT NOT NULL)');
+  db.exec('CREATE TABLE IF NOT EXISTS logs(id INTEGER PRIMARY KEY AUTOINCREMENT,deviceId TEXT NOT NULL,deviceName TEXT,at TEXT NOT NULL,receivedAt TEXT NOT NULL,level TEXT,source TEXT,msg TEXT,extra TEXT)');
+  db.exec('CREATE INDEX IF NOT EXISTS logs_device_at ON logs(deviceId,at)');
+  db.exec('CREATE INDEX IF NOT EXISTS logs_level_at ON logs(level,at)');
+  db.exec('CREATE TABLE IF NOT EXISTS heartbeats(deviceId TEXT PRIMARY KEY,deviceName TEXT,version TEXT,hostname TEXT,receivedAt TEXT NOT NULL,body TEXT)');
+  db.exec('CREATE TABLE IF NOT EXISTS diagnostics(id INTEGER PRIMARY KEY AUTOINCREMENT,deviceId TEXT NOT NULL,deviceName TEXT,receivedAt TEXT NOT NULL,body TEXT)');
+  return db;
  }
 
- const dbPath = path.join(hubDir, 'hub.db');
- const db = new DatabaseSync(dbPath);
- try {db.exec('PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;');} catch {}
- db.exec('CREATE TABLE IF NOT EXISTS devices(id TEXT PRIMARY KEY,revision INTEGER,body TEXT,receivedAt TEXT)');
- db.exec('CREATE TABLE IF NOT EXISTS customer_owners(userId TEXT PRIMARY KEY,deviceId TEXT NOT NULL,operationId TEXT NOT NULL,accountId TEXT,state TEXT NOT NULL,updatedAt TEXT NOT NULL)');
- db.exec('CREATE TABLE IF NOT EXISTS shared_config(id TEXT PRIMARY KEY,body TEXT NOT NULL)');
- db.exec('CREATE TABLE IF NOT EXISTS logs(id INTEGER PRIMARY KEY AUTOINCREMENT,deviceId TEXT NOT NULL,deviceName TEXT,at TEXT NOT NULL,receivedAt TEXT NOT NULL,level TEXT,source TEXT,msg TEXT,extra TEXT)');
- db.exec('CREATE INDEX IF NOT EXISTS logs_device_at ON logs(deviceId,at)');
- db.exec('CREATE INDEX IF NOT EXISTS logs_level_at ON logs(level,at)');
- db.exec('CREATE TABLE IF NOT EXISTS heartbeats(deviceId TEXT PRIMARY KEY,deviceName TEXT,version TEXT,hostname TEXT,receivedAt TEXT NOT NULL,body TEXT)');
- db.exec('CREATE TABLE IF NOT EXISTS diagnostics(id INTEGER PRIMARY KEY AUTOINCREMENT,deviceId TEXT NOT NULL,deviceName TEXT,receivedAt TEXT NOT NULL,body TEXT)');
+ function assertMaster() {
+  if (!isMaster()) throw Error('当前为员工分机模式，无总控台管理权限');
+ }
 
  function readSharedConfig() {
-  const r = db.prepare("SELECT body FROM shared_config WHERE id='global'").get();
+  assertMaster();
+  const r = getDb().prepare("SELECT body FROM shared_config WHERE id='global'").get();
   const c = r ? JSON.parse(r.body) : {};
   return {
    teamAccounts: Array.isArray(c.teamAccounts) ? c.teamAccounts : [],
@@ -116,6 +160,7 @@ export function createHubBridge({root, dataDir, get, put, now}) {
  }
 
  function saveSharedConfig(b = {}) {
+  assertMaster();
   const split = v => (Array.isArray(v) ? v : String(v || '').split(/[\r\n,，;；、]+/)).map(x => String(x || '').trim().slice(0, 120)).filter(Boolean).slice(0, 1000);
   const webhookUrl = String(b.webhookUrl || '').trim().slice(0, 500);
   if (webhookUrl && !/^https?:\/\//i.test(webhookUrl)) throw Error('Webhook 地址无效，需以 http:// 或 https:// 开头');
@@ -126,14 +171,15 @@ export function createHubBridge({root, dataDir, get, put, now}) {
    webhookUrl,
    updatedAt: now()
   };
-  db.prepare("INSERT OR REPLACE INTO shared_config VALUES('global',?)").run(JSON.stringify(cfg));
-  // 立即同步到本机 team-roster，无需等待下一轮心跳
+  getDb().prepare("INSERT OR REPLACE INTO shared_config VALUES('global',?)").run(JSON.stringify(cfg));
   const currentRoster = get('team-roster') || {id: 'team-roster', accounts: [], contactedUserIds: [], contactedCommentIds: []};
   put('config', {...currentRoster, id: 'team-roster', sharedConfig: cfg, updatedAt: cfg.updatedAt});
   return cfg;
  }
 
  function queryLogs(params = {}) {
+  assertMaster();
+  const d = getDb();
   const where = [], args = [];
   if (params.device) {where.push('deviceId=?'); args.push(String(params.device));}
   if (params.level) {
@@ -154,7 +200,7 @@ export function createHubBridge({root, dataDir, get, put, now}) {
    args.push(q, q, q);
   }
   const limit = Math.min(500, Math.max(1, Number(params.limit) || 120));
-  const rows = db.prepare('SELECT id,deviceId,deviceName,at,receivedAt,level,source,msg,extra FROM logs' + (where.length ? ' WHERE ' + where.join(' AND ') : '') + ' ORDER BY at DESC,id DESC LIMIT ' + limit).all(...args).map(r => ({
+  const rows = d.prepare('SELECT id,deviceId,deviceName,at,receivedAt,level,source,msg,extra FROM logs' + (where.length ? ' WHERE ' + where.join(' AND ') : '') + ' ORDER BY at DESC,id DESC LIMIT ' + limit).all(...args).map(r => ({
    ...r,
    extra: r.extra ? JSON.parse(r.extra) : undefined
   }));
@@ -165,20 +211,29 @@ export function createHubBridge({root, dataDir, get, put, now}) {
  }
 
  function state() {
+  if (!isMaster()) {
+   // 员工分机模式：严格隐藏团队设备、其他电脑日志、全局配置与接入密钥
+   return {
+    enabled: false,
+    isMaster: false,
+    role: 'client'
+   };
+  }
+  const d = getDb();
   const since24h = new Date(Date.now() - 86400000).toISOString();
   const logCounts = Object.fromEntries(
-   db.prepare("SELECT deviceId,SUM(level IN ('error','fatal')) errors,SUM(level='warn') warns,MAX(CASE WHEN level IN ('error','fatal') THEN at END) lastErrorAt FROM logs WHERE at>=? GROUP BY deviceId")
+   d.prepare("SELECT deviceId,SUM(level IN ('error','fatal')) errors,SUM(level='warn') warns,MAX(CASE WHEN level IN ('error','fatal') THEN at END) lastErrorAt FROM logs WHERE at>=? GROUP BY deviceId")
     .all(since24h)
     .map(r => [r.deviceId, r])
   );
   const hbMap = new Map();
-  for (const r of db.prepare('SELECT * FROM heartbeats ORDER BY receivedAt DESC').all()) {
+  for (const r of d.prepare('SELECT * FROM heartbeats ORDER BY receivedAt DESC').all()) {
    let body = {};
    try {body = JSON.parse(r.body || '{}');} catch {}
    hbMap.set(r.deviceId, {...r, body});
   }
   const devMap = new Map();
-  for (const r of db.prepare('SELECT id,revision,body,receivedAt FROM devices ORDER BY receivedAt DESC').all()) {
+  for (const r of d.prepare('SELECT id,revision,body,receivedAt FROM devices ORDER BY receivedAt DESC').all()) {
    let parsed = {};
    try {parsed = JSON.parse(r.body || '{}');} catch {}
    devMap.set(r.id, {deviceId: r.id, revision: r.revision, receivedAt: r.receivedAt, payload: parsed});
@@ -239,16 +294,17 @@ export function createHubBridge({root, dataDir, get, put, now}) {
 
   devices.sort((a, b) => Number(b.online) - Number(a.online) || String(b.receivedAt).localeCompare(String(a.receivedAt)));
 
-  const diagnostics = db.prepare('SELECT id,deviceId,deviceName,receivedAt,body FROM diagnostics ORDER BY id DESC LIMIT 10').all().map(r => {
+  const diagnostics = d.prepare('SELECT id,deviceId,deviceName,receivedAt,body FROM diagnostics ORDER BY id DESC LIMIT 10').all().map(r => {
    let body = {};
    try {body = JSON.parse(r.body || '{}');} catch {}
    return {id: r.id, deviceId: r.deviceId, deviceName: r.deviceName, receivedAt: r.receivedAt, note: body.note || '', network: body.network, recentFailures: body.recentFailures || []};
   });
 
-  const lockedCount = db.prepare('SELECT COUNT(*) c FROM customer_owners').get()?.c || 0;
+  const lockedCount = d.prepare('SELECT COUNT(*) c FROM customer_owners').get()?.c || 0;
   const lanIps = detectLanIps();
   const primaryHost = lanIps[0] || '127.0.0.1';
   const clientConfigTemplate = JSON.stringify({
+   role: 'client',
    deviceName: '运营分机-请改名',
    url: `http://${primaryHost}:${hubPort}/api/ingest`,
    logUrl: `http://${primaryHost}:${hubPort}/api/logs`,
@@ -258,6 +314,8 @@ export function createHubBridge({root, dataDir, get, put, now}) {
 
   return {
    enabled: true,
+   isMaster: true,
+   role: 'master',
    port: hubPort,
    lanIps,
    primaryHost,
@@ -268,7 +326,7 @@ export function createHubBridge({root, dataDir, get, put, now}) {
    devices,
    totals: {
     devicesTotal: devices.length,
-    devicesOnline: devices.filter(d => d.online).length,
+    devicesOnline: devices.filter(x => x.online).length,
     comments: totalComments,
     verifiedComments: totalVerified,
     dms: totalDms,
@@ -285,5 +343,5 @@ export function createHubBridge({root, dataDir, get, put, now}) {
   };
  }
 
- return {state, queryLogs, saveSharedConfig, readSharedConfig};
+ return {state, queryLogs, saveSharedConfig, readSharedConfig, isMaster};
 }
