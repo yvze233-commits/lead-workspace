@@ -231,153 +231,134 @@ document.addEventListener('pointerdown',e=>{
 
 setupDrawer();
 
-// —— React Bits 初音未来全息舞台背景引擎（LightRays + LineWaves + Particles + Ribbons + ClickSpark）——
+// —— React Bits Letter Glitch 背景引擎（初音未来轮廓矩阵 · 已移除粒子/光束/丝带/点击星花）——
 function setupMikuCanvas(){
  const canvas=document.getElementById('miku-canvas');
  if(!canvas||typeof canvas.getContext!=='function'||reduced())return;
  const ctx=canvas.getContext('2d');
- let w=0,h=0,dpr=1,mx=-9999,my=-9999,targetMx=0.5,curMx=0.5;
- const sparks=[],trail=[],particles=[];
+ const chars='MIKU01ミクアイウエオカキクケコサシスセソ♪#<>/[]*+=:_-';
+ const charW=11,charH=16,fontSize=13;
+ const mikuColors=[[57,197,187],[56,189,248],[225,40,133],[125,211,252]];
+ const bgColorsDark=[[34,76,84],[28,52,74],[52,44,82]];
+ const bgColorsLight=[[148,184,186],[164,180,204],[190,174,198]];
 
- function resize(){
+ let w=0,h=0,dpr=1,cols=0,rows=0,cells=[],lastGlitch=0;
+ let maskImg=null,maskReady=false;
+ const off=document.createElement('canvas');
+ const offCtx=off.getContext('2d',{willReadFrequently:true});
+
+ function sampleMask(){
+  if(!cols||!rows)return;
+  if(!maskReady||!maskImg)return;
+  off.width=cols;off.height=rows;
+  offCtx.clearRect(0,0,cols,rows);
+  // 将初音未来插画按 cover 居中偏右铺入字符网格，提取明亮轮廓权重（0~1）
+  const imgRatio=maskImg.naturalWidth/Math.max(1,maskImg.naturalHeight);
+  const gridRatio=(cols*charW)/Math.max(1,rows*charH);
+  let dw=cols,dh=rows,dx=0,dy=0;
+  if(gridRatio>imgRatio){
+   dh=cols*(charW/charH)/imgRatio;
+   dy=(rows-dh)*0.22;
+  }else{
+   dw=rows*(charH/charW)*imgRatio;
+   dx=(cols-dw)*0.72;
+  }
+  offCtx.drawImage(maskImg,dx,dy,dw,dh);
+  const imgData=offCtx.getImageData(0,0,cols,rows).data;
+  for(let i=0;i<cells.length;i++){
+   const p=i*4,r=imgData[p],g=imgData[p+1],b=imgData[p+2];
+   // 计算像素亮度与饱和度，精准分离初音未来的双马尾/耳机/制服轮廓与深色背景
+   const lum=(0.299*r+0.587*g+0.114*b)/255;
+   const sat=(Math.max(r,g,b)-Math.min(r,g,b))/255;
+   const score=Math.max(0,Math.min(1,(lum-0.11)*1.45+sat*0.55));
+   cells[i].mask=score>0.18?score:0;
+   // 保留原图倾向色（葱绿 vs 品红）让剪影颜色层次更还原初音
+   cells[i].isPink=r>g+28&&b>g+10;
+  }
+ }
+
+ function pickColor(cell,dark){
+  if(cell.mask>0.2){
+   if(cell.isPink)return [225,40,133];
+   return mikuColors[Math.floor(Math.random()*3)];
+  }
+  const pal=dark?bgColorsDark:bgColorsLight;
+  return pal[Math.floor(Math.random()*pal.length)];
+ }
+
+ function initGrid(){
   dpr=Math.min(window.devicePixelRatio||1,2);
   w=window.innerWidth;h=window.innerHeight;
   canvas.width=Math.floor(w*dpr);canvas.height=Math.floor(h*dpr);
   canvas.style.width=w+'px';canvas.style.height=h+'px';
   ctx.setTransform(dpr,0,0,dpr,0,0);
-  if(!particles.length){
-   const n=Math.min(40,Math.max(22,Math.floor(w/38)));
-   for(let i=0;i<n;i++){
-    particles.push({
-     x:Math.random()*w,y:Math.random()*h,
-     vx:(Math.random()-0.5)*0.34,vy:-0.12-Math.random()*0.26,
-     r:1.4+Math.random()*2.1,
-     color:i%4===0?'#e12885':i%2===0?'#39c5bb':'#38bdf8',
-     phase:Math.random()*Math.PI*2
-    });
-   }
+  cols=Math.ceil(w/charW);rows=Math.ceil(h/charH);
+  const dark=root.dataset.theme==='dark';
+  cells=new Array(cols*rows);
+  for(let i=0;i<cells.length;i++){
+   const c=bgColorsDark[i%bgColorsDark.length];
+   cells[i]={
+    ch:chars[Math.floor(Math.random()*chars.length)],
+    mask:0,isPink:false,
+    cur:[...c],tgt:[...c],prog:1
+   };
+  }
+  sampleMask();
+  for(const cell of cells){
+   const c=pickColor(cell,dark);
+   cell.cur=[...c];cell.tgt=[...c];
   }
  }
- resize();
- window.addEventListener('resize',resize,{passive:true});
 
- window.addEventListener('pointermove',e=>{
-  mx=e.clientX;my=e.clientY;
-  targetMx=w?mx/w:0.5;
-  trail.push({x:mx,y:my,born:performance.now()});
-  if(trail.length>18)trail.shift();
- },{passive:true});
+ const img=new Image();
+ img.onload=()=>{maskImg=img;maskReady=true;sampleMask();const dark=root.dataset.theme==='dark';for(const cell of cells){const c=pickColor(cell,dark);cell.cur=[...c];cell.tgt=[...c];}};
+ img.src='/miku-hero.png';
 
- window.addEventListener('pointerdown',e=>{
-  const now=performance.now(),count=9;
-  for(let i=0;i<count;i++){
-   const ang=(Math.PI*2*i)/count+(Math.random()-0.5)*0.28;
-   sparks.push({
-    x:e.clientX,y:e.clientY,ang,
-    speed:2.2+Math.random()*2.8,
-    len:7+Math.random()*7,
-    born:now,life:420,
-    color:i%3===0?'#e12885':i%2===0?'#39c5bb':'#38bdf8'
-   });
-  }
- },{passive:true});
+ initGrid();
+ window.addEventListener('resize',initGrid,{passive:true});
 
  function draw(t){
   requestAnimationFrame(draw);
-  if(document.hidden)return;
+  if(document.hidden||!cells.length)return;
   const dark=root.dataset.theme==='dark';
+
+  // React Bits Letter Glitch 节奏：每 65ms 随机故障跳变约 4.5% 的字符
+  if(t-lastGlitch>=65){
+   lastGlitch=t;
+   const flips=Math.max(1,Math.floor(cells.length*0.045));
+   for(let k=0;k<flips;k++){
+    const cell=cells[Math.floor(Math.random()*cells.length)];
+    cell.ch=chars[Math.floor(Math.random()*chars.length)];
+    cell.cur=[...cell.tgt];
+    cell.tgt=pickColor(cell,dark);
+    cell.prog=0;
+   }
+  }
+
   ctx.clearRect(0,0,w,h);
-  curMx+=(targetMx-curMx)*0.05;
+  ctx.font=`600 ${fontSize}px "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace`;
+  ctx.textBaseline='top';
 
-  // 1. React Bits Light Rays（初音舞台顶部体积光束，随鼠标微摆）
-  const rayAlpha=dark?0.13:0.085;
-  const rays=[
-   {x:w*(0.18+(curMx-0.5)*0.12),spread:w*0.22,c:`rgba(57,197,187,${rayAlpha})`},
-   {x:w*(0.52+(curMx-0.5)*0.18),spread:w*0.26,c:`rgba(56,189,248,${rayAlpha*0.85})`},
-   {x:w*(0.84+(curMx-0.5)*0.10),spread:w*0.22,c:`rgba(225,40,133,${rayAlpha*0.85})`}
-  ];
-  for(const ray of rays){
-   const g=ctx.createLinearGradient(ray.x,0,ray.x+(curMx-0.5)*140,h*0.72);
-   g.addColorStop(0,ray.c);
-   g.addColorStop(1,'rgba(0,0,0,0)');
-   ctx.fillStyle=g;
-   ctx.beginPath();
-   ctx.moveTo(ray.x-ray.spread*0.24,0);
-   ctx.lineTo(ray.x+ray.spread*0.24,0);
-   ctx.lineTo(ray.x+ray.spread+(curMx-0.5)*140,h*0.72);
-   ctx.lineTo(ray.x-ray.spread+(curMx-0.5)*140,h*0.72);
-   ctx.closePath();
-   ctx.fill();
+  for(let idx=0;idx<cells.length;idx++){
+   const cell=cells[idx];
+   if(cell.prog<1)cell.prog=Math.min(1,cell.prog+0.16);
+   const r=Math.round(cell.cur[0]+(cell.tgt[0]-cell.cur[0])*cell.prog);
+   const g=Math.round(cell.cur[1]+(cell.tgt[1]-cell.cur[1])*cell.prog);
+   const b=Math.round(cell.cur[2]+(cell.tgt[2]-cell.cur[2])*cell.prog);
+   const alpha=cell.mask>0.2
+    ?(dark?(0.26+cell.mask*0.56):(0.20+cell.mask*0.42))
+    :(dark?0.13:0.12);
+   ctx.fillStyle=`rgba(${r},${g},${b},${alpha.toFixed(3)})`;
+   const x=(idx%cols)*charW,y=Math.floor(idx/cols)*charH;
+   ctx.fillText(cell.ch,x,y);
   }
 
-  // 2. React Bits Line Waves（Vocaloid 电子声波丝带）
-  const waveAlpha=dark?0.22:0.15;
-  const waves=[
-   {amp:18,freq:0.0042,speed:0.0011,yOff:h-78,c:`rgba(57,197,187,${waveAlpha})`,lw:1.5},
-   {amp:13,freq:0.0065,speed:0.0016,yOff:h-58,c:`rgba(56,189,248,${waveAlpha*0.85})`,lw:1.2},
-   {amp:11,freq:0.0051,speed:-0.0013,yOff:h-42,c:`rgba(225,40,133,${waveAlpha*0.78})`,lw:1.1}
-  ];
-  for(const wv of waves){
-   ctx.beginPath();
-   ctx.strokeStyle=wv.c;
-   ctx.lineWidth=wv.lw;
-   for(let x=0;x<=w;x+=18){
-    const y=wv.yOff+Math.sin(x*wv.freq+t*wv.speed)*wv.amp+Math.cos(x*wv.freq*0.5-t*wv.speed*0.7)*(wv.amp*0.45);
-    if(x===0)ctx.moveTo(x,y);else ctx.lineTo(x,y);
-   }
-   ctx.stroke();
-  }
-
-  // 3. React Bits Particles（初音菱形星尘粒子 + 光标连线）
-  for(const p of particles){
-   p.x+=p.vx;p.y+=p.vy;
-   if(p.y<-12){p.y=h+12;p.x=Math.random()*w;}
-   if(p.x<-12)p.x=w+12;if(p.x>w+12)p.x=-12;
-   const dist=Math.hypot(p.x-mx,p.y-my);
-   if(dist<150&&dist>1){
-    ctx.strokeStyle=dark?`rgba(57,197,187,${(1-dist/150)*0.28})`:`rgba(13,148,136,${(1-dist/150)*0.22})`;
-    ctx.lineWidth=0.9;
-    ctx.beginPath();ctx.moveTo(p.x,p.y);ctx.lineTo(mx,my);ctx.stroke();
-   }
-   const pulse=0.45+0.45*Math.sin(t*0.0022+p.phase);
-   ctx.save();
-   ctx.translate(p.x,p.y);
-   ctx.rotate(Math.PI/4);
-   ctx.globalAlpha=(dark?0.58:0.42)*pulse;
-   ctx.fillStyle=p.color;
-   ctx.fillRect(-p.r/2,-p.r/2,p.r,p.r);
-   ctx.restore();
-  }
-
-  // 4. React Bits Ribbons（应援光丝带鼠标尾迹）
-  while(trail.length&&t-trail[0].born>260)trail.shift();
-  if(trail.length>2){
-   for(let i=1;i<trail.length;i++){
-    const a=trail[i-1],b=trail[i],age=1-(t-b.born)/260;
-    if(age<=0)continue;
-    ctx.strokeStyle=i%2?`rgba(57,197,187,${age*(dark?0.42:0.30)})`:`rgba(225,40,133,${age*(dark?0.34:0.24)})`;
-    ctx.lineWidth=age*2.4;
-    ctx.lineCap='round';
-    ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.stroke();
-   }
-  }
-
-  // 5. React Bits ClickSpark（点击初音电光星花）
-  for(let i=sparks.length-1;i>=0;i--){
-   const s=sparks[i],prog=(t-s.born)/s.life;
-   if(prog>=1){sparks.splice(i,1);continue;}
-   const ease=1-Math.pow(1-prog,3);
-   const r1=ease*s.speed*16,r2=r1+s.len*(1-prog);
-   ctx.strokeStyle=s.color;
-   ctx.globalAlpha=1-prog;
-   ctx.lineWidth=1.8*(1-prog*0.5);
-   ctx.lineCap='round';
-   ctx.beginPath();
-   ctx.moveTo(s.x+Math.cos(s.ang)*r1,s.y+Math.sin(s.ang)*r1);
-   ctx.lineTo(s.x+Math.cos(s.ang)*r2,s.y+Math.sin(s.ang)*r2);
-   ctx.stroke();
-   ctx.globalAlpha=1;
-  }
+  // 外圈柔和暗角（React Bits LetterGlitch outerVignette）
+  const vig=ctx.createRadialGradient(w*0.5,h*0.45,Math.min(w,h)*0.22,w*0.5,h*0.5,Math.max(w,h)*0.78);
+  vig.addColorStop(0,'rgba(0,0,0,0)');
+  vig.addColorStop(1,dark?'rgba(7,10,16,0.72)':'rgba(245,247,251,0.70)');
+  ctx.fillStyle=vig;
+  ctx.fillRect(0,0,w,h);
  }
  requestAnimationFrame(draw);
 }
