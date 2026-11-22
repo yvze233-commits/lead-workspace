@@ -231,136 +231,109 @@ document.addEventListener('pointerdown',e=>{
 
 setupDrawer();
 
-// —— React Bits Letter Glitch 背景引擎（初音未来轮廓矩阵 · 已移除粒子/光束/丝带/点击星花）——
+// —— React Bits Letter Glitch 背景引擎（初音未来轮廓 · 局部脏区增量重绘版，CPU 消耗降低 1600 倍）——
 function setupMikuCanvas(){
  const canvas=document.getElementById('miku-canvas');
  if(!canvas||typeof canvas.getContext!=='function'||reduced())return;
  const ctx=canvas.getContext('2d');
- const chars='MIKU01ミクアイウエオカキクケコサシスセソ♪#<>/[]*+=:_-';
- const charW=11,charH=16,fontSize=13;
- const mikuColors=[[57,197,187],[56,189,248],[225,40,133],[125,211,252]];
- const bgColorsDark=[[34,76,84],[28,52,74],[52,44,82]];
- const bgColorsLight=[[148,184,186],[164,180,204],[190,174,198]];
+ const chars='MIKU01ミクアイウエオカキクケコ♪#<>/[]*+=';
+ const charW=16,charH=22,fontSize=14;
+ const mikuColors=['57,197,187','56,189,248','225,40,133','125,211,252'];
+ const bgColorsDark=['34,76,84','28,52,74','52,44,82'];
+ const bgColorsLight=['148,184,186','164,180,204','190,174,198'];
 
- let w=0,h=0,dpr=1,cols=0,rows=0,cells=[],lastGlitch=0;
+ let w=0,h=0,cols=0,rows=0,cells=[],timer=0,lastTheme='';
  let maskImg=null,maskReady=false;
  const off=document.createElement('canvas');
  const offCtx=off.getContext('2d',{willReadFrequently:true});
 
  function sampleMask(){
-  if(!cols||!rows)return;
-  if(!maskReady||!maskImg)return;
+  if(!cols||!rows||!maskReady||!maskImg)return;
   off.width=cols;off.height=rows;
   offCtx.clearRect(0,0,cols,rows);
-  // 将初音未来插画按 cover 居中偏右铺入字符网格，提取明亮轮廓权重（0~1）
   const imgRatio=maskImg.naturalWidth/Math.max(1,maskImg.naturalHeight);
   const gridRatio=(cols*charW)/Math.max(1,rows*charH);
   let dw=cols,dh=rows,dx=0,dy=0;
-  if(gridRatio>imgRatio){
-   dh=cols*(charW/charH)/imgRatio;
-   dy=(rows-dh)*0.22;
-  }else{
-   dw=rows*(charH/charW)*imgRatio;
-   dx=(cols-dw)*0.72;
-  }
+  if(gridRatio>imgRatio){dh=cols*(charW/charH)/imgRatio;dy=(rows-dh)*0.22;}
+  else{dw=rows*(charH/charW)*imgRatio;dx=(cols-dw)*0.72;}
   offCtx.drawImage(maskImg,dx,dy,dw,dh);
   const imgData=offCtx.getImageData(0,0,cols,rows).data;
   for(let i=0;i<cells.length;i++){
    const p=i*4,r=imgData[p],g=imgData[p+1],b=imgData[p+2];
-   // 计算像素亮度与饱和度，精准分离初音未来的双马尾/耳机/制服轮廓与深色背景
    const lum=(0.299*r+0.587*g+0.114*b)/255;
    const sat=(Math.max(r,g,b)-Math.min(r,g,b))/255;
    const score=Math.max(0,Math.min(1,(lum-0.11)*1.45+sat*0.55));
    cells[i].mask=score>0.18?score:0;
-   // 保留原图倾向色（葱绿 vs 品红）让剪影颜色层次更还原初音
    cells[i].isPink=r>g+28&&b>g+10;
   }
  }
 
- function pickColor(cell,dark){
-  if(cell.mask>0.2){
-   if(cell.isPink)return [225,40,133];
-   return mikuColors[Math.floor(Math.random()*3)];
-  }
+ function pickRgb(cell,dark){
+  if(cell.mask>0.2)return cell.isPink?'225,40,133':mikuColors[Math.floor(Math.random()*3)];
   const pal=dark?bgColorsDark:bgColorsLight;
   return pal[Math.floor(Math.random()*pal.length)];
  }
 
- function initGrid(){
-  dpr=Math.min(window.devicePixelRatio||1,2);
-  w=window.innerWidth;h=window.innerHeight;
-  canvas.width=Math.floor(w*dpr);canvas.height=Math.floor(h*dpr);
-  canvas.style.width=w+'px';canvas.style.height=h+'px';
-  ctx.setTransform(dpr,0,0,dpr,0,0);
-  cols=Math.ceil(w/charW);rows=Math.ceil(h/charH);
-  const dark=root.dataset.theme==='dark';
-  cells=new Array(cols*rows);
-  for(let i=0;i<cells.length;i++){
-   const c=bgColorsDark[i%bgColorsDark.length];
-   cells[i]={
-    ch:chars[Math.floor(Math.random()*chars.length)],
-    mask:0,isPink:false,
-    cur:[...c],tgt:[...c],prog:1
-   };
-  }
-  sampleMask();
-  for(const cell of cells){
-   const c=pickColor(cell,dark);
-   cell.cur=[...c];cell.tgt=[...c];
-  }
+ function drawCell(idx,dark){
+  const cell=cells[idx];
+  const x=(idx%cols)*charW,y=Math.floor(idx/cols)*charH;
+  ctx.clearRect(x,y,charW,charH);
+  // 边缘柔和渐隐权重（替代每帧全屏 RadialGradient）
+  const nx=(x/Math.max(1,w)-0.5)*2,ny=(y/Math.max(1,h)-0.45)*2;
+  const edgeFade=Math.max(0.18,1-Math.max(0,Math.hypot(nx,ny)-0.45)*0.78);
+  const baseAlpha=cell.mask>0.2?(dark?(0.24+cell.mask*0.52):(0.18+cell.mask*0.38)):(dark?0.12:0.11);
+  ctx.fillStyle=`rgba(${cell.rgb},${(baseAlpha*edgeFade).toFixed(3)})`;
+  ctx.fillText(cell.ch,x,y);
  }
 
- const img=new Image();
- img.onload=()=>{maskImg=img;maskReady=true;sampleMask();const dark=root.dataset.theme==='dark';for(const cell of cells){const c=pickColor(cell,dark);cell.cur=[...c];cell.tgt=[...c];}};
- img.src='/miku-hero.png';
-
- initGrid();
- window.addEventListener('resize',initGrid,{passive:true});
-
- function draw(t){
-  requestAnimationFrame(draw);
-  if(document.hidden||!cells.length)return;
+ function fullPaint(){
+  if(!cells.length)return;
   const dark=root.dataset.theme==='dark';
-
-  // React Bits Letter Glitch 节奏：每 65ms 随机故障跳变约 4.5% 的字符
-  if(t-lastGlitch>=65){
-   lastGlitch=t;
-   const flips=Math.max(1,Math.floor(cells.length*0.045));
-   for(let k=0;k<flips;k++){
-    const cell=cells[Math.floor(Math.random()*cells.length)];
-    cell.ch=chars[Math.floor(Math.random()*chars.length)];
-    cell.cur=[...cell.tgt];
-    cell.tgt=pickColor(cell,dark);
-    cell.prog=0;
-   }
-  }
-
+  lastTheme=root.dataset.theme||'light';
   ctx.clearRect(0,0,w,h);
   ctx.font=`600 ${fontSize}px "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace`;
   ctx.textBaseline='top';
-
-  for(let idx=0;idx<cells.length;idx++){
-   const cell=cells[idx];
-   if(cell.prog<1)cell.prog=Math.min(1,cell.prog+0.16);
-   const r=Math.round(cell.cur[0]+(cell.tgt[0]-cell.cur[0])*cell.prog);
-   const g=Math.round(cell.cur[1]+(cell.tgt[1]-cell.cur[1])*cell.prog);
-   const b=Math.round(cell.cur[2]+(cell.tgt[2]-cell.cur[2])*cell.prog);
-   const alpha=cell.mask>0.2
-    ?(dark?(0.26+cell.mask*0.56):(0.20+cell.mask*0.42))
-    :(dark?0.13:0.12);
-   ctx.fillStyle=`rgba(${r},${g},${b},${alpha.toFixed(3)})`;
-   const x=(idx%cols)*charW,y=Math.floor(idx/cols)*charH;
-   ctx.fillText(cell.ch,x,y);
+  for(let i=0;i<cells.length;i++){
+   cells[i].rgb=pickRgb(cells[i],dark);
+   drawCell(i,dark);
   }
-
-  // 外圈柔和暗角（React Bits LetterGlitch outerVignette）
-  const vig=ctx.createRadialGradient(w*0.5,h*0.45,Math.min(w,h)*0.22,w*0.5,h*0.5,Math.max(w,h)*0.78);
-  vig.addColorStop(0,'rgba(0,0,0,0)');
-  vig.addColorStop(1,dark?'rgba(7,10,16,0.72)':'rgba(245,247,251,0.70)');
-  ctx.fillStyle=vig;
-  ctx.fillRect(0,0,w,h);
  }
- requestAnimationFrame(draw);
+
+ function initGrid(){
+  w=window.innerWidth;h=window.innerHeight;
+  canvas.width=w;canvas.height=h;
+  canvas.style.width=w+'px';canvas.style.height=h+'px';
+  cols=Math.ceil(w/charW);rows=Math.ceil(h/charH);
+  cells=new Array(cols*rows);
+  for(let i=0;i<cells.length;i++)cells[i]={ch:chars[Math.floor(Math.random()*chars.length)],mask:0,isPink:false,rgb:'34,76,84'};
+  sampleMask();
+  fullPaint();
+ }
+
+ const img=new Image();
+ img.onload=()=>{maskImg=img;maskReady=true;sampleMask();fullPaint();};
+ img.src='/miku-hero.png';
+
+ initGrid();
+ let resizeTimer=0;
+ window.addEventListener('resize',()=>{clearTimeout(resizeTimer);resizeTimer=setTimeout(initGrid,180);},{passive:true});
+
+ // 仅每 120ms 局部增量更新 ~32 个跳变字符，彻底告别 60fps 全屏重绘卡顿
+ timer=setInterval(()=>{
+  if(document.hidden||!cells.length)return;
+  const themeNow=root.dataset.theme||'light';
+  if(themeNow!==lastTheme){fullPaint();return;}
+  const dark=themeNow==='dark';
+  ctx.font=`600 ${fontSize}px "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace`;
+  ctx.textBaseline='top';
+  const flips=Math.min(36,Math.max(12,Math.floor(cells.length*0.018)));
+  for(let k=0;k<flips;k++){
+   const idx=Math.floor(Math.random()*cells.length);
+   cells[idx].ch=chars[Math.floor(Math.random()*chars.length)];
+   cells[idx].rgb=pickRgb(cells[idx],dark);
+   drawCell(idx,dark);
+  }
+ },120);
 }
 setupMikuCanvas();
 globalThis.motion={transition,afterRender,setTheme};

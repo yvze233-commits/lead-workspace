@@ -3264,10 +3264,10 @@ input:focus, textarea:focus, select:focus {
  overflow: hidden;
  transform: perspective(950px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg));
  transform-style: preserve-3d;
- will-change: transform;
  transition: transform 0.22s var(--ease-out), border-color 0.24s, box-shadow 0.28s;
 }
 .holo-card:hover {
+ will-change: transform;
  transform: perspective(950px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg)) translateY(-3px);
  box-shadow:
   0 18px 40px -14px rgba(79, 70, 229, 0.28),
@@ -3559,13 +3559,8 @@ input:focus, textarea:focus, select:focus {
  mix-blend-mode: screen !important;
 }
 
-/* 初音主题配色细节点缀（葱绿 × 霓虹洋红） */
-.miku-holo .aurora-mesh i:first-child {
- background: radial-gradient(circle, rgba(57, 197, 187, 0.58) 0%, transparent 72%);
-}
-.miku-holo .aurora-mesh i:last-child {
- background: radial-gradient(circle, rgba(225, 40, 133, 0.45) 0%, rgba(57, 197, 187, 0.35) 55%, transparent 76%);
-}
+/* 初音主题配色细节点缀（葱绿 × 霓虹洋红）；隐藏多余的 64px 大模糊动画球以保证 60fps 零卡顿 */
+.miku-holo .aurora-mesh { display: none !important; }
 .miku-holo .aurora-title,
 .miku-holo .aurora-composer {
  max-width: 72%;
@@ -3645,15 +3640,15 @@ main {
  z-index: 1;
 }
 
-/* 让底层初音舞台光束与电子声波柔和透过玻璃卡片 */
+/* 轻量化半透明玻璃卡片（移除大面积 backdrop-filter: blur 消除滚动与重绘卡顿） */
 .panel, .mc-kpi-card {
- background: rgba(255, 255, 255, 0.86);
- backdrop-filter: blur(12px) saturate(140%);
+ background: rgba(255, 255, 255, 0.92);
+ backdrop-filter: none;
 }
 :root[data-theme="dark"] .panel,
 :root[data-theme="dark"] .mc-kpi-card {
- background: rgba(17, 17, 23, 0.80);
- backdrop-filter: blur(14px) saturate(150%);
+ background: rgba(17, 17, 23, 0.88);
+ backdrop-filter: none;
 }
 
 /* React Bits BlurText：页面主标题柔和去模糊聚焦入场 */
