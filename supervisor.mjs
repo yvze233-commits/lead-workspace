@@ -102,7 +102,7 @@ function startServer() {
  const allowedHosts=[...new Set([...(process.env.LEAD_ALLOWED_HOSTS||'').split(',').map(x=>x.trim()).filter(Boolean),...lanHosts])];
  child = spawn(process.execPath, [path.join(root, 'server.mjs')], {
   cwd: root, stdio: 'inherit', windowsHide: true,
-  env: {...process.env, LEAD_LAN:lanEnabled?'1':'0', LEAD_BIND_HOST:bindHost, LEAD_ALLOWED_HOSTS:allowedHosts.join(','), LEAD_EXECUTOR_URL: bundled.connection.baseUrl, LEAD_EXECUTOR_TOKEN: bundled.connection.token}
+  env: {...process.env, LEAD_LAN:lanEnabled?'1':'0', LEAD_BIND_HOST:bindHost, LEAD_ALLOWED_HOSTS:allowedHosts.join(','), ...(bundled?.connection?{LEAD_EXECUTOR_URL: bundled.connection.baseUrl, LEAD_EXECUTOR_TOKEN: bundled.connection.token}:{})}
  });
  openWorkspaceOnce(port).catch(() => {});
  child.once('error', error => {console.error('工作台启动失败：' + error.message); stop(1);});
@@ -146,8 +146,12 @@ try {
  if (health?.app === 'tikhub-leads')throw Error('工作台端口上已有实例，请先停止原工作台。');
  maintainWorkspace(root);
  await ensureHubProcess();
- starting = startBundledExecutor(root, {autoDownload: true, allowFallbackPort: !process.env.LEAD_EXECUTOR_PORT, signal: startup.signal});
- bundled = await starting;
+ if (process.env.LEAD_XHS_ENGINE === 'mcp') {
+  starting = startBundledExecutor(root, {autoDownload: true, allowFallbackPort: !process.env.LEAD_EXECUTOR_PORT, signal: startup.signal});
+  bundled = await starting;
+ } else {
+  console.log('小红书本机持久化 Edge 执行引擎已启用（调试端口 ' + (process.env.LEAD_XHS_DEBUG_PORT || 9223) + '，与抖音 9222 独立隔离）');
+ }
  if (!stopping) {
   startServer();
   setInterval(runBackup, 3600000).unref();

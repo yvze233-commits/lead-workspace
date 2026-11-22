@@ -17,6 +17,7 @@ import {metrics} from './metrics.mjs';
 import {installAnalysisQueue} from './analysis-queue.mjs';
 import {installExecutor} from './executor.mjs';
 import {installDouyinExecutor} from './douyin-executor.mjs';
+import {installXhsExecutor} from './xhs-executor.mjs';
 import {readIndependentReply} from './independent-verification.mjs';
 import {capabilities,validatePlan} from './collection-plan.mjs';
 import {installCollector} from './collector.mjs';
@@ -112,7 +113,9 @@ const isBlocked=userId=>['已拒绝','已成交','已流失'].includes(get('cust
 const coordinator=installCoordination({configuration:()=>reporting.coordination()});
 const networkDoctor=createNetworkDoctor({root,log:logger.log});
 const douyin=installDouyinExecutor({root,all,get,put,now,doctor:process.env.NODE_ENV!=='test'?networkDoctor:null,log:logger.log});
-const executor=installExecutor({all,get,put,now,isBlocked,coordinator,douyinExec:douyin,managedConnection:process.env.LEAD_EXECUTOR_URL?{baseUrl:process.env.LEAD_EXECUTOR_URL,token:process.env.LEAD_EXECUTOR_TOKEN||''}:null,assertSend:x=>{
+const useXhsEdge=process.env.LEAD_XHS_ENGINE!=='mcp'&&process.env.NODE_ENV!=='test';
+const xhsEdge=useXhsEdge?installXhsExecutor({root,all,get,put,now,doctor:networkDoctor,log:logger.log}):null;
+const executor=installExecutor({all,get,put,now,isBlocked,coordinator,douyinExec:douyin,xhsExec:xhsEdge,managedConnection:process.env.LEAD_EXECUTOR_URL?{baseUrl:process.env.LEAD_EXECUTOR_URL,token:process.env.LEAD_EXECUTOR_TOKEN||''}:null,assertSend:x=>{
  if(x.autoPublish){
   must(get('workflow-config')?.enabled,'自动发布已暂停');
   campaigns.assertSend(x);
