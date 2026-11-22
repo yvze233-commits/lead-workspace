@@ -1,5 +1,5 @@
 // 找客户页：指令舱 + 关键指标 + 漏斗/趋势/需求分布 + 任务列表
-const EXAMPLES=['最近在问日语网课价格的零基础学员','求推荐一对一日语老师、想找人带的人','正在对比几家日语机构、纠结报哪家的人','准备考 N2 想找课的在职党'];
+const EXAMPLES=['最近在问日语网课价格的零基础学员','求推荐一对一日语老师、想找人带的人','寻找零基础想报韩语四十音纠音网课的准学员','寻找正在对比韩语一对一私教或备考 TOPIK 的买方'];
 const PALETTE={ink:'var(--ink)',rose:'var(--rose)',amber:'var(--amber)',sage:'var(--sage)',slate:'var(--slate)',plum:'var(--plum)'};
 
 export function campaignWorkspace({state,esc,time,title,preview}){

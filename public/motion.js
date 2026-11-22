@@ -1,7 +1,7 @@
 // 动效引擎：React Bits 风格全家桶（HoloCard · MagicBento · macOS Dock · Magnet · ViewTransitions · 数字滚动）
 // 原则：全部零依赖 60fps GPU 加速，严格尊重 prefers-reduced-motion，数据轮询刷新不打扰。
 const root=document.documentElement;
-const reduced=()=>matchMedia('(prefers-reduced-motion: reduce)').matches;
+const reduced=()=>root.dataset.lite==='1'||matchMedia('(prefers-reduced-motion: reduce)').matches;
 const EASE_OUT=t=>t===1?1:1-Math.pow(2,-10*t);
 const counts=new Map();
 let lastKey='',enterTimer=0;
@@ -91,6 +91,15 @@ function setTheme(next){
  try{localStorage.setItem('lead-theme',next);}catch{}
  document.querySelector('meta[name="theme-color"]')?.setAttribute('content',next==='dark'?'#09090b':'#f5f7fb');
 }
+document.addEventListener('click',e=>{
+ const m=e.target.closest?.('#motion-toggle');if(!m)return;
+ const next=root.dataset.lite==='1'?'0':'1';
+ if(next==='1')root.dataset.lite='1';else delete root.dataset.lite;
+ try{localStorage.setItem('lead-lite-mode',next);}catch{}
+ resetHolo(activeHolo);resetMagnet(activeMagnet);resetDock();
+ const toastEl=document.getElementById('toast');
+ if(toastEl){toastEl.textContent=next==='1'?'已开启轻量静态模式（关闭背景动效，老电脑更省电流畅）':'已恢复全息动效模式';toastEl.style.display='block';toastEl.classList.add('is-showing');setTimeout(()=>toastEl.style.display='none',2600);}
+});
 document.addEventListener('click',e=>{
  const b=e.target.closest?.('#theme-toggle');if(!b)return;
  const next=root.dataset.theme==='dark'?'light':'dark';
@@ -328,7 +337,7 @@ function setupMikuCanvas(){
 
  // 仅每 120ms 局部增量更新 ~32 个跳变字符，彻底告别 60fps 全屏重绘卡顿
  timer=setInterval(()=>{
-  if(document.hidden||!cells.length)return;
+  if(document.hidden||reduced()||!cells.length)return;
   const themeNow=root.dataset.theme||'light';
   if(themeNow!==lastTheme){fullPaint();return;}
   const dark=themeNow==='dark';

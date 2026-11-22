@@ -584,26 +584,34 @@ function masterConsolePage(){
   ['日语零基础报班','寻找想报日语零基础入门网课或发音纠音班的准学员，排除求免费资料和同行'],
   ['日语一对一私教','寻找正在对比日语一对一私教、询问课时价格或大班踩坑想换老师的买方'],
   ['JLPT 考级冲刺','寻找备考 JLPT N3/N2/N1 想报冲刺班或保过督学课的考生'],
-  ['赴日留学 / 考研','寻找咨询赴日留学 EJU 日语或考研日语 203 培训课程的学生及家长']
+  ['韩语零基础报班','寻找想报韩语零基础四十音入门、收音连音纠音网课的准学员，排除求免费资料和同行'],
+  ['韩语一对一私教','寻找正在对比韩语一对一私教、询问课时价格或大班踩坑想换老师的买方'],
+  ['TOPIK 考级 / 留学','寻找备考韩语 TOPIK 考级冲刺、延世体系或赴韩留学培训课程的学生及家长']
  ];
- const heroPillText=master?`主控指挥舱 · ${onlineDevs}/${totalDevs} 台设备在线`:(state.reporting?.enabled&&state.reporting?.url?'已连接团队主控机 · 换局域网自动重连':'独立运营工作台 · 双平台持久化引擎');
+ const isPairedClient=!master&&!!(state.reporting?.enabled&&state.reporting?.url);
+ const syncStamp=state.reporting?.sentAt?time(state.reporting.sentAt)+' 同步':'等待首次同步';
+ const heroPillHtml=master
+  ?`<div class="aurora-eyebrow"><span class="live-dot"></span><span>主控指挥舱 · ${onlineDevs}/${totalDevs} 台设备在线</span></div>`
+  :(isPairedClient
+   ?`<button type="button" class="aurora-eyebrow is-clickable" data-report-now title="点击立即手动同步本机数据到主控机"><span class="live-dot"></span><span>已连主控 · ${esc(syncStamp)} · 点此同步</span></button>`
+   :`<div class="aurora-eyebrow"><span class="live-dot"></span><span>独立运营工作台 · 双平台持久化引擎</span></div>`);
  const auroraHero=`<section class="aurora-hero miku-holo holo-card spot beam-card">
   <span class="miku-art" aria-hidden="true"></span>
   <span class="holo-foil miku-foil" aria-hidden="true"></span>
   <span class="holo-glare miku-glare" aria-hidden="true"></span>
   <div class="aurora-mesh" aria-hidden="true"><i></i><i></i></div>
   <div class="aurora-head">
-   <div class="aurora-eyebrow"><span class="live-dot"></span><span>${esc(heroPillText)}</span></div>
+   ${heroPillHtml}
    <div class="aurora-head-actions">${setupNotice()}<button type="button" class="aurora-link" data-page="collect">全部任务 (${jobs.length}) →</button></div>
   </div>
   <div class="aurora-title">
    <h2 class="shiny-text">发起 AI 找客任务</h2>
-   <p>输入找客目标或点选快捷场景，自动采集评论区、精准筛掉同行水军，锁定高意向真实买方</p>
+   <p>支持日语与韩语全链路获客，自动采集评论区、筛掉同行水军，精准锁定高意向买方</p>
   </div>
   <form id="campaign-goal" class="aurora-composer">
    <div class="aurora-input-wrap">
     <svg class="aurora-search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
-    <input id="campaign-goal-text" name="goal" required maxlength="2000" placeholder="描述你想找的客户，如：寻找正在咨询日语一对一网课、比价或避雷的真实买方…" value="${esc(goalText)}">
+    <input id="campaign-goal-text" name="goal" required maxlength="2000" placeholder="描述你想找的客户，如：寻找正在咨询日语/韩语一对一网课、比价或避雷的真实买方…" value="${esc(goalText)}">
     <button class="primary aurora-go magnet-btn star-btn">生成查找方案 <span class="kbd">↵</span></button>
    </div>
    <div class="aurora-chips">${quickGoals.map(([label,g])=>`<button type="button" class="chip aurora-chip" data-goal-example="${esc(g)}">${esc(label)}</button>`).join('')}</div>
@@ -704,7 +712,7 @@ function teamWorkspace(){
    <td><div class="dev-name-line"><span class="online-pulse ${d.online?'is-on':''}"></span><b>${esc(d.deviceName)}</b></div><small>${esc(d.hostname||'—')} · v${esc(d.version||'2.0')} · ${d.receivedAt?time(d.receivedAt):'—'}</small></td>
    <td>${badge((d.logUploadRate??100)+'% 完整')}<br><small>24h ${d.logs24h||0} 条${d.logStats?.lastSeq?` · #${d.logStats.lastSeq}`:''}</small></td>
    <td><div class="dev-plat-stack"><span class="plat-tag is-xhs">小红书</span> ${badge(d.xhs?.loggedIn?(d.xhs.username||'已登录'):'未登录')}</div><div class="dev-plat-stack"><span class="plat-tag is-dy">抖音</span> ${badge(d.douyin?.loggedIn?(d.douyin.username||'已登录'):'未登录')}</div>${d.xhs?.error||d.douyin?.error?`<div class="record-error">${esc(d.xhs?.error||d.douyin?.error)}</div>`:''}</td>
-   <td>${badge(d.network?.ok===false?'发现异常':d.network?.ok===true?'直连正常':'待体检')}<br><small>${esc(cleanNetDetail(d.network?.summary||''))}</small></td>
+   <td><span title="${esc(cleanNetDetail(d.network?.summary||''))}">${badge(d.network?.ok===false?'发现异常':d.network?.ok===true?'直连正常':'待体检')}</span><br><small class="net-brief" title="${esc(cleanNetDetail(d.network?.summary||''))}">${esc(d.network?.ok===false?'需排查代理':/代理|TUN/i.test(d.network?.summary||'')?'规则模式可达':'网络畅通')}</small></td>
    <td class="cell-mono"><b>${d.stats?.verified??0}</b> 评 / <b>${d.stats?.replies??0}</b> 追问<br><small>高意向 ${d.stats?.valuable??0} 人</small></td>
    <td class="cell-mono">${d.errors24h?`<span class="state-chip state-danger">${d.errors24h} 错误</span>`:badge('0 错误')}<br><small>${d.warns24h||0} 警告</small></td>
   </tr>`))}</div>

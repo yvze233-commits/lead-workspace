@@ -3640,16 +3640,78 @@ main {
  z-index: 1;
 }
 
-/* 轻量化半透明玻璃卡片（移除大面积 backdrop-filter: blur 消除滚动与重绘卡顿，同时柔和透出初音轮廓矩阵） */
+/* 轻量化高可读卡片底色（杜绝背景字符透字干扰阅读，同时在页边距与卡片间隙清晰呈现初音双马尾轮廓） */
 .panel, .mc-kpi-card {
- background: rgba(255, 255, 255, 0.84);
+ background: rgba(255, 255, 255, 0.96);
  backdrop-filter: none;
 }
 :root[data-theme="dark"] .panel,
 :root[data-theme="dark"] .mc-kpi-card {
- background: rgba(13, 16, 24, 0.78);
+ background: rgba(14, 17, 26, 0.94);
  backdrop-filter: none;
 }
+
+/* 二级页签栏加精致胶囊底色，避免文字裸飘在背景字符矩阵之上 */
+.subtab-bar {
+ background: rgba(255, 255, 255, 0.95);
+ border: 1px solid var(--line);
+ border-radius: 14px;
+ padding: 4px 14px;
+ gap: 18px;
+ box-shadow: var(--shadow-xs);
+}
+:root[data-theme="dark"] .subtab-bar {
+ background: rgba(14, 17, 26, 0.94);
+}
+
+/* 分机顶部「已连主控 · 点击即同步」交互胶囊 */
+button.aurora-eyebrow.is-clickable {
+ cursor: pointer;
+ transition: background 0.2s, border-color 0.2s, transform 0.2s var(--ease-spring);
+}
+button.aurora-eyebrow.is-clickable:hover {
+ background: rgba(57, 197, 187, 0.22);
+ border-color: #39c5bb;
+ color: #ffffff;
+ transform: translateY(-1px);
+}
+
+/* 底部 Dock 轻量静态模式按钮与开关状态 */
+.sidebar-foot {
+ display: inline-flex !important;
+ align-items: center !important;
+ gap: 6px !important;
+}
+.motion-toggle svg {
+ width: 16px;
+ height: 16px;
+ fill: none;
+ stroke: currentColor;
+ stroke-width: 1.9;
+ stroke-linecap: round;
+ stroke-linejoin: round;
+}
+:root[data-lite="1"] .motion-toggle {
+ background: var(--brand-soft) !important;
+ border-color: var(--brand-border) !important;
+ color: var(--brand) !important;
+}
+:root[data-lite="1"] #miku-canvas,
+:root[data-lite="1"] .holo-foil,
+:root[data-lite="1"] .holo-glare,
+:root[data-lite="1"] .beam-card::after {
+ display: none !important;
+}
+:root[data-lite="1"] .holo-card,
+:root[data-lite="1"] .magnet-btn,
+:root[data-lite="1"] #sidebar .nav-item {
+ transform: none !important;
+}
+:root[data-lite="1"] .shiny-text,
+:root[data-lite="1"] .star-btn::before {
+ animation: none !important;
+}
+.net-brief { white-space: nowrap; }
 
 /* React Bits BlurText：页面主标题柔和去模糊聚焦入场 */
 @keyframes blurTextIn {
