@@ -507,19 +507,42 @@ function masterConsolePage(){
  const paceText=!w.enabled?'自动发布已暂停':(w.maxIntervalSeconds>0?`${w.minIntervalSeconds}–${w.maxIntervalSeconds}s 拟人间隔`:'极速立即发送');
 
  const master=isMasterConsole();
- const kpiTiles=[
-  ['平台已核验评论',verified,`待发 ${pendingExecs} · 核验中 ${unresolved}`,'deliveries','var(--sage)'],
-  ['高意向可跟进买方',valuableCusts,`去重客户库 ${custs.length} 人`,'customers','var(--rose)'],
-  ['待处理客户追问',pending.length,`累计收到追问 ${totalReplies} 条`,'feedback','var(--amber)'],
-  master?['在线设备 / 蹲守热帖',`${onlineDevs}/${totalDevs} · ${hp.length}`,`24h 错误 ${errors24h} · 防撞保护 ${protectedTotal}`,'team','var(--ink)']:['持续蹲守热帖',hp.length,`累计原文 ${(state.leads||[]).length} · 防撞 ${protectedTotal}`,'hotposts','var(--ink)']
+ const kpiIcons=[
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>',
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>',
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>',
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>'
  ];
- const heroRibbon='<div class="mc-kpi-4">'+kpiTiles.map(([label,val,sub,targetPage,accent])=>{
+ const sparkPaths=[
+  'M2 22 C 18 19, 26 12, 42 14 C 58 16, 68 6, 86 8 C 98 9, 108 3, 118 4',
+  'M2 24 C 20 20, 32 18, 48 11 C 64 4, 78 13, 94 7 C 106 3, 112 5, 118 2',
+  'M2 18 C 16 22, 30 14, 46 16 C 62 18, 76 8, 92 10 C 104 12, 110 5, 118 6',
+  'M2 20 C 18 15, 34 17, 50 12 C 66 7, 82 11, 98 6 C 108 4, 113 4, 118 3'
+ ];
+ const kpiTiles=[
+  ['平台已核验评论',verified,`待发 ${pendingExecs} · 核验中 ${unresolved}`,'deliveries','#10b981',0],
+  ['高意向可跟进买方',valuableCusts,`去重客户库 ${custs.length} 人`,'customers','#f43f5e',1],
+  ['待处理客户追问',pending.length,`累计收到追问 ${totalReplies} 条`,'feedback','#f59e0b',2],
+  master?['在线设备 / 蹲守热帖',`${onlineDevs}/${totalDevs} · ${hp.length}`,`24h 错误 ${errors24h} · 防撞保护 ${protectedTotal}`,'team','#6366f1',3]:['持续蹲守热帖',hp.length,`累计原文 ${(state.leads||[]).length} · 防撞 ${protectedTotal}`,'hotposts','#6366f1',3]
+ ];
+ const heroRibbon='<div class="mc-kpi-4">'+kpiTiles.map(([label,val,sub,targetPage,accent,idx])=>{
   const isNum=typeof val==='number';
-  return `<button type="button" class="mc-kpi-card spot" data-page="${targetPage}" style="--mc-accent:${accent}"><div class="mc-kpi-head"><span>${label}</span><span class="setup-arrow">→</span></div><strong class="mc-kpi-val"${isNum?` data-count="${val}"`:''}>${esc(val)}</strong><div class="mc-kpi-sub"><span>${esc(sub)}</span></div></button>`;
+  return `<button type="button" class="mc-kpi-card spot tilt-card" data-page="${targetPage}" style="--mc-accent:${accent}">
+   <div class="mc-kpi-top">
+    <span class="mc-kpi-ico" aria-hidden="true">${kpiIcons[idx]}</span>
+    <span class="mc-kpi-label">${label}</span>
+    <span class="setup-arrow">↗</span>
+   </div>
+   <div class="mc-kpi-mid">
+    <strong class="mc-kpi-val"${isNum?` data-count="${val}"`:''}>${esc(val)}</strong>
+    <svg class="mc-spark" viewBox="0 0 120 28" preserveAspectRatio="none" aria-hidden="true"><path d="${sparkPaths[idx]}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+   </div>
+   <div class="mc-kpi-sub"><span>${esc(sub)}</span></div>
+  </button>`;
  }).join('')+'</div>';
 
  const activePreset=!w.enabled?'paused':w.maxIntervalSeconds>=120?'safe':w.maxIntervalSeconds>0?'balanced':'fast';
- const readyBar=`<section class="mc-ready-bar spot" aria-label="运行就绪状态">
+ const readyBar=`<section class="mc-ready-bar" aria-label="运行就绪状态">
   <div class="mc-ready-items">
    <div class="mc-ready-item">
     <span class="dot ${xhsOk?'ok':'warn'}"></span>
@@ -562,21 +585,35 @@ function masterConsolePage(){
   ['JLPT 考级冲刺','寻找备考 JLPT N3/N2/N1 想报冲刺班或保过督学课的考生'],
   ['赴日留学 / 考研','寻找咨询赴日留学 EJU 日语或考研日语 203 培训课程的学生及家长']
  ];
- const quickLauncher=`<section class="panel spot beam-card mc-panel">
-  <div class="panel-head"><div><h2>发起 AI 找客任务</h2><p>输入找客目标或点选快捷场景，自动采集并筛选评论区真实买方</p></div><button type="button" class="link" data-page="collect">全部任务 →</button></div>
-  <form id="campaign-goal" class="composer">
-   <input id="campaign-goal-text" name="goal" required maxlength="2000" placeholder="描述你想找的客户，如：寻找正在咨询日语一对一网课、比价或避雷的真实买方…" value="${esc(goalText)}">
-   <div class="composer-foot">
-    <div class="chips">${quickGoals.map(([label,g])=>`<button type="button" class="chip" data-goal-example="${esc(g)}">${esc(label)}</button>`).join('')}</div>
-    <button class="primary">生成查找方案 <span class="kbd">↵</span></button>
+ const heroPillText=master?`主控指挥舱 · ${onlineDevs}/${totalDevs} 台设备在线`:(state.reporting?.enabled&&state.reporting?.url?'已连接团队主控机 · 换局域网自动重连':'独立运营工作台 · 双平台持久化引擎');
+ const auroraHero=`<section class="aurora-hero spot beam-card">
+  <div class="aurora-mesh" aria-hidden="true"><i></i><i></i></div>
+  <div class="aurora-head">
+   <div class="aurora-eyebrow"><span class="live-dot"></span><span>${esc(heroPillText)}</span></div>
+   <div class="aurora-head-actions">${setupNotice()}<button type="button" class="aurora-link" data-page="collect">全部任务 (${jobs.length}) →</button></div>
+  </div>
+  <div class="aurora-title">
+   <h2>发起 AI 找客任务</h2>
+   <p>输入找客目标或点选快捷场景，自动采集评论区、精准筛掉同行水军，锁定高意向真实买方</p>
+  </div>
+  <form id="campaign-goal" class="aurora-composer">
+   <div class="aurora-input-wrap">
+    <svg class="aurora-search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+    <input id="campaign-goal-text" name="goal" required maxlength="2000" placeholder="描述你想找的客户，如：寻找正在咨询日语一对一网课、比价或避雷的真实买方…" value="${esc(goalText)}">
+    <button class="primary aurora-go">生成查找方案 <span class="kbd">↵</span></button>
    </div>
+   <div class="aurora-chips">${quickGoals.map(([label,g])=>`<button type="button" class="chip aurora-chip" data-goal-example="${esc(g)}">${esc(label)}</button>`).join('')}</div>
   </form>
   <div id="campaign-preview">${campaignPreview?planPreview(campaignPreview):''}</div>
+  ${readyBar}
  </section>`;
 
  const recentCampaigns=`<section class="panel spot mc-panel">
   <div class="panel-head"><div><h2>最近任务</h2><p>实时采集、AI 判客与评论核验进度</p></div><div class="form-actions"><button type="button" data-page="collect">全部 (${jobs.length}) →</button></div></div>
-  ${productTable(['关键词 / 目标','状态','进度','操作'],jobs.slice().sort((a,b)=>String(b.createdAt||'').localeCompare(String(a.createdAt||''))).slice(0,5).map(j=>`<tr><td><b>${esc(j.keyword)}</b><p class="text-preview">${esc(j.goal)}</p></td><td><span class="state-chip ${j.status==='目标已完成'?'state-success':j.paused?'state-warning':'state-neutral'}">${esc(j.status)}</span></td><td class="cell-mono"><strong>${j.verified??0}</strong> / ${j.targetCount||'不限'}</td><td><div class="record-row-actions"><button type="button" data-campaign-toggle="${esc(j.id)}" data-paused="${!j.paused}">${j.paused?'继续':'暂停'}</button><button type="button" data-campaign-review="${esc(j.id)}">评论</button><button type="button" data-campaign-customers="${esc(j.id)}">客户</button></div></td></tr>`))}
+  ${productTable(['关键词 / 目标','状态','进度','操作'],jobs.slice().sort((a,b)=>String(b.createdAt||'').localeCompare(String(a.createdAt||''))).slice(0,6).map(j=>{
+   const pct=j.targetCount?Math.min(100,Math.round(((j.verified??0)/j.targetCount)*100)):(j.verified?100:0);
+   return `<tr><td><b>${esc(j.keyword)}</b><p class="text-preview">${esc(j.goal)}</p></td><td><span class="state-chip ${j.status==='目标已完成'?'state-success':j.paused?'state-warning':'state-neutral'}">${esc(j.status)}</span></td><td class="cell-mono"><div class="mc-prog"><span><strong>${j.verified??0}</strong> / ${j.targetCount||'不限'}</span><i class="mc-prog-bar"><b style="width:${pct}%"></b></i></div></td><td><div class="record-row-actions"><button type="button" data-campaign-toggle="${esc(j.id)}" data-paused="${!j.paused}">${j.paused?'继续':'暂停'}</button><button type="button" data-campaign-review="${esc(j.id)}">评论</button><button type="button" data-campaign-customers="${esc(j.id)}">客户</button></div></td></tr>`;
+  }))}
  </section>`;
 
  const feedbackRows=(state.feedback||[]).filter(x=>(x.replies||[]).length>0).slice(0,4);
@@ -621,7 +658,7 @@ function masterConsolePage(){
  </section>`;
 
  const clientPairBanner=(!master&&!(state.reporting?.enabled&&state.reporting?.url))?lanPairCardHtml({compact:true}):'';
- return title(master?'总控台':'工作台',master?'简洁高效的一体化找客、跟进与设备监控工作台':(state.reporting?.enabled&&state.reporting?.url?'已连接团队主控机 · 换局域网自动重连':'独立运营工作台 · 可输入管理员 6 位配对码接入主控机'))+clientPairBanner+readyBar+heroRibbon+`<div class="mc-ops-deck"><div class="mc-ops-col">${quickLauncher}${recentCampaigns}</div><div class="mc-ops-col">${inboxCard}${rightMonitorCard}</div></div>`;
+ return `<h1 class="sr-only">${master?'总控台':'工作台'}</h1>`+clientPairBanner+auroraHero+heroRibbon+`<div class="mc-ops-deck"><div class="mc-ops-col">${recentCampaigns}</div><div class="mc-ops-col">${inboxCard}${rightMonitorCard}</div></div>`;
 }
 
 function teamWorkspace(){

@@ -2660,3 +2660,525 @@ input:focus, textarea:focus, select:focus {
 @media (prefers-reduced-motion: reduce) {
  .beam-card::after, .brand-mark, button.primary::after { animation: none !important; }
 }
+
+/* ==========================================================================
+   V3 彻底大改：顶部悬浮 Dock 架构 + 深空极光 AI 指挥舱 + Apple Bento 3D 卡片
+   ========================================================================== */
+
+@keyframes auroraDriftA {
+ 0%, 100% { transform: translate(0, 0) scale(1); }
+ 50% { transform: translate(40px, -24px) scale(1.12); }
+}
+@keyframes auroraDriftB {
+ 0%, 100% { transform: translate(0, 0) scale(1); }
+ 50% { transform: translate(-36px, 20px) scale(1.08); }
+}
+
+/* 1. 桌面端：彻底抛弃左侧竖栏，重塑为 64px 全宽悬浮毛玻璃顶栏 Dock */
+@media (min-width: 860px) {
+ body {
+  display: block !important;
+  padding-top: 64px;
+ }
+ #sidebar {
+  position: fixed !important;
+  top: 0 !important;
+  left: 0 !important;
+  right: 0 !important;
+  bottom: auto !important;
+  width: 100% !important;
+  height: 64px !important;
+  margin: 0 !important;
+  padding: 0 24px !important;
+  border-radius: 0 !important;
+  border-right: 0 !important;
+  border-bottom: 1px solid var(--line) !important;
+  display: flex !important;
+  flex-direction: row !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 16px !important;
+  z-index: 40 !important;
+  background: var(--bg-glass-strong) !important;
+  backdrop-filter: blur(20px) saturate(180%) !important;
+  box-shadow: 0 1px 0 var(--line), 0 8px 30px -16px rgba(15, 23, 42, 0.14) !important;
+ }
+ .workspace-brand {
+  margin: 0 !important;
+  padding: 0 !important;
+  flex-shrink: 0;
+  order: 1;
+ }
+ .workspace-brand .brand-copy {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+ }
+ .workspace-brand .brand-copy b {
+  font-size: 16px;
+  letter-spacing: -0.02em;
+ }
+ .workspace-brand .brand-copy span {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--brand-soft);
+  color: var(--brand);
+  font-weight: 600;
+ }
+ #nav {
+  order: 2;
+  flex: 1 1 auto !important;
+  display: flex !important;
+  justify-content: center !important;
+  align-items: center !important;
+  overflow: visible !important;
+  padding: 0 !important;
+  margin: 0 !important;
+ }
+ #nav .nav-section {
+  display: flex !important;
+  flex-direction: row !important;
+  align-items: center !important;
+  gap: 4px !important;
+  padding: 4px !important;
+  border-radius: 14px !important;
+  background: var(--bg-subtle) !important;
+  border: 1px solid var(--line) !important;
+ }
+ #nav .nav-group { display: none !important; }
+ #nav .nav-item {
+  width: auto !important;
+  height: 36px !important;
+  min-height: 36px !important;
+  padding: 0 12px !important;
+  margin: 0 !important;
+  border-radius: 10px !important;
+  border: 1px solid transparent !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 7px !important;
+  white-space: nowrap !important;
+ }
+ #nav .nav-item::before { display: none !important; }
+ #nav .nav-item:hover:not(.active) {
+  transform: none !important;
+  background: rgba(255, 255, 255, 0.55) !important;
+ }
+ :root[data-theme="dark"] #nav .nav-item:hover:not(.active) {
+  background: rgba(255, 255, 255, 0.06) !important;
+ }
+ #nav .nav-item.active {
+  background: var(--bg-elevated) !important;
+  border-color: var(--line) !important;
+  box-shadow: 0 2px 10px -3px rgba(15, 23, 42, 0.14) !important;
+ }
+ #nav .nav-icon {
+  width: 22px !important;
+  height: 22px !important;
+  border-radius: 6px !important;
+  background: transparent !important;
+  box-shadow: none !important;
+ }
+ #nav .nav-item.active .nav-icon {
+  background: linear-gradient(135deg, #4f46e5, #7c3aed) !important;
+  color: #fff !important;
+ }
+ #nav .nav-copy small { display: none !important; }
+ #nav .nav-label { font-size: 13px !important; font-weight: 500 !important; }
+ #nav .nav-item.active .nav-label { font-weight: 600 !important; color: var(--ink) !important; }
+ #nav .nav-count {
+  margin-left: 2px !important;
+  height: 18px !important;
+  min-width: 18px !important;
+  padding: 0 5px !important;
+  font-size: 11px !important;
+ }
+ #rail-status { display: none !important; }
+ .workspace-create {
+  order: 3;
+  width: auto !important;
+  height: 36px !important;
+  min-height: 36px !important;
+  padding: 0 14px !important;
+  margin: 0 !important;
+  border-radius: 10px !important;
+  font-size: 13px !important;
+  flex-shrink: 0;
+ }
+ .sidebar-foot {
+  order: 4;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  flex-shrink: 0;
+ }
+ .theme-toggle {
+  width: 36px !important;
+  height: 36px !important;
+  min-height: 36px !important;
+  padding: 0 !important;
+  border-radius: 10px !important;
+  justify-content: center !important;
+ }
+ .theme-toggle .theme-label { display: none !important; }
+ main {
+  margin-left: 0 !important;
+  width: 100% !important;
+  max-width: none !important;
+  padding: 24px 28px 48px !important;
+ }
+ #content {
+  max-width: 1340px !important;
+  margin: 0 auto !important;
+ }
+}
+
+/* 2. 深空极光 AI 指挥舱（Aurora Hero Banner） */
+.aurora-hero {
+ position: relative;
+ overflow: hidden;
+ border-radius: 22px;
+ padding: 26px 28px 22px;
+ margin-bottom: 20px;
+ background: linear-gradient(145deg, #0b0e1c 0%, #12162d 52%, #191532 100%);
+ border: 1px solid rgba(129, 140, 248, 0.24);
+ box-shadow:
+  0 24px 60px -24px rgba(15, 23, 42, 0.48),
+  0 1px 0 rgba(255, 255, 255, 0.08) inset;
+ color: #f8fafc;
+}
+.aurora-hero::before {
+ content: '';
+ position: absolute;
+ inset: 0;
+ background-image:
+  linear-gradient(rgba(255, 255, 255, 0.035) 1px, transparent 1px),
+  linear-gradient(90deg, rgba(255, 255, 255, 0.035) 1px, transparent 1px);
+ background-size: 32px 32px;
+ mask-image: radial-gradient(ellipse 85% 75% at 50% 25%, #000 35%, transparent 100%);
+ pointer-events: none;
+}
+.aurora-mesh {
+ position: absolute;
+ inset: 0;
+ overflow: hidden;
+ pointer-events: none;
+}
+.aurora-mesh i {
+ position: absolute;
+ border-radius: 50%;
+ filter: blur(64px);
+ opacity: 0.45;
+}
+.aurora-mesh i:first-child {
+ width: 380px;
+ height: 220px;
+ top: -90px;
+ left: -40px;
+ background: radial-gradient(circle, #6366f1 0%, transparent 72%);
+ animation: auroraDriftA 11s ease-in-out infinite;
+}
+.aurora-mesh i:last-child {
+ width: 340px;
+ height: 210px;
+ top: -60px;
+ right: 8%;
+ background: radial-gradient(circle, #a855f7 0%, #10b981 55%, transparent 75%);
+ animation: auroraDriftB 13s ease-in-out infinite;
+}
+.aurora-head, .aurora-title, .aurora-composer, .aurora-hero #campaign-preview, .aurora-hero .mc-ready-bar {
+ position: relative;
+ z-index: 3;
+}
+.aurora-head {
+ display: flex;
+ align-items: center;
+ justify-content: space-between;
+ flex-wrap: wrap;
+ gap: 10px;
+ margin-bottom: 14px;
+}
+.aurora-eyebrow {
+ display: inline-flex;
+ align-items: center;
+ gap: 8px;
+ padding: 5px 12px;
+ border-radius: 999px;
+ background: rgba(255, 255, 255, 0.07);
+ border: 1px solid rgba(255, 255, 255, 0.12);
+ font-size: 12px;
+ font-weight: 500;
+ color: #e2e8f0;
+ backdrop-filter: blur(8px);
+}
+.aurora-head-actions {
+ display: flex;
+ align-items: center;
+ gap: 10px;
+}
+.aurora-hero .header-status-ok {
+ background: rgba(16, 185, 129, 0.16);
+ border-color: rgba(52, 211, 153, 0.34);
+ color: #6ee7b7;
+}
+.aurora-hero .setup-trigger {
+ background: rgba(245, 158, 11, 0.18);
+ border-color: rgba(251, 191, 36, 0.36);
+ color: #fde68a;
+}
+.aurora-hero .setup-trigger small { color: #fef3c7; }
+.aurora-link {
+ height: 30px;
+ min-height: 30px;
+ padding: 0 12px;
+ border-radius: 999px;
+ background: rgba(255, 255, 255, 0.08);
+ border: 1px solid rgba(255, 255, 255, 0.14);
+ color: #e2e8f0;
+ font-size: 12px;
+}
+.aurora-link:hover {
+ background: rgba(255, 255, 255, 0.15);
+ color: #ffffff;
+}
+.aurora-title {
+ margin-bottom: 16px;
+}
+.aurora-title h2 {
+ margin: 0 0 4px;
+ font-size: 24px;
+ font-weight: 700;
+ letter-spacing: -0.03em;
+ background: linear-gradient(135deg, #ffffff 0%, #e0e7ff 55%, #c4b5fd 100%);
+ -webkit-background-clip: text;
+ background-clip: text;
+ color: transparent;
+}
+.aurora-title p {
+ margin: 0;
+ font-size: 13.5px;
+ color: rgba(226, 232, 240, 0.74);
+}
+.aurora-composer {
+ display: flex;
+ flex-direction: column;
+ gap: 10px;
+}
+.aurora-input-wrap {
+ display: flex;
+ align-items: center;
+ gap: 10px;
+ padding: 6px 6px 6px 16px;
+ border-radius: 15px;
+ background: rgba(255, 255, 255, 0.08);
+ border: 1px solid rgba(255, 255, 255, 0.16);
+ backdrop-filter: blur(12px);
+ transition: border-color 0.2s, background 0.2s, box-shadow 0.2s;
+}
+.aurora-input-wrap:focus-within {
+ background: rgba(255, 255, 255, 0.12);
+ border-color: rgba(129, 140, 248, 0.72);
+ box-shadow: 0 0 0 4px rgba(99, 102, 241, 0.22);
+}
+.aurora-search-ico {
+ width: 18px;
+ height: 18px;
+ color: #a5b4fc;
+ flex-shrink: 0;
+}
+.aurora-input-wrap input {
+ flex: 1;
+ height: 40px;
+ border: 0 !important;
+ background: transparent !important;
+ color: #ffffff !important;
+ font-size: 14px;
+ padding: 0 !important;
+ box-shadow: none !important;
+}
+.aurora-input-wrap input::placeholder {
+ color: rgba(203, 213, 225, 0.56);
+}
+.aurora-go {
+ height: 40px !important;
+ min-height: 40px !important;
+ padding: 0 18px !important;
+ border-radius: 11px !important;
+ white-space: nowrap;
+ flex-shrink: 0;
+ background: linear-gradient(135deg, #6366f1 0%, #8b5cf6 100%) !important;
+}
+.aurora-chips {
+ display: flex;
+ flex-wrap: wrap;
+ gap: 8px;
+}
+.aurora-chip {
+ height: 28px !important;
+ min-height: 28px !important;
+ padding: 0 11px !important;
+ border-radius: 999px !important;
+ background: rgba(255, 255, 255, 0.07) !important;
+ border: 1px solid rgba(255, 255, 255, 0.13) !important;
+ color: #cbd5e1 !important;
+ font-size: 12px !important;
+}
+.aurora-chip:hover {
+ background: rgba(99, 102, 241, 0.28) !important;
+ border-color: rgba(129, 140, 248, 0.5) !important;
+ color: #ffffff !important;
+}
+.aurora-hero .plan-preview-card {
+ margin-top: 14px;
+ background: rgba(15, 23, 42, 0.72);
+ border: 1px solid rgba(129, 140, 248, 0.35);
+ color: #f1f5f9;
+}
+.aurora-hero .plan-preview-card select,
+.aurora-hero .plan-preview-card input {
+ background: rgba(255, 255, 255, 0.1);
+ color: #ffffff;
+ border-color: rgba(255, 255, 255, 0.2);
+}
+
+/* 融入指挥舱底部的暗玻璃就绪仪表条 */
+.aurora-hero .mc-ready-bar {
+ margin-top: 18px;
+ margin-bottom: 0;
+ padding: 12px 14px;
+ border-radius: 14px;
+ background: rgba(255, 255, 255, 0.055);
+ border: 1px solid rgba(255, 255, 255, 0.10);
+ box-shadow: none;
+ backdrop-filter: blur(10px);
+}
+.aurora-hero .mc-ready-item {
+ border-right-color: rgba(255, 255, 255, 0.10);
+}
+.aurora-hero .mc-ready-meta small { color: rgba(203, 213, 225, 0.68); }
+.aurora-hero .mc-ready-meta b { color: #f8fafc; }
+.aurora-hero .mc-mini-btn {
+ background: rgba(255, 255, 255, 0.12);
+ border-color: rgba(255, 255, 255, 0.16);
+ color: #f8fafc;
+}
+.aurora-hero .mc-mini-btn:hover {
+ background: rgba(99, 102, 241, 0.42);
+ border-color: rgba(129, 140, 248, 0.6);
+}
+.aurora-hero .mc-mini-btn.is-ghost {
+ background: transparent;
+ border-color: rgba(255, 255, 255, 0.16);
+ color: #cbd5e1;
+}
+.aurora-hero .mc-seg-group {
+ background: rgba(0, 0, 0, 0.28);
+ border-color: rgba(255, 255, 255, 0.12);
+}
+.aurora-hero .mc-seg { color: rgba(203, 213, 225, 0.78); }
+.aurora-hero .mc-seg.is-on {
+ background: rgba(99, 102, 241, 0.85);
+ color: #ffffff;
+ box-shadow: 0 2px 8px rgba(99, 102, 241, 0.4);
+}
+.aurora-hero .mc-drawer { color: #e2e8f0; }
+
+/* 3. Apple Bento 3D 微倾 KPI 卡片 + SVG 迷你趋势线 */
+.mc-kpi-4 {
+ gap: 14px;
+ margin-bottom: 20px;
+}
+.tilt-card {
+ transform: perspective(900px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg));
+ transform-style: preserve-3d;
+ will-change: transform;
+}
+.mc-kpi-card {
+ border-radius: 18px !important;
+ padding: 18px 20px 16px !important;
+ gap: 10px !important;
+}
+.mc-kpi-card::before {
+ height: 3px;
+ left: 0;
+ right: 0;
+ border-radius: 0;
+ opacity: 0.75;
+}
+.mc-kpi-card:hover {
+ transform: perspective(900px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg)) translateY(-3px);
+}
+.mc-kpi-top {
+ display: flex;
+ align-items: center;
+ gap: 9px;
+ width: 100%;
+}
+.mc-kpi-ico {
+ width: 30px;
+ height: 30px;
+ border-radius: 9px;
+ display: inline-flex;
+ align-items: center;
+ justify-content: center;
+ background: color-mix(in srgb, var(--mc-accent, #4f46e5) 14%, transparent);
+ color: var(--mc-accent, #4f46e5);
+ flex-shrink: 0;
+}
+.mc-kpi-ico svg { width: 15px; height: 15px; }
+.mc-kpi-label {
+ font-size: 13px;
+ font-weight: 500;
+ color: var(--ink-secondary);
+ flex: 1;
+ text-align: left;
+}
+.mc-kpi-mid {
+ display: flex;
+ align-items: flex-end;
+ justify-content: space-between;
+ gap: 12px;
+ width: 100%;
+}
+.mc-kpi-val {
+ font-size: 30px !important;
+ line-height: 1.05;
+}
+.mc-spark {
+ width: 88px;
+ height: 26px;
+ color: var(--mc-accent, #4f46e5);
+ opacity: 0.72;
+ flex-shrink: 0;
+}
+.mc-kpi-card:hover .mc-spark { opacity: 1; }
+
+/* 4. 现代 Bento 任务进度条 */
+.mc-prog {
+ display: flex;
+ flex-direction: column;
+ gap: 5px;
+ min-width: 78px;
+}
+.mc-prog-bar {
+ display: block;
+ width: 100%;
+ height: 5px;
+ border-radius: 999px;
+ background: var(--bg-subtle);
+ overflow: hidden;
+}
+.mc-prog-bar b {
+ display: block;
+ height: 100%;
+ border-radius: 999px;
+ background: linear-gradient(90deg, #4f46e5, #10b981);
+ transition: width 0.5s var(--ease-out);
+}
+
+@media (max-width: 760px) {
+ .aurora-hero { padding: 18px 16px; border-radius: 16px; }
+ .aurora-input-wrap { flex-wrap: wrap; padding: 10px; }
+ .aurora-go { width: 100%; }
+}

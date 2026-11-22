@@ -104,19 +104,43 @@ document.addEventListener('click',e=>{
  t.finished.finally(()=>{if(root.dataset.vt==='theme')delete root.dataset.vt;});
 });
 
-// —— 卡片聚光：rAF 节流 ——
-let pending=null;
+// —— 卡片聚光 + Aceternity 3D 微倾：rAF 节流 ——
+let pending=null,activeTilt=null;
 document.addEventListener('pointermove',e=>{
  if(pending)return;
  pending=e;
  requestAnimationFrame(()=>{
   const ev=pending;pending=null;
-  const card=ev.target.closest?.('.spot');if(!card)return;
-  const r=card.getBoundingClientRect();
-  card.style.setProperty('--mx',`${ev.clientX-r.left}px`);
-  card.style.setProperty('--my',`${ev.clientY-r.top}px`);
+  const card=ev.target.closest?.('.spot');
+  if(card){
+   const r=card.getBoundingClientRect();
+   const x=ev.clientX-r.left,y=ev.clientY-r.top;
+   card.style.setProperty('--mx',`${x}px`);
+   card.style.setProperty('--my',`${y}px`);
+  }
+  const tilt=ev.target.closest?.('.tilt-card');
+  if(activeTilt&&activeTilt!==tilt){
+   activeTilt.style.setProperty('--rx','0deg');
+   activeTilt.style.setProperty('--ry','0deg');
+   activeTilt=null;
+  }
+  if(tilt&&!reduced()){
+   activeTilt=tilt;
+   const r=tilt.getBoundingClientRect();
+   const px=(ev.clientX-r.left)/Math.max(1,r.width)-0.5;
+   const py=(ev.clientY-r.top)/Math.max(1,r.height)-0.5;
+   tilt.style.setProperty('--ry',`${(px*5.5).toFixed(2)}deg`);
+   tilt.style.setProperty('--rx',`${(-py*5.5).toFixed(2)}deg`);
+  }
  });
 },{passive:true});
+document.addEventListener('pointerleave',()=>{
+ if(activeTilt){
+  activeTilt.style.setProperty('--rx','0deg');
+  activeTilt.style.setProperty('--ry','0deg');
+  activeTilt=null;
+ }
+},true);
 
 // —— 按钮按压涟漪（主按钮）——
 document.addEventListener('pointerdown',e=>{
