@@ -191,15 +191,15 @@ function render(){
 }
 
 function navIcon(key){
- const paths={
-  overview:'M4 4h7v7H4V4z M13 4h7v7h-7V4z M4 13h7v7H4v-7z M13 13h7v7h-7v-7z',
-  collect:'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14z M20 20l-3.5-3.5',
-  customers:'M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0 M4 20v-1.5a6 4 0 0 1 16 0V20',
-  team:'M12 3l8 4v5c0 5-3.5 8.5-8 9-4.5-.5-8-4-8-9V7l8-4z',
-  deliveries:'M4 5h16v11H8l-4 4V5z',
-  automation:'M4 7h16 M4 17h16 M8 4v6 M16 14v6'
+ const svgs={
+  overview:'<rect x="3" y="3" width="8" height="8" rx="2.5" fill="currentColor" fill-opacity="0.18" stroke="currentColor" stroke-width="1.75"/><rect x="13" y="3" width="8" height="5" rx="2" fill="currentColor" fill-opacity="0.18" stroke="currentColor" stroke-width="1.75"/><rect x="13" y="10" width="8" height="11" rx="2.5" fill="currentColor" fill-opacity="0.18" stroke="currentColor" stroke-width="1.75"/><rect x="3" y="13" width="8" height="8" rx="2.5" fill="currentColor" fill-opacity="0.18" stroke="currentColor" stroke-width="1.75"/>',
+  collect:'<circle cx="11" cy="11" r="7" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.75"/><path d="M11 7.5l1.1 2.4 2.4 1.1-2.4 1.1L11 14.5l-1.1-2.4-2.4-1.1 2.4-1.1L11 7.5z" fill="currentColor"/><path d="M20.5 20.5l-4.2-4.2" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
+  customers:'<path d="M4 6.5A3.5 3.5 0 0 1 7.5 3h9A3.5 3.5 0 0 1 20 6.5v6A3.5 3.5 0 0 1 16.5 16H11l-4.5 4v-4H7.5A3.5 3.5 0 0 1 4 12.5v-6z" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"/><circle cx="9.2" cy="9.5" r="1.15" fill="currentColor"/><circle cx="12.5" cy="9.5" r="1.15" fill="currentColor"/><circle cx="15.8" cy="9.5" r="1.15" fill="currentColor"/>',
+  team:'<rect x="3" y="4" width="7.5" height="6.5" rx="2" fill="currentColor" fill-opacity="0.18" stroke="currentColor" stroke-width="1.75"/><rect x="13.5" y="4" width="7.5" height="6.5" rx="2" fill="currentColor" fill-opacity="0.18" stroke="currentColor" stroke-width="1.75"/><rect x="8.25" y="13.5" width="7.5" height="6.5" rx="2" fill="currentColor" fill-opacity="0.18" stroke="currentColor" stroke-width="1.75"/><path d="M6.75 10.5v1.5h10.5v-1.5M12 12v1.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>',
+  deliveries:'<path d="M4 5h16v11H8l-4 4V5z" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"/>',
+  automation:'<path d="M4 7h16M4 17h16" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/><circle cx="9" cy="7" r="2.8" fill="currentColor" fill-opacity="0.22" stroke="currentColor" stroke-width="1.75"/><circle cx="15.5" cy="17" r="2.8" fill="currentColor" fill-opacity="0.22" stroke="currentColor" stroke-width="1.75"/>'
  };
- return `<span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[key]||paths.customers}"></path></svg></span>`;
+ return `<span class="nav-icon"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true">${svgs[key]||svgs.customers}</svg></span>`;
 }
 
 function renderNavigation(){
@@ -508,10 +508,10 @@ function masterConsolePage(){
 
  const master=isMasterConsole();
  const kpiIcons=[
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>',
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>',
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>',
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>'
+  '<svg viewBox="0 0 24 24" fill="none"><path d="M12 2.8l7.5 3.4v5.3c0 4.8-3.1 8.6-7.5 9.8-4.4-1.2-7.5-5-7.5-9.8V6.2L12 2.8z" fill="currentColor" fill-opacity="0.18" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"/><path d="M8.8 12.1l2.2 2.2 4.4-4.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  '<svg viewBox="0 0 24 24" fill="none"><circle cx="9.5" cy="7.5" r="3.5" fill="currentColor" fill-opacity="0.18" stroke="currentColor" stroke-width="1.75"/><path d="M3.5 19.5c0-3 2.7-5 6-5s6 2 6 5" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/><path d="M18.2 7.5l.8 1.9 1.9.8-1.9.8-.8 1.9-.8-1.9-1.9-.8 1.9-.8.8-1.9z" fill="currentColor"/></svg>',
+  '<svg viewBox="0 0 24 24" fill="none"><path d="M4.5 6.5A3 3 0 0 1 7.5 3.5h9a3 3 0 0 1 3 3v6.5a3 3 0 0 1-3 3H11l-4 3.5V16h-.5a2 2 0 0 1-2-2V6.5z" fill="currentColor" fill-opacity="0.18" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"/><path d="M8.5 9.5h7M8.5 12.5h4.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></svg>',
+  '<svg viewBox="0 0 24 24" fill="none"><rect x="3" y="4" width="18" height="12" rx="2.8" fill="currentColor" fill-opacity="0.18" stroke="currentColor" stroke-width="1.75"/><path d="M8.5 20h7M12 16v4" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/><circle cx="12" cy="10" r="2" fill="currentColor"/></svg>'
  ];
  const sparkPaths=[
   'M2 22 C 18 19, 26 12, 42 14 C 58 16, 68 6, 86 8 C 98 9, 108 3, 118 4',
