@@ -3177,6 +3177,16 @@ input:focus, textarea:focus, select:focus {
  transition: width 0.5s var(--ease-out);
 }
 
+@media (min-width: 860px) and (max-width: 1180px) {
+ #sidebar { padding: 0 14px !important; gap: 10px !important; }
+ .workspace-brand .brand-copy span { display: none !important; }
+ #nav .nav-item { padding: 0 9px !important; gap: 5px !important; }
+ #nav .nav-label { font-size: 12.5px !important; }
+ #nav .nav-icon { width: 18px !important; height: 18px !important; }
+ #nav .nav-count { display: none !important; }
+ .workspace-create { padding: 0 10px !important; font-size: 12px !important; }
+}
+
 @media (max-width: 760px) {
  .aurora-hero { padding: 18px 16px; border-radius: 16px; }
  .aurora-input-wrap { flex-wrap: wrap; padding: 10px; }
