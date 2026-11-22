@@ -3627,3 +3627,70 @@ input:focus, textarea:focus, select:focus {
  .miku-holo .aurora-title,
  .miku-holo .aurora-composer { max-width: 100%; }
 }
+
+/* ==========================================================================
+   React Bits 初音全息舞台背景层 + BlurText 聚焦入场 + 全站葱绿/品红联动
+   ========================================================================== */
+
+#miku-canvas {
+ position: fixed;
+ inset: 0;
+ width: 100vw;
+ height: 100vh;
+ pointer-events: none;
+ z-index: 0;
+}
+main {
+ position: relative;
+ z-index: 1;
+}
+
+/* 让底层初音舞台光束与电子声波柔和透过玻璃卡片 */
+.panel, .mc-kpi-card {
+ background: rgba(255, 255, 255, 0.86);
+ backdrop-filter: blur(12px) saturate(140%);
+}
+:root[data-theme="dark"] .panel,
+:root[data-theme="dark"] .mc-kpi-card {
+ background: rgba(17, 17, 23, 0.80);
+ backdrop-filter: blur(14px) saturate(150%);
+}
+
+/* React Bits BlurText：页面主标题柔和去模糊聚焦入场 */
+@keyframes blurTextIn {
+ from { opacity: 0; filter: blur(10px); transform: translateY(8px); }
+ to { opacity: 1; filter: blur(0); transform: translateY(0); }
+}
+#content.is-entering h1,
+#content.is-entering .aurora-title h2 {
+ animation: blurTextIn 0.58s var(--ease-out) both;
+}
+
+/* 全站初音葱绿 (#39C5BB) × 霓虹洋红 (#E12885) 细节联动 */
+@media (min-width: 860px) {
+ #nav .nav-item.active {
+  background: linear-gradient(135deg, rgba(57, 197, 187, 0.14) 0%, rgba(225, 40, 133, 0.08) 100%) !important;
+  border-color: rgba(57, 197, 187, 0.38) !important;
+ }
+ #nav .nav-item.active .nav-icon {
+  background: linear-gradient(135deg, #0d9488, #39c5bb 58%, #0284c7) !important;
+  box-shadow: 0 4px 14px -2px rgba(57, 197, 187, 0.52) !important;
+ }
+ #nav .nav-item.active::after {
+  background: linear-gradient(90deg, #39c5bb, #38bdf8, #e12885) !important;
+  box-shadow: 0 0 10px rgba(57, 197, 187, 0.85) !important;
+ }
+}
+.mc-prog-bar b {
+ background: linear-gradient(90deg, #39c5bb, #38bdf8, #e12885) !important;
+}
+.mc-kpi-4 .mc-kpi-card::after,
+.mc-ops-deck .panel.spot::after,
+.split .panel.spot::after {
+ background: radial-gradient(
+  240px circle at var(--bmx, -200px) var(--bmy, -200px),
+  rgba(57, 197, 187, 0.90),
+  rgba(225, 40, 133, 0.55) 45%,
+  transparent 74%
+ );
+}
