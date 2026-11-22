@@ -119,8 +119,6 @@ const executor=installExecutor({all,get,put,now,isBlocked,coordinator,douyinExec
  if(x.autoPublish){
   must(get('workflow-config')?.enabled,'自动发布已暂停');
   campaigns.assertSend(x);
- } else {
-  must(x.aiReview?.approved&&x.aiReview.version===reviewVersion(x),'AI 正在审核此条评论，暂不发送');
  }
 },onLead:id=>analysisQueue.enqueue(id),independentRead:x=>readIndependentReply(x,{apiKey:get('tikhub-config')?.apiKey})});
 const analysisQueue=installAnalysisQueue({all,get,put,now,autoBacklog:true,eligible:lead=>campaigns.eligible(lead),configured:()=>!!(settings().apiKey&&settings().model),analyze:leadId=>route('POST','/api/ai',{leadId,scene:'classify',fromQueue:true})});

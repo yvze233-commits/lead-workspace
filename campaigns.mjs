@@ -3,7 +3,7 @@ import {payload} from './collector.mjs';
 import {validatePlan} from './collection-plan.mjs';
 import {hasCourseIntent,isCommentReplyTarget} from './contact-policy.mjs';
 export const campaignIds = lead => [...new Set([lead?.collectionId,...(lead?.collectionIds||[])].filter(Boolean))];
-const confirmed = x => x.status==='已核验成功'&&x.lastCommentVisible!==false&&x.independentVisible!==false&&!x.visibilityReadError;
+const confirmed = x => x.status==='已核验成功'&&x.lastCommentVisible!==false&&x.independentVisible!==false;
 const terminalWorkflow = new Set(['发送前失败','已取消','失败','已跳过','已触达','等待核验','等待资料','等待人工任务','总部占用']);
 export const occupiedStatuses=['待发送','发送中','结果未知','执行器报告成功','已核验成功'];
 export function installCampaigns({all,get,put,now,collector,isBlocked=()=>false}){
@@ -43,7 +43,8 @@ export function installCampaigns({all,get,put,now,collector,isBlocked=()=>false}
   const verified=replies.filter(confirmed).length,review=count('待发送'),unknown=count('结果未知')+count('执行器报告成功');
   const jobs=all('workflow-job').filter(w=>ids.has(w.leadId));
   const analysisJobs=all('analysis-job').filter(a=>ids.has(a.leadId));
-  const issues=[j.error,...analysisJobs.filter(a=>['失败','配置暂停','日预算暂停'].includes(a.status)).map(a=>a.error),...jobs.filter(w=>w.error).map(w=>w.error),...xs.filter(x=>['结果未知','发送前失败'].includes(x.status)).map(x=>x.error)].filter(Boolean);
+  const blockingIssues=[j.error,...analysisJobs.filter(a=>['失败','配置暂停','日预算暂停'].includes(a.status)).map(a=>a.error),...jobs.filter(w=>w.error).map(w=>w.error),...xs.filter(x=>x.status==='结果未知').map(x=>x.error)].filter(Boolean);
+  const issues=[...blockingIssues,...xs.filter(x=>x.status==='发送前失败').map(x=>x.error)].filter(Boolean);
   const historicalVerified=count('已核验成功',xs)-verified;
   const target=c?.targetCount||null;const unresolved=replies.filter(x=>['结果未知','执行器报告成功'].includes(x.status)&&x.verificationClosedAt).length;const verifying=unknown-unresolved;
   const occupied=replies.filter(x=>occupiedStatuses.includes(x.status)).length;
@@ -51,7 +52,7 @@ export function installCampaigns({all,get,put,now,collector,isBlocked=()=>false}
   const occupiedUnconfirmed=unresolved+visibilityReview;
   if(occupiedUnconfirmed)issues.push(occupiedUnconfirmed+' 条已占用名额，需查看发布记录并重新核验');
   const workflow=get('workflow-config');
-  const status=c?.paused?'已暂停':verifying?'系统自动确认中':target&&verified>=target?'目标已完成':occupiedUnconfirmed&&target&&occupied>=target?'名额已满 · 有发布待复核':count('发送中')?'正在发布评论':review?(replies.some(x=>x.status==='待发送'&&x.autoPublish)?'等待自动发布':replies.some(x=>x.status==='待发送'&&(!x.aiReview?.approved||x.aiReview.version!==reviewVersion(x)))?'AI 正在审核评论':'待发送评论'):j.status==='运行中'?'正在找客户':j.status==='已停止'?'采集已停止':j.status==='失败'?'采集失败':pending?(analysisJobs.some(a=>['配置暂停','日预算暂停','失败'].includes(a.status))?'分析等待恢复':'正在分析客户'):issues.length?'需要处理异常':actionableValuable?(workflow?.enabled?'等待准备评论':workflow?.accountId?'自动发布已暂停':'等待扫码登录'):valuable?'本轮客户均已跟进':'本轮无合适客户';
+  const status=c?.paused?'已暂停':verifying?'系统自动确认中':target&&verified>=target?'目标已完成':occupiedUnconfirmed&&target&&occupied>=target?'名额已满 · 有发布待复核':count('发送中')?'正在发布评论':review?(replies.some(x=>x.status==='待发送'&&x.autoPublish)?'等待自动发布':replies.some(x=>x.status==='待发送'&&(!x.aiReview?.approved||x.aiReview.version!==reviewVersion(x)))?'AI 正在审核评论':'待发送评论'):j.status==='运行中'?'正在找客户':j.status==='已停止'?'采集已停止':j.status==='失败'?'采集失败':pending?(analysisJobs.some(a=>['配置暂停','日预算暂停','失败'].includes(a.status))?'分析等待恢复':'正在分析客户'):blockingIssues.length?'需要处理异常':actionableValuable?(workflow?.enabled?'等待准备评论':workflow?.accountId?'自动发布已暂停':'等待扫码登录'):valuable?'本轮客户均已跟进':'本轮无合适客户';
   return {id:j.id,provider:j.provider||'tikhub',goal:j.goal||j.keyword,keyword:j.keyword,createdAt:j.createdAt,targetCount:target,paused:!!c?.paused,status,collectionStatus:j.status,notes:j.notes??null,readComments,excluded:leads.filter(l=>l.analysis&&['无效','洞察'].includes(l.analysis.value)).length,exclusionReasons:leads.filter(l=>l.analysis&&['无效','洞察'].includes(l.analysis.value)).slice(0,8).map(l=>({leadId:l.id,userId:l.userId,name:l.name,reason:l.analysis.reason})),requests:j.requests||0,occupied,visibilityReview,nextResumeAt:j.nextResumeAt,sourceCount:leads.length,newSourceCount:leads.filter(l=>l.collectionId===j.id).length,repeatedSourceCount:leads.filter(l=>l.collectionId!==j.id).length,customerCount:new Set(leads.map(l=>l.userId)).size,analyzed:leads.length-pending,pending,valuable,review,verified,historicalVerified,unknown,verifying,unresolved,failed:count('发送前失败',xs),replied:new Set(events.filter(e=>e.action==='收到回复').map(e=>e.responderUserId||get(e.leadId)?.userId)).size,consulting:new Set(events.filter(e=>e.action==='有效咨询').map(e=>get(e.leadId)?.userId)).size,issues:[...new Set(issues)],executionIds:xs.map(x=>x.id),leadIds:[...ids],shortfall:target?Math.max(0,target-verified):0};
  }).reverse()};}
  let toppingUp=false;

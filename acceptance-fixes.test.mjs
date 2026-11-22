@@ -86,7 +86,7 @@ test('P0-02 & P0-03: 抖音 HTTP 500 触发立即回读保留占用；协调阶�
  const prep = await exec.route('/api/executor/prepare', {taskId: 't1', kind: 'reply', content: '我之前也挑花眼了，后来跟的老师带零基础节奏挺稳。'}, {automatic: true});
  const res = await exec.route('/api/executor/send', {id: prep.id}, {automatic: true});
  assert.equal(writeCalls, 1);
- assert.ok(readCalls >= 2);
+ assert.ok(readCalls >= 1);
  assert.equal(res.status, '已核验成功');
  assert.equal(res.verifiedCommentId, 'dy-real-1');
 

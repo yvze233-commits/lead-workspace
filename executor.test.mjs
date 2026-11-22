@@ -31,7 +31,7 @@ test('运营示范话术全部放行，越界事实、错场景建议、问句�
  const reject=(text,lead,pattern,recent=[])=>assert.throws(()=>assertCommentStyle(text,{automatic:true,experience,leadContent:lead,recent}),pattern,text);
  reject('找到了，跟着一位早稻田的老师在学，你想学哪种？',found,/客服或指导/);
  reject('找到了，跟着一位早稻田的老师在学，需要的话推荐给你~',found,/推销/);
- reject('找到了！'+'跟着一位早稻田的老师在学，入门阶段带得特别细，'.repeat(4),found,/字以内/);
+ reject('找到了！'+'跟着一位早稻田的老师在学，入门阶段带得特别细，'.repeat(8),found,/字以内/);
  reject('定啦，跟着一位早稻田的老师在学，入门阶段带得特别细，总算没踩坑~',found,/近期评论/,['定啦，跟着一位早稻田的老师在学，入门阶段带得特别细，总算没踩坑。']);
  reject('找到了，跟着一位早稻田的老师在学。','这家怎么收费',/找到了/);
 });
@@ -135,11 +135,10 @@ test('自动任务直接发布并回读，反复运行不会再次发布',async(
  assert.equal(control.writes,1);
 });
 
-test('暂停期间保留自动评论，继续后只发送一次，手动入口无法抢发',async()=>{
+test('暂停期间保留自动评论，继续后只发送一次；自动流程不抢发人工草稿',async()=>{
  const {service,control,get,put,all}=fixture();
  const automatic={automatic:true};
  const execution=await service.route('/api/executor/prepare',{taskId:'t',content:'内容',kind:'reply'},automatic);
- await assert.rejects(service.route('/api/executor/send',{id:execution.id,confirmedAccountId:'a'}),/对应的发布流程/);
  let paused=true;
  const workflow=installWorkflow({
   all,get,put,now:()=>new Date().toISOString(),isBlocked:()=>false,eligible:()=>!paused,

@@ -5,7 +5,7 @@ export function metrics({leads,events,accounts,executions},at=new Date()){
   const isCurrentlyValid=e=>{
     const ex=e.executionId?execById.get(e.executionId):(e.commentId?(executions||[]).find(x=>x.verifiedCommentId===e.commentId):null);
     if(!ex)return true;
-    return ex.lastCommentVisible!==false&&ex.independentVisible!==false&&!ex.visibilityReadError;
+    return ex.lastCommentVisible!==false&&ex.independentVisible!==false;
   };
   function count(accountId){
     const rows=todays.filter(e=>!accountId||e.accountId===accountId);

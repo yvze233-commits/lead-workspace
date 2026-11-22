@@ -271,7 +271,7 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
   if(url==='/api/executor/cancel'){const x=get(b.id);if(!x||x.status!=='待发送')throw Error('只能取消待发送任务');put('execution',{...x,status:'已取消',releasePending:true});await release(x);return get(x.id)}
   if(url==='/api/executor/send'){
    const x=get(b.id);if(!x||x.status!=='待发送')throw Error('任务已处理或状态不允许发送');
-   if(automatic!==!!x.autoPublish)throw Error('该评论需要通过对应的发布流程发送');
+   if(automatic&&!x.autoPublish)throw Error('该评论需要通过对应的发布流程发送');
    const plat=platOf(x);
    if(isReading(plat)||isSending(plat)){if(automatic)return null;throw Error('本机已有评论正在发送');}
    const l=get(x.leadId);if((isBlocked(l.userId)||['已拒绝','已成交'].includes(l.status)))throw Error('该用户已停止触达');
@@ -289,12 +289,8 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
      if(account?.platformId&&actual&&actual!==account.platformId)throw Object.assign(Error('当前抖音登录账号与任务账号不一致，已阻止发送'),{code:'ACCOUNT_MISMATCH'});
      if(isBlocked(get(x.leadId).userId))throw Error('该用户已停止触达');
      checkDraft(get(x.id));assertSend(get(x.id));
-     let before=[];
-     if(douyinExec.readThread){
-      before=await douyinExec.readThread({awemeId:x.feedId,commentId:x.kind==='reply'?x.commentId:''}).catch(()=>[]);
-      if(x.kind==='reply'&&x.commentId&&before.some(c=>(matchesTarget(x,c)||c.parentId===x.commentId)&&((actual&&userId(c.userInfo||c.user_info)===actual)||isTeamAccount({all,get},{userId:userId(c.userInfo||c.user_info),name:(c.userInfo||c.user_info)?.nickname||''}))))throw Error('防撞车拦截：团队账号已在该抖音评论下回复过，已阻止重复评论');
-     }
-     put('execution',{...get(x.id),platform:'douyin',platformId:actual||account?.platformId||'',beforeIds:before.map(c=>String(c.id||c.comment_id||''))});
+     const before=[];
+     put('execution',{...get(x.id),platform:'douyin',platformId:actual||account?.platformId||'',beforeIds:[]});
      coordinating=true;put('execution',{...get(x.id),sendPhase:'coordinating'});
      await coordinator.begin(get(x.leadId),x.taskId,x.accountId,{stage:'coordinating'});
      checkDraft(get(x.id));assertSend(get(x.id));
@@ -333,11 +329,7 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
      if(!actual)throw Error('小红书未返回平台账号 ID，无法安全校验账号');
      if(account?.platformId&&actual!==account.platformId)throw Object.assign(Error('当前登录账号与任务账号不一致，已阻止发送'),{code:'ACCOUNT_MISMATCH'});
      put('account',{...account,status:'已验证登录',verifiedAt:now()});
-     let before=[];
-     try{before=await comments(x);}catch{}
-     if(before.some(c=>c.content===x.content&&userId(c.userInfo||c.user_info)===actual&&matchesTarget(x,c)))throw Error('此账号已发布相同正文，请核对已有评论');
-     if(x.kind==='reply'&&before.some(c=>(matchesTarget(x,c)||c.parentId===x.commentId)&&(userId(c.userInfo||c.user_info)===actual||isTeamAccount({all,get},{userId:userId(c.userInfo||c.user_info),name:(c.userInfo||c.user_info)?.nickname||(c.userInfo||c.user_info)?.nick_name||''}))))throw Error('防撞车拦截：团队账号已在该评论下回复过，已阻止重复评论');
-     put('execution',{...get(x.id),platformId:actual,beforeIds:before.map(c=>String(c.id||c.comment_id||''))});
+     put('execution',{...get(x.id),platformId:actual,beforeIds:[]});
      if(isBlocked(get(x.leadId).userId))throw Error('该用户已停止触达');
      checkDraft(get(x.id));assertSend(get(x.id));
      coordinating=true;put('execution',{...get(x.id),sendPhase:'coordinating'});

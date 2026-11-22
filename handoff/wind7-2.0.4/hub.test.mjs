@@ -46,8 +46,8 @@ test('总控台接收团队集中日志、设备心跳与诊断包并支持按�
     protocol:1,deviceId:'device',deviceName:'运营1号机',version:'2.0.6',hostname:'PC-01',
     heartbeat:{xhs:{loggedIn:true,username:'小红书1号'},network:{ok:false,summary:'【异常】系统代理指向的端口已关闭'}},
     entries:[
-     {at:'2026-11-21T10:00:00.000Z',level:'info',source:'server',msg:'工作台启动'},
-     {at:'2026-11-21T10:01:00.000Z',level:'error',source:'executor',msg:'小红书二维码获取超时 HTTP 500'}
+     {at:new Date(Date.now()-120000).toISOString(),level:'info',source:'server',msg:'工作台启动'},
+     {at:new Date(Date.now()-60000).toISOString(),level:'error',source:'executor',msg:'小红书二维码获取超时 HTTP 500'}
     ],
     diagnostics:{note:'扫码500诊断包'}
    })
