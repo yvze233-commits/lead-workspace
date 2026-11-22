@@ -16,7 +16,7 @@ function transition(update,type='page'){
 function stagger(content){
  let i=0;
  for(const el of content.children){if(el.classList.contains('title'))continue;el.style.setProperty('--i',Math.min(i++,8));}
- const lists='tbody,.task-list,.delivery-list,.batch-list,.conversation-list,.rules-grid,.product-summary,.data-kpi-ribbon,.kpi-strip,.chart-grid,.campaign-workbench,.funnel,.donut-legend,.inbox-tasks,.list-card,.mc-hero-ribbon,.mc-bento-grid,.mc-device-grid,.mc-log-terminal,.preset-grid';
+ const lists='tbody,.task-list,.delivery-list,.batch-list,.conversation-list,.rules-grid,.product-summary,.data-kpi-ribbon,.kpi-strip,.chart-grid,.campaign-workbench,.funnel,.donut-legend,.inbox-tasks,.list-card,.mc-hero-ribbon,.mc-kpi-4,.mc-ops-deck,.mc-bento-grid,.mc-device-grid,.mc-log-terminal,.preset-grid';
  for(const list of content.querySelectorAll(lists))[...list.children].forEach((c,j)=>c.style.setProperty('--j',Math.min(j,14)));
 }
 
@@ -90,7 +90,7 @@ function setupDrawer(){
 function setTheme(next){
  root.dataset.theme=next;
  try{localStorage.setItem('lead-theme',next);}catch{}
- document.querySelector('meta[name="theme-color"]')?.setAttribute('content',next==='dark'?'#0e0e10':'#f2f0eb');
+ document.querySelector('meta[name="theme-color"]')?.setAttribute('content',next==='dark'?'#09090b':'#f5f7fb');
 }
 document.addEventListener('click',e=>{
  const b=e.target.closest?.('#theme-toggle');if(!b)return;

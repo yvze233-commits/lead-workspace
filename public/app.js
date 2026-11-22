@@ -19,7 +19,7 @@ function lanPairCardHtml({compact=false}={}){
  const defaultIp=primary?.ip||(rep.url?String(rep.url).replace(/^https?:\/\//,'').split(':')[0]:'');
  const defaultPort=primary?.port||primary?.hubPort||8780;
  const statusText=primary?`已自动发现主控机：${primary.hubName||'团队主控台'}（${primary.ip}:${defaultPort}）`:'暂未自动发现主控机（请确认在同一 Wi-Fi / 局域网，或手动输入主控机 IP）';
- return `<section class="panel spot lan-pair-banner${compact?' is-compact':''}">
+ return `<section class="panel spot beam-card lan-pair-banner${compact?' is-compact':''}">
   <div class="panel-head">
    <div><h2>接入团队主控机</h2><p>${esc(statusText)}</p></div>
    <div class="form-actions"><button type="button" class="mc-mini-btn is-ghost" data-probe-lan>重新扫描局域网</button></div>
@@ -562,7 +562,7 @@ function masterConsolePage(){
   ['JLPT 考级冲刺','寻找备考 JLPT N3/N2/N1 想报冲刺班或保过督学课的考生'],
   ['赴日留学 / 考研','寻找咨询赴日留学 EJU 日语或考研日语 203 培训课程的学生及家长']
  ];
- const quickLauncher=`<section class="panel spot mc-panel">
+ const quickLauncher=`<section class="panel spot beam-card mc-panel">
   <div class="panel-head"><div><h2>发起 AI 找客任务</h2><p>输入找客目标或点选快捷场景，自动采集并筛选评论区真实买方</p></div><button type="button" class="link" data-page="collect">全部任务 →</button></div>
   <form id="campaign-goal" class="composer">
    <input id="campaign-goal-text" name="goal" required maxlength="2000" placeholder="描述你想找的客户，如：寻找正在咨询日语一对一网课、比价或避雷的真实买方…" value="${esc(goalText)}">
@@ -696,7 +696,7 @@ function teamWorkspace(){
    </form>
   </section>
 
-  <section class="panel spot">
+  <section class="panel spot beam-card">
    <div class="panel-head"><div><h2>局域网自动配对与发现</h2><p>运营分机同局域网自动发现本机，首次输 6 位码一键接入；后续换 Wi-Fi / 换 IP 3 秒自动重连</p></div>${badge((hub.lanIps||[]).length?'局域网 IP：'+hub.lanIps[0]:'本机回环')}</div>
    <div class="pair-code-card">
     <div class="pair-code-main">
@@ -728,18 +728,18 @@ function teamWorkspace(){
  </div>`;
 
  const logCenter=`<section class="panel spot">
-  <div class="panel-head"><div><h2>📋 全团队集中日志与报错排查中心</h2><p>实时汇总各电脑的执行器、抖音 Edge、网络体检、评论发送与采集日志（已自动脱敏密钥）</p></div><span class="record-total">当前显示 <b>${logsToRender.length}</b> 条</span></div>
-  <form id="hub-log-filter" class="row" style="margin-bottom:12px">
-   <select name="device" aria-label="筛选设备" style="max-width:170px">
+  <div class="panel-head"><div><h2>全团队集中日志与报错排查中心</h2><p>实时汇总各电脑的执行器、抖音 Edge、网络体检、评论发送与采集日志（已自动脱敏密钥）</p></div><span class="record-total">当前显示 <b>${logsToRender.length}</b> 条</span></div>
+  <form id="hub-log-filter" class="log-filter-bar">
+   <select name="device" aria-label="筛选设备">
     <option value="">全部设备</option>
     ${devs.map(d=>`<option value="${esc(d.deviceId)}" ${hubLogFilter.device===d.deviceId?'selected':''}>${esc(d.deviceName||d.deviceId)}</option>`).join('')}
    </select>
-   <select name="level" aria-label="日志级别" style="max-width:150px">
+   <select name="level" aria-label="日志级别">
     <option value="" ${!hubLogFilter.level?'selected':''}>全部级别</option>
     <option value="warn" ${hubLogFilter.level==='warn'?'selected':''}>警告及以上 (WARN+)</option>
     <option value="error" ${hubLogFilter.level==='error'?'selected':''}>仅错误 (ERROR)</option>
    </select>
-   <select name="source" aria-label="模块来源" style="max-width:150px">
+   <select name="source" aria-label="模块来源">
     <option value="">全部模块</option>
     ${['executor','douyin','network','send','collect','analysis','server','supervisor'].map(s=>`<option value="${s}" ${hubLogFilter.source===s?'selected':''}>${s}</option>`).join('')}
    </select>
