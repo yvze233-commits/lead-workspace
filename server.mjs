@@ -231,6 +231,7 @@ async function route(method,url,b,{automatic:automaticComment=false,commentAccou
   return cfg;
  }
  if(method==='POST'&&url==='/api/hub/logs')return {logs:hubBridge.queryLogs(b)};
+ if(method==='POST'&&url==='/api/hub/prune-offline')return hubBridge.pruneOfflineDevices();
  if(method==='GET'&&url==='/api/network/diagnose')return networkDoctor.diagnose({force:true});
  if(method==='POST'&&url==='/api/network/diagnose')return networkDoctor.diagnose({force:true});
  if(method==='POST'&&url==='/api/network/repair')return networkDoctor.repair();
@@ -274,7 +275,7 @@ async function route(method,url,b,{automatic:automaticComment=false,commentAccou
  if(method==='POST'&&url==='/api/analysis/config')return analysisQueue.configure(b);
  if(method==='POST'&&url==='/api/analysis/resume')return analysisQueue.resume(b);
  if(method==='POST'&&url==='/api/douyin/open')return douyin.openLoginWindow();
- if(method==='POST'&&url==='/api/douyin/status')return douyin.checkLogin();
+ if(method==='POST'&&url==='/api/douyin/status')return douyin.checkLogin({launch:true});
  if(method==='POST'&&url==='/api/douyin/reply')return douyin.replyComment(b);
  if(method==='POST'&&url==='/api/douyin/close'){douyin.close();return {ok:true};}
  if(method==='POST'&&url.startsWith('/api/executor/'))return executor.route(url,b);

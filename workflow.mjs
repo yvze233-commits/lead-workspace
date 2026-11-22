@@ -87,7 +87,7 @@ export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,publish
      continue;
     }
     if(!task){
-      if(all('task').some(t=>t.userId===lead.userId)){save({status:'已跳过',error:'已有历史任务，请人工决定是否再次触达'});continue;}
+      if(all('task').some(t=>t.userId===lead.userId&&all('execution').some(x=>x.taskId===t.id&&['已核验成功','执行器报告成功','结果未知','发送中'].includes(x.status)))){save({status:'已跳过',error:'已有历史触达记录，请人工决定是否再次触达'});continue;}
       const accountId=resolveAccountId(lead);
       if(!get(accountId)?.platformId){save({status:'等待配置',error:lead.platform==='douyin'?'请先扫码登录抖音账号':'请选择默认跟进账号'});continue;}
       task=put('task',{id:randomUUID(),leadId:lead.id,userId:lead.userId,accountId,status:'待处理',createdAt:now(),source:'自动分配'});

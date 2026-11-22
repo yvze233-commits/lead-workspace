@@ -412,7 +412,7 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
   else if (await isPortAlive(debugPort)) activePort = debugPort;
   else if (await isPortAlive(readSavedPort())) activePort = readSavedPort();
 
-  if (!activePort && launch) {
+  if (!activePort && launch && existsSync(profileDir)) {
    try {
     activePort = await ensureBrowser({visible: true, minimized: true});
     log('info', 'xhs', '小红书浏览器未运行，已自动以最小化方式重新启动');
@@ -726,9 +726,51 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
   }, {visible: true, minimized: true});
  }
 
- async function readThread({feedId, xsecToken = '', maxComments = 60} = {}) {
+ async function readThread({feedId, xsecToken = '', commentId = '', maxComments = 60} = {}) {
   const detail = await feedDetail({feedId, xsecToken, maxComments});
-  return flattenXhsComments(detail.comments);
+  const rows = flattenXhsComments(detail.comments);
+  if (commentId) {
+   try {
+    const subRows = await withPage(async cdp => {
+     const res = await cdp.send('Runtime.evaluate', {
+      expression: `(async () => {
+       try {
+        const u = 'https://edith.xiaohongshu.com/api/sns/web/v2/comment/sub/page?note_id=' + encodeURIComponent(${JSON.stringify(String(feedId))})
+         + '&root_comment_id=' + encodeURIComponent(${JSON.stringify(String(commentId))})
+         + '&num=15&cursor=&image_formats=jpg,webp,avif'
+         + (${JSON.stringify(String(xsecToken || ''))} ? '&xsec_token=' + encodeURIComponent(${JSON.stringify(String(xsecToken || ''))}) : '');
+        const r = await fetch(u, { credentials: 'include' });
+        return await r.text();
+       } catch { return '{}'; }
+      })()`,
+      awaitPromise: true,
+      returnByValue: true
+     }, 10000);
+     const parsed = JSON.parse(res?.result?.value || '{}');
+     const list = parsed?.data?.comments || [];
+     return list.map(c => {
+      const u = c.user_info || c.userInfo || {};
+      const target = c.target_comment || c.targetComment || {};
+      const id = String(c.id || c.comment_id || '');
+      return {
+       id,
+       comment_id: id,
+       content: String(c.content || c.text || ''),
+       create_time: Number(c.create_time || c.createTime || 0),
+       parentId: String(commentId),
+       target_comment_id: String(target.id || commentId),
+       target_comment: target.id ? {id: String(target.id)} : {id: String(commentId)},
+       user_info: {user_id: String(u.user_id || u.userId || ''), nickname: String(u.nickname || '')}
+      };
+     }).filter(x => x.id);
+    }, {visible: true, minimized: true});
+    const seen = new Set(rows.map(r => r.id));
+    for (const s of subRows || []) {
+     if (!seen.has(s.id)) { seen.add(s.id); rows.push(s); }
+    }
+   } catch {}
+  }
+  return rows;
  }
 
  async function replyComment({feedId, xsecToken = '', commentId = '', content} = {}) {

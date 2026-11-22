@@ -87,7 +87,7 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
    return douyinExec.readThread({awemeId:x.feedId,commentId:x.kind==='reply'?x.commentId:''});
   }
   if(xhsExec?.readThread){
-   return xhsExec.readThread({feedId:x.feedId,xsecToken:x.xsecToken});
+   return xhsExec.readThread({feedId:x.feedId,xsecToken:x.xsecToken,commentId:x.kind==='reply'?x.commentId:''});
   }
   const result=await request('/api/v1/feeds/detail',{feed_id:x.feedId,xsec_token:x.xsecToken,load_all_comments:false});
   if(result.feed_id&&String(result.feed_id)!==x.feedId)throw Error('核验返回了其他笔记');
@@ -230,7 +230,7 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
  return {maintain,checkLead,isReading:()=>isReading(),searchFeeds,feedDetail,state:()=>({executor:{baseUrl:config().baseUrl,hasToken:!!config().token,managed:!!managedConnection||!!xhsExec,engine:xhsExec?'edge':'mcp',lastCheck:get('executor-check')},executions:all('execution')}),async route(url,b,{automatic=false}={}){
   if(url==='/api/executor/config'){if(managedConnection||xhsExec)throw Error('内置执行服务由启动器管理，无需手动配置');if(all('execution').some(x=>x.status==='发送中'))throw Error('发送中不能修改执行器');const c=config();put('config',{id:c.id,baseUrl:checkUrl(b.baseUrl),token:String(b.token||c.token)});return {ok:true}}
   if(url==='/api/executor/status'){
-   if(xhsExec?.checkLogin)return xhsExec.checkLogin({launch:false});
+   if(xhsExec?.checkLogin)return xhsExec.checkLogin({launch:true});
    try{const result=await request('/api/v1/login/status');return put('check',{id:'executor-check',connected:true,loggedIn:result?.is_logged_in===true,platformId:String(result?.user_id||result?.userId||''),username:result?.username||'',at:now()})}
    catch(e){
     let healthy=false;
@@ -238,7 +238,7 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
     return put('check',{id:'executor-check',connected:healthy,loggedIn:false,error:healthy?'本机执行器已连接，但小红书网页加载超时（当前网络访问 rednotecdn 图片资源较慢，导致页面 onload 超过 30 秒）':e.message,at:now()});
    }
   }
-  if(url==='/api/executor/replies'){const x=get(b.id);if(x?.status!=='已核验成功')throw Error('仅检查已核验评论的回复');const plat=platOf(x);if(isReading(plat)||isSending(plat))throw Error('浏览器正在执行其他任务');readingPlatforms.add(plat);try{const key=replyCacheKey(x),cached=replyCache.get(key);const rows=cached&&Date.parse(now())-cached.at<30000?cached.rows:await comments(x);if(rows!==cached?.rows){replyCache.clear();replyCache.set(key,{at:Date.parse(now()),rows});}put('execution',{...get(x.id),lastReadAt:now(),verificationError:'',monitorError:'',lastReadCount:rows.length,lastVisibilityAt:now(),visibilityStatus:rows.some(c=>String(c.id||c.comment_id||'')===x.verifiedCommentId)?'当前账号可见':'本次读取未匹配',lastCommentVisible:rows.some(c=>String(c.id||c.comment_id||'')===x.verifiedCommentId)});return {added:recordReplies({execution:x,rows,all,get,put,now,onLead})};}finally{readingPlatforms.delete(plat);}}
+  if(url==='/api/executor/replies'){const x=get(b.id);if(x?.status!=='已核验成功')throw Error('仅检查已核验评论的回复');const plat=platOf(x);if(isReading(plat)||isSending(plat))throw Error('浏览器正在执行其他任务');readingPlatforms.add(plat);try{const key=replyCacheKey(x),cached=replyCache.get(key);const rows=cached&&Date.parse(now())-cached.at<30000?cached.rows:await comments(x);if(rows!==cached?.rows){replyCache.clear();replyCache.set(key,{at:Date.parse(now()),rows});}const matched=rows.some(c=>String(c.id||c.comment_id||'')===x.verifiedCommentId);const foldedReply=!matched&&x.kind==='reply'&&Boolean(x.verifiedCommentId)&&plat==='xhs';put('execution',{...get(x.id),lastReadAt:now(),verificationError:'',monitorError:'',lastReadCount:rows.length,lastVisibilityAt:now(),visibilityStatus:matched?'当前账号可见':foldedReply?'楼中楼折叠未展开':'本次读取未匹配',lastCommentVisible:matched?true:foldedReply?(get(x.id)?.lastCommentVisible??true):false});return {added:recordReplies({execution:x,rows,all,get,put,now,onLead})};}finally{readingPlatforms.delete(plat);}}
   if(url==='/api/executor/verify'){const x=get(b.id);if(!x||!['结果未知','执行器报告成功','已核验成功'].includes(x.status))throw Error('该记录不支持核验');const plat=platOf(x);if(isReading(plat)||isSending(plat))throw Error('浏览器正在执行其他任务');return verifyPublication(x);}
   if(url==='/api/executor/qrcode')return xhsExec?.getLoginQrcode?xhsExec.getLoginQrcode():request('/api/v1/login/qrcode');
   if(url==='/api/executor/prepare'){

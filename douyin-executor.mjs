@@ -466,7 +466,7 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
   if (await isPortAlive(fixedPort)) activePort = fixedPort;
   else if (await isPortAlive(debugPort)) activePort = debugPort;
   else if (await isPortAlive(readSavedPort())) activePort = readSavedPort();
-  if (!activePort && launch) {
+  if (!activePort && launch && existsSync(profileDir)) {
    // 自动任务：浏览器被关掉时用同一个持久化配置目录重新拉起（最小化），登录态保存在 data/douyin-profile 中
    try {
     activePort = await ensureBrowser({visible: true, minimized: true});

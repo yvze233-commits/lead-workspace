@@ -368,5 +368,31 @@ export function createHubBridge({root, dataDir, get, put, now}) {
   };
  }
 
- return {state, queryLogs, saveSharedConfig, readSharedConfig, isMaster};
+ function pruneOfflineDevices() {
+  if (!isMaster) return {ok: false, removed: 0};
+  const dbPath = path.join(hubDataDir, 'hub.db');
+  if (!existsSync(dbPath)) return {ok: true, removed: 0};
+  const hdb = new DatabaseSync(dbPath);
+  try {
+   const cutoff = Date.now() - 5 * 60000;
+   const rows = hdb.prepare('SELECT device_id, last_seen_at FROM devices').all();
+   const offlineIds = rows.filter(r => !r.last_seen_at || Date.parse(r.last_seen_at) < cutoff).map(r => r.device_id);
+   if (!offlineIds.length) return {ok: true, removed: 0};
+   const delDev = hdb.prepare('DELETE FROM devices WHERE device_id = ?');
+   const delHb = hdb.prepare('DELETE FROM heartbeats WHERE deviceId = ?');
+   const delLog = hdb.prepare('DELETE FROM logs WHERE deviceId = ?');
+   const delDiag = hdb.prepare('DELETE FROM diagnostics WHERE deviceId = ?');
+   for (const id of offlineIds) {
+    delDev.run(id);
+    try { delHb.run(id); } catch {}
+    try { delLog.run(id); } catch {}
+    try { delDiag.run(id); } catch {}
+   }
+   return {ok: true, removed: offlineIds.length};
+  } finally {
+   hdb.close();
+  }
+ }
+
+ return {state, queryLogs, saveSharedConfig, readSharedConfig, pruneOfflineDevices, isMaster};
 }

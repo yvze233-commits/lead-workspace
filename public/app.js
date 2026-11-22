@@ -642,7 +642,7 @@ function teamWorkspace(){
  const hero='<div class="mc-hero-ribbon">'+kpis.map(([k,v,sub,c])=>`<div class="mc-kpi-card spot" style="--mc-accent:${c}"><div class="mc-kpi-head"><span>${k}</span></div><strong class="mc-kpi-val">${esc(v)}</strong><div class="mc-kpi-sub"><span>${esc(sub)}</span></div></div>`).join('')+'</div>';
 
  const devTable=`<section class="panel spot">
-  <div class="panel-head"><div><h2>🖥️ 团队运营电脑健康与产出矩阵</h2><p>汇总所有接入电脑的小红书/抖音登录状态、日志完整性校验、Clash/DNS 网络体检与业务产出</p></div><div class="form-actions"><button type="button" class="primary" data-flush-all-sync>立即同步本机数据与日志</button><button type="button" data-upload-diagnostics>上传本机诊断包</button></div></div>
+  <div class="panel-head"><div><h2>🖥️ 团队运营电脑健康与产出矩阵</h2><p>汇总所有接入电脑的小红书/抖音登录状态、日志完整性校验、Clash/DNS 网络体检与业务产出</p></div><div class="form-actions"><button type="button" class="primary" data-flush-all-sync>立即同步本机数据与日志</button><button type="button" data-upload-diagnostics>上传本机诊断包</button>${devs.some(d=>!d.online)?'<button type="button" data-prune-offline-devices>清理离线设备</button>':''}</div></div>
   <div class="record-table-scroll">${productTable(['设备 / 心跳','日志完整度','双平台账号','网络体检','累计产出','24h 异常'],(devs.length?devs:[{
    deviceId:'local',deviceName:state.reporting?.deviceName||'本机总控工作站',hostname:'本机',version:state.version||'',online:true,receivedAt:new Date().toISOString(),
    logUploadRate:Number(state.logShipping?.successRate??100),logs24h:(hub.recentLogs||[]).length,
@@ -1063,7 +1063,17 @@ document.addEventListener('click',async e=>{
    toast('已复制队友电脑 client.json 接入配置，粘贴到队友电脑 deployment/client.json 即可');
    return;
   }
-  if(b.hasAttribute('data-flush-all-sync')){
+  if(b.hasAttribute('data-prune-offline-devices')){
+  b.disabled=true;
+  try{
+   const r=await api('hub/prune-offline',{});
+   toast(r.removed?`已清理 ${r.removed} 台离线设备`:'当前没有需要清理的离线设备');
+   await load();
+  }catch(err){toast(err.message,true);}
+  finally{b.disabled=false;}
+  return;
+ }
+ if(b.hasAttribute('data-flush-all-sync')){
    b.disabled=true;const orig=b.textContent;b.textContent='同步中…';
    try{
     const rep=await api('reporting/send',{force:true}).catch(e=>({ok:false,error:e.message}));
