@@ -527,7 +527,8 @@ function masterConsolePage(){
  ];
  const heroRibbon='<div class="mc-kpi-4">'+kpiTiles.map(([label,val,sub,targetPage,accent,idx])=>{
   const isNum=typeof val==='number';
-  return `<button type="button" class="mc-kpi-card spot tilt-card" data-page="${targetPage}" style="--mc-accent:${accent}">
+  return `<button type="button" class="mc-kpi-card spot holo-card" data-page="${targetPage}" style="--mc-accent:${accent}">
+   <span class="holo-foil" aria-hidden="true"></span><span class="holo-glare" aria-hidden="true"></span>
    <div class="mc-kpi-top">
     <span class="mc-kpi-ico" aria-hidden="true">${kpiIcons[idx]}</span>
     <span class="mc-kpi-label">${label}</span>
@@ -593,14 +594,14 @@ function masterConsolePage(){
    <div class="aurora-head-actions">${setupNotice()}<button type="button" class="aurora-link" data-page="collect">全部任务 (${jobs.length}) →</button></div>
   </div>
   <div class="aurora-title">
-   <h2>发起 AI 找客任务</h2>
+   <h2 class="shiny-text">发起 AI 找客任务</h2>
    <p>输入找客目标或点选快捷场景，自动采集评论区、精准筛掉同行水军，锁定高意向真实买方</p>
   </div>
   <form id="campaign-goal" class="aurora-composer">
    <div class="aurora-input-wrap">
     <svg class="aurora-search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
     <input id="campaign-goal-text" name="goal" required maxlength="2000" placeholder="描述你想找的客户，如：寻找正在咨询日语一对一网课、比价或避雷的真实买方…" value="${esc(goalText)}">
-    <button class="primary aurora-go">生成查找方案 <span class="kbd">↵</span></button>
+    <button class="primary aurora-go magnet-btn star-btn">生成查找方案 <span class="kbd">↵</span></button>
    </div>
    <div class="aurora-chips">${quickGoals.map(([label,g])=>`<button type="button" class="chip aurora-chip" data-goal-example="${esc(g)}">${esc(label)}</button>`).join('')}</div>
   </form>
@@ -735,14 +736,15 @@ function teamWorkspace(){
 
   <section class="panel spot beam-card">
    <div class="panel-head"><div><h2>局域网自动配对与发现</h2><p>运营分机同局域网自动发现本机，首次输 6 位码一键接入；后续换 Wi-Fi / 换 IP 3 秒自动重连</p></div>${badge((hub.lanIps||[]).length?'局域网 IP：'+hub.lanIps[0]:'本机回环')}</div>
-   <div class="pair-code-card">
+   <div class="pair-code-card holo-card">
+    <span class="holo-foil" aria-hidden="true"></span><span class="holo-glare" aria-hidden="true"></span>
     <div class="pair-code-main">
      <small>当前 6 位接入配对码</small>
      <strong class="pair-code-display${hub.pairCode?.active?'':' is-off'}">${esc(hub.pairCode?.active?formatPairCode(hub.pairCode.code):'已关闭接入')}</strong>
      <span class="muted">${esc(formatPairExpiry(hub.pairCode))}</span>
     </div>
     <div class="pair-code-actions">
-     ${hub.pairCode?.active?'<button type="button" class="primary" data-copy-pair-code>复制配对码</button>':''}
+     ${hub.pairCode?.active?'<button type="button" class="primary magnet-btn star-btn" data-copy-pair-code>复制配对码</button>':''}
      <button type="button" data-pair-rotate="24">换新码 (24h)</button>
      <button type="button" data-pair-rotate="168">7 天有效</button>
      <button type="button" data-pair-rotate="0">长期有效</button>
@@ -750,7 +752,7 @@ function teamWorkspace(){
     </div>
    </div>
    <div class="form-actions" style="margin-top:12px">
-    <button type="button" class="primary" data-scan-lan>扫描局域网已开项目的电脑</button>
+    <button type="button" class="primary magnet-btn star-btn" data-scan-lan>扫描局域网已开项目的电脑</button>
     <button type="button" data-page="sync">本机上报设置 →</button>
    </div>
    ${lanScanPeers!==null?`<div class="lan-peer-list">${lanScanPeers.length?lanScanPeers.map(p=>`<div class="action-line"><div><b>${esc(p.deviceName||p.hostname||p.ip)}</b> <small class="cell-mono">${esc(p.ip)}:${esc(p.port||8770)}</small></div><div>${badge(p.role==='master'?'主控机':p.paired?'已接入本机':'待配对分机')}</div></div>`).join(''):'<div class="empty-state">暂未扫描到同局域网内其他开启本项目的电脑</div>'}</div>`:''}

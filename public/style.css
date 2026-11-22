@@ -3233,3 +3233,220 @@ input:focus, textarea:focus, select:focus {
  .aurora-input-wrap { flex-wrap: wrap; padding: 10px; }
  .aurora-go { width: 100%; }
 }
+
+/* ==========================================================================
+   React Bits 6 大招牌动效全家桶（HoloCard · MagicBento · macOS Dock · GlareHover · ShinyText/StarBorder · Magnet）
+   ========================================================================== */
+
+@keyframes shinyTextSweep {
+ 0% { background-position: 120% 0; }
+ 100% { background-position: -120% 0; }
+}
+@keyframes starOrbitTop {
+ 0% { transform: translateX(-110%); opacity: 0; }
+ 15% { opacity: 1; }
+ 85% { opacity: 1; }
+ 100% { transform: translateX(240%); opacity: 0; }
+}
+@keyframes bentoWaveExpand {
+ from { transform: translate(-50%, -50%) scale(0.12); opacity: 0.48; }
+ to { transform: translate(-50%, -50%) scale(4.6); opacity: 0; }
+}
+@keyframes glareCardSweep {
+ 0% { transform: translateX(-140%) skewX(-24deg); opacity: 0; }
+ 30% { opacity: 1; }
+ 100% { transform: translateX(240%) skewX(-24deg); opacity: 0; }
+}
+
+/* 1. React Bits HoloCard：全息彩虹折射箔 + 动态镜面高光 + 3D 透视 */
+.holo-card {
+ position: relative;
+ overflow: hidden;
+ transform: perspective(950px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg));
+ transform-style: preserve-3d;
+ will-change: transform;
+ transition: transform 0.22s var(--ease-out), border-color 0.24s, box-shadow 0.28s;
+}
+.holo-card:hover {
+ transform: perspective(950px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg)) translateY(-3px);
+ box-shadow:
+  0 18px 40px -14px rgba(79, 70, 229, 0.28),
+  0 4px 14px -4px rgba(15, 23, 42, 0.08);
+}
+.holo-card > *:not(.holo-foil):not(.holo-glare):not(.bento-wave) {
+ position: relative;
+ z-index: 3;
+}
+.holo-foil {
+ position: absolute;
+ inset: 0;
+ border-radius: inherit;
+ pointer-events: none;
+ z-index: 1;
+ opacity: calc(var(--holo-op, 0) * 0.34);
+ transition: opacity 0.32s var(--ease-out);
+ background-image:
+  repeating-linear-gradient(
+   125deg,
+   rgba(255, 255, 255, 0.08) 0px,
+   rgba(255, 255, 255, 0.08) 1px,
+   transparent 1px,
+   transparent 5px
+  ),
+  linear-gradient(
+   118deg,
+   transparent 12%,
+   rgba(255, 92, 138, 0.85) 26%,
+   rgba(255, 196, 61, 0.85) 38%,
+   rgba(52, 211, 153, 0.85) 50%,
+   rgba(56, 189, 248, 0.88) 62%,
+   rgba(139, 92, 246, 0.90) 74%,
+   transparent 88%
+  );
+ background-size: 100% 100%, 240% 240%;
+ background-position: 0 0, var(--bg-x, 50%) var(--bg-y, 50%);
+ mix-blend-mode: overlay;
+ filter: saturate(1.35) contrast(1.08);
+}
+:root[data-theme="dark"] .holo-foil {
+ opacity: calc(var(--holo-op, 0) * 0.42);
+ mix-blend-mode: color-dodge;
+}
+.holo-glare {
+ position: absolute;
+ inset: 0;
+ border-radius: inherit;
+ pointer-events: none;
+ z-index: 2;
+ opacity: calc(var(--holo-op, 0) * 0.75);
+ transition: opacity 0.3s var(--ease-out);
+ background: radial-gradient(
+  240px circle at var(--px, 50%) var(--py, 50%),
+  rgba(255, 255, 255, 0.55) 0%,
+  rgba(199, 210, 254, 0.18) 34%,
+  transparent 68%
+ );
+ mix-blend-mode: soft-light;
+}
+:root[data-theme="dark"] .holo-glare {
+ background: radial-gradient(
+  260px circle at var(--px, 50%) var(--py, 50%),
+  rgba(255, 255, 255, 0.28) 0%,
+  rgba(165, 180, 252, 0.12) 38%,
+  transparent 70%
+ );
+ mix-blend-mode: screen;
+}
+
+/* 2. React Bits MagicBento：跨卡片全局边框感应光 + 点击光波 */
+.mc-kpi-4 .mc-kpi-card::after,
+.mc-ops-deck .panel.spot::after,
+.split .panel.spot::after {
+ content: '';
+ position: absolute;
+ inset: -1px;
+ border-radius: inherit;
+ padding: 1.5px;
+ background: radial-gradient(
+  240px circle at var(--bmx, -200px) var(--bmy, -200px),
+  rgba(99, 102, 241, 0.85),
+  rgba(168, 85, 247, 0.52) 42%,
+  transparent 72%
+ );
+ -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+ -webkit-mask-composite: xor;
+ mask-composite: exclude;
+ opacity: var(--bop, 0);
+ transition: opacity 0.22s var(--ease-out);
+ pointer-events: none;
+ z-index: 4;
+}
+.bento-wave {
+ position: absolute;
+ width: 70px;
+ height: 70px;
+ border-radius: 50%;
+ pointer-events: none;
+ z-index: 5;
+ background: radial-gradient(circle, rgba(99, 102, 241, 0.32) 0%, rgba(168, 85, 247, 0.14) 55%, transparent 72%);
+ animation: bentoWaveExpand 0.65s var(--ease-out) forwards;
+}
+
+/* 3. React Bits macOS Dock：高斯波浪邻近放大 */
+@media (min-width: 860px) {
+ #sidebar .nav-item,
+ #sidebar .workspace-create,
+ #sidebar .theme-toggle,
+ #sidebar .workspace-brand {
+  transform: translateY(var(--dock-lift, 0px)) scale(var(--dock-scale, 1)) !important;
+  transform-origin: center bottom !important;
+  transition: transform 0.22s var(--ease-spring), background 0.2s, border-color 0.2s, box-shadow 0.22s !important;
+ }
+}
+
+/* 4. React Bits GlareHover：卡片悬停镜面玻璃斜向扫掠 */
+.panel.spot:not(.beam-card):not(.holo-card) {
+ overflow: hidden;
+}
+.panel.spot:not(.beam-card):not(.holo-card)::before {
+ content: '';
+ position: absolute;
+ inset: 0;
+ width: 38%;
+ background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.24), transparent);
+ transform: translateX(-140%) skewX(-24deg);
+ pointer-events: none;
+ z-index: 2;
+ opacity: 0;
+}
+:root[data-theme="dark"] .panel.spot:not(.beam-card):not(.holo-card)::before {
+ background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.08), transparent);
+}
+.panel.spot:not(.beam-card):not(.holo-card):hover::before {
+ animation: glareCardSweep 0.9s var(--ease-out);
+}
+
+/* 5. React Bits ShinyText + StarBorder */
+.shiny-text {
+ background: linear-gradient(
+  110deg,
+  #e2e8f0 0%,
+  #c7d2fe 35%,
+  #ffffff 48%,
+  #e9d5ff 56%,
+  #cbd5e1 100%
+ ) !important;
+ background-size: 260% 100% !important;
+ -webkit-background-clip: text !important;
+ background-clip: text !important;
+ color: transparent !important;
+ animation: shinyTextSweep 5.2s linear infinite;
+}
+.star-btn {
+ position: relative;
+ overflow: hidden;
+}
+.star-btn::before {
+ content: '';
+ position: absolute;
+ top: 0;
+ left: 0;
+ width: 45%;
+ height: 1.5px;
+ background: linear-gradient(90deg, transparent, #e0e7ff, #ffffff, transparent);
+ pointer-events: none;
+ animation: starOrbitTop 3.4s ease-in-out infinite;
+}
+
+/* 6. React Bits Magnet：磁吸按钮微偏移 */
+.magnet-btn {
+ transform: translate3d(var(--mag-x, 0px), var(--mag-y, 0px), 0);
+}
+.magnet-btn:hover:not(:disabled) {
+ transform: translate3d(var(--mag-x, 0px), calc(var(--mag-y, 0px) - 1.5px), 0);
+}
+
+@media (prefers-reduced-motion: reduce) {
+ .holo-card, .magnet-btn { transform: none !important; }
+ .shiny-text, .star-btn::before, .panel.spot::before { animation: none !important; }
+}
