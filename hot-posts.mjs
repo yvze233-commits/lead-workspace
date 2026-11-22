@@ -176,7 +176,8 @@ export function installHotPosts({all, get, put, now, enqueueAnalysis, executorSo
    const cid = String(c.comment_id || c.id || '');
    const content = String(c.content || c.text || '').trim();
    if (!userId || !cid || !content) return;
-   if (noteAuthorId && userId === noteAuthorId) return;
+   if (!noteAuthorId) return;
+   if (userId === noteAuthorId) return;
    if (isTeamAccount({all, get}, {userId, name: nick})) return;
    const sourceId = `${prefix}:comment:${cid}`;
    if (all('lead').some(l => l.sourceId === sourceId)) return;

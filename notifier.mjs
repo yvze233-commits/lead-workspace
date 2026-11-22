@@ -121,14 +121,16 @@ export function installNotifier({all, get, put, now, fetcher = fetch, log = () =
      }
     }
     if (c.desktopNotify) triggerWindowsDesktopAlert(msg);
-    // 无 Webhook 或推送成功（或已失败重试满 3 次）则记录已通知
-    const prevAttempts = (get('notification-retry:' + e.id)?.attempts || 0) + 1;
-    if (!c.effectiveWebhookUrl || webhookOk || prevAttempts >= 3) {
-     put('notification-receipt', {id: receiptId, eventId: e.id, at: now(), webhookOk, error: webhookError, customerName: msg.customerName, replyContent: msg.replyContent});
+    const prevRetry = get('notification-retry:' + e.id);
+    const prevAttempts = (prevRetry?.attempts || 0) + 1;
+    // 配置了 Webhook 时，只有真正送达成功才写成功回执并计入 sent；未配 Webhook 且开了桌面提醒则直接记已提醒
+    const delivered = c.effectiveWebhookUrl ? webhookOk : !!c.desktopNotify;
+    if (delivered) {
+     put('notification-receipt', {id: receiptId, eventId: e.id, at: now(), webhookOk, error: '', customerName: msg.customerName, replyContent: msg.replyContent});
      sent++;
      if (webhookOk) log('info', 'notify', `已推送客户「${msg.customerName}」的新追问提醒`, {eventId: e.id});
-    } else {
-     put('notification-retry', {id: 'notification-retry:' + e.id, attempts: prevAttempts, error: webhookError, at: now()});
+    } else if (c.effectiveWebhookUrl) {
+     put('notification-retry', {id: 'notification-retry:' + e.id, eventId: e.id, status: prevAttempts >= 3 ? '失败' : '待重试', attempts: prevAttempts, error: webhookError, at: now()});
     }
    }
    return {sent};

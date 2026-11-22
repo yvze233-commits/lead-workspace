@@ -23,18 +23,24 @@ export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,publish
   put('config',{id:'workflow-pace',lastPublishedAt:t,nextPublishAt:delaySec>0?new Date(Date.parse(t)+delaySec*1000).toISOString():''});
  };
  function resolveAccountId(lead){
-  const ownerId=get('customer:'+lead.userId)?.ownerAccountId;
-  if(ownerId&&get(ownerId)?.platformId)return ownerId;
-  const defaultId=config().accountId,defaultAcc=get(defaultId);
   const isDy=lead.platform==='douyin';
   const isDyAcc=a=>a?.platform==='douyin'||String(a?.platformId||'').startsWith('dy:');
+  const ownerId=get('customer:'+lead.userId)?.ownerAccountId;
+  if(ownerId&&get(ownerId)?.platformId&&isDy===isDyAcc(get(ownerId)))return ownerId;
+  const defaultId=config().accountId,defaultAcc=get(defaultId);
   if(defaultAcc?.platformId&&isDy===isDyAcc(defaultAcc))return defaultId;
   const matched=all('account').find(a=>a.platformId&&isDy===isDyAcc(a));
-  return matched?matched.id:defaultId;
+  return matched?matched.id:'';
+ }
+ function latestExecution(taskId){
+  const xs=all('execution').filter(x=>x.taskId===taskId);
+  if(!xs.length)return null;
+  const rank=s=>({'已核验成功':6,'执行器报告成功':5,'结果未知':4,'发送中':3,'待发送':2,'发送前失败':1,'已取消':0})[s]??0;
+  return [...xs].sort((a,b)=>String(b.createdAt||'').localeCompare(String(a.createdAt||''))||(rank(b.status)-rank(a.status)))[0];
  }
  function reconcile(){
   for(const job of all('workflow-job')){
-   const xs=all('execution').filter(x=>x.taskId===job.taskId),x=xs.at(-1);if(!x)continue;
+   const x=latestExecution(job.taskId);if(!x)continue;
    const status=({'待发送':x.autoPublish?'等待自动发布':'待审核','发送中':'发送中','结果未知':'等待核验','执行器报告成功':'等待核验','已核验成功':'已触达','发送前失败':'发送前失败','已取消':'已取消'})[x.status];
    if(status&&status!==job.status&&!job.retryAllowed)put('workflow-job',{...job,status,executionId:x.id,error:['发送前失败','结果未知'].includes(x.status)?x.error||'':status==='已取消'?x.error||'':'',updatedAt:now()});
   }
@@ -47,7 +53,7 @@ export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,publish
   if(Date.parse(execution.nextSendAt)>Date.parse(now())||Date.parse(job?.nextAttemptAt)>Date.parse(now()))return false;
   try{
    const result=await publish(execution.id);
-   const reallySent=result!==null&&result!==undefined&&result.status!=='待发送';
+   const reallySent=result!==null&&result!==undefined&&!['待发送','发送前失败','已取消'].includes(result.status);
    if(reallySent)markPublished(c);
    reconcile();
    return reallySent;
@@ -83,7 +89,7 @@ export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,publish
     if(!task){
       if(all('task').some(t=>t.userId===lead.userId)){save({status:'已跳过',error:'已有历史任务，请人工决定是否再次触达'});continue;}
       const accountId=resolveAccountId(lead);
-      if(!get(accountId)?.platformId){save({status:'等待配置',error:'请选择默认跟进账号'});continue;}
+      if(!get(accountId)?.platformId){save({status:'等待配置',error:lead.platform==='douyin'?'请先扫码登录抖音账号':'请选择默认跟进账号'});continue;}
       task=put('task',{id:randomUUID(),leadId:lead.id,userId:lead.userId,accountId,status:'待处理',createdAt:now(),source:'自动分配'});
      }
      save({taskId:task.id});

@@ -1626,7 +1626,7 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.62 var(--font
  display: grid;
  grid-template-columns: repeat(6, minmax(0, 1fr));
  gap: 12px;
- margin-bottom: 16px;
+ margin-bottom: 18px;
 }
 .mc-kpi-card {
  position: relative;
@@ -1635,8 +1635,8 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.62 var(--font
  align-items: flex-start;
  justify-content: space-between;
  height: auto;
- min-height: 98px;
- padding: 14px 16px;
+ min-height: 102px;
+ padding: 15px 17px;
  border-radius: var(--radius-lg);
  background: var(--bg-elevated);
  border: 1px solid var(--line);
@@ -1644,13 +1644,31 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.62 var(--font
  text-align: left;
  white-space: normal;
  overflow: hidden;
- transition: transform 0.22s var(--ease-spring), border-color 0.2s ease, box-shadow 0.22s ease;
+ transition: transform 0.28s var(--ease-spring), border-color 0.22s ease, box-shadow 0.28s ease, background-color 0.22s ease;
+}
+.mc-kpi-card::before {
+ content: '';
+ position: absolute;
+ inset: 0;
+ background: linear-gradient(115deg, transparent 25%, rgba(255, 255, 255, 0.22) 50%, transparent 75%);
+ transform: translateX(-120%);
+ transition: transform 0.65s var(--ease-out);
+ pointer-events: none;
+}
+:root[data-theme="dark"] .mc-kpi-card::before {
+ background: linear-gradient(115deg, transparent 25%, rgba(255, 255, 255, 0.06) 50%, transparent 75%);
 }
 .mc-kpi-card:hover:not(:disabled) {
- transform: translateY(-2px);
+ transform: translateY(-3px);
  border-color: var(--line-hover);
  box-shadow: var(--shadow-md);
  background: var(--bg-elevated);
+}
+.mc-kpi-card:hover:not(:disabled)::before {
+ transform: translateX(120%);
+}
+.mc-kpi-card:active:not(:disabled) {
+ transform: translateY(-1px) scale(0.985);
 }
 .mc-kpi-card::after {
  content: '';
@@ -1659,8 +1677,13 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.62 var(--font
  right: 0;
  bottom: 0;
  height: 3px;
- background: var(--mc-accent, var(--ink));
- opacity: 0.78;
+ background: linear-gradient(90deg, var(--mc-accent, var(--ink)), transparent 92%);
+ opacity: 0.82;
+ transition: opacity 0.22s ease, height 0.22s ease;
+}
+.mc-kpi-card:hover::after {
+ opacity: 1;
+ height: 4px;
 }
 .mc-kpi-head {
  width: 100%;
@@ -1669,14 +1692,15 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.62 var(--font
  justify-content: space-between;
  gap: 6px;
  font-size: 12px;
- font-weight: 550;
+ font-weight: 560;
  color: var(--ink-secondary);
 }
 .mc-kpi-val {
  font: 700 26px/1.15 var(--font-mono);
  color: var(--ink);
  letter-spacing: -0.025em;
- margin: 6px 0 3px;
+ margin: 7px 0 4px;
+ font-variant-numeric: tabular-nums;
 }
 .mc-kpi-sub {
  width: 100%;
@@ -1687,21 +1711,21 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.62 var(--font
  color: var(--muted);
 }
 
-/* 4-Pod Command Bento Grid */
+/* 4-Pod Command Bento Grid（宽裕 2×2 舒展布局 + 顶部对齐防止二维码展开拉扯留白） */
 .mc-bento-grid {
  display: grid;
- grid-template-columns: repeat(4, minmax(0, 1fr));
+ grid-template-columns: repeat(2, minmax(0, 1fr));
  gap: 14px;
  margin-bottom: 18px;
- align-items: stretch;
+ align-items: start;
 }
 .mc-pod {
  position: relative;
  display: flex;
  flex-direction: column;
  justify-content: space-between;
- gap: 11px;
- padding: 16px 18px;
+ gap: 12px;
+ padding: 17px 20px;
  border-radius: var(--radius-lg);
  background: var(--bg-elevated);
  border: 1px solid var(--line);
@@ -1709,6 +1733,11 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.62 var(--font
  min-width: 0;
  max-width: 100%;
  overflow: hidden;
+ transition: transform 0.26s var(--ease-spring), border-color 0.22s ease, box-shadow 0.26s ease;
+}
+.mc-pod:hover {
+ border-color: var(--line-strong);
+ box-shadow: var(--shadow-md);
 }
 .mc-pod-head {
  display: flex;
@@ -1816,33 +1845,136 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.62 var(--font
 .mc-ops-col > .card {
  margin-bottom: 0;
 }
+.mc-ops-deck .product-table td {
+ padding: 9px 10px;
+}
+.mc-ops-deck .record-row-actions {
+ flex-wrap: wrap;
+ gap: 4px;
+}
+.mc-ops-deck .product-table td small {
+ white-space: nowrap;
+}
 
 /* Live Log Terminal inside Master Console & Team Hub */
 .mc-log-terminal {
  border: 1px solid var(--line);
  border-radius: var(--radius-md);
  background: var(--bg-soft);
- max-height: 340px;
+ max-height: 360px;
  overflow-y: auto;
  font-family: var(--font-mono);
  font-size: 12px;
- divide-y: 1px solid var(--line);
 }
 .mc-log-row {
  display: grid;
  grid-template-columns: 98px 94px 58px 72px minmax(0, 1fr);
  align-items: baseline;
  gap: 8px;
- padding: 7px 11px;
+ padding: 8px 12px;
  border-bottom: 1px solid var(--line);
- line-height: 1.45;
+ line-height: 1.48;
+ transition: background-color 0.16s ease;
+}
+.mc-log-row.is-compact {
+ display: flex;
+ flex-direction: column;
+ gap: 4px;
+ padding: 9px 12px;
+}
+.mc-log-meta {
+ display: flex;
+ align-items: center;
+ gap: 7px;
+ flex-wrap: wrap;
+}
+.mc-log-meta .mc-log-time {
+ margin-left: auto;
 }
 .mc-log-row:last-child { border-bottom: 0; }
 .mc-log-row:hover { background: var(--bg-elevated); }
 .mc-log-time { color: var(--muted); font-size: 11.5px; white-space: nowrap; }
-.mc-log-dev { font-weight: 600; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mc-log-dev { font-weight: 600; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 130px; }
 .mc-log-src { color: var(--ink-secondary); font-size: 11.5px; }
-.mc-log-msg { color: var(--ink); word-break: break-word; font-family: var(--font-text); font-size: 12.5px; }
+.mc-log-msg { color: var(--ink); word-break: break-word; font-family: var(--font-text); font-size: 12.6px; width: 100%; }
+
+/* 双平台迷你视觉徽章 & 在线呼吸脉冲 */
+.plat-tag {
+ display: inline-flex;
+ align-items: center;
+ justify-content: center;
+ height: 19px;
+ padding: 0 6px;
+ border-radius: 5px;
+ font-size: 10.5px;
+ font-weight: 640;
+ letter-spacing: 0.01em;
+ vertical-align: middle;
+ white-space: nowrap;
+}
+.plat-tag.is-xhs {
+ background: var(--rose-soft);
+ color: var(--rose-ink);
+ border: 1px solid var(--rose-border);
+}
+.plat-tag.is-dy {
+ background: rgba(82, 100, 135, 0.14);
+ color: var(--ink);
+ border: 1px solid rgba(82, 100, 135, 0.34);
+}
+:root[data-theme="dark"] .plat-tag.is-dy {
+ background: rgba(122, 149, 196, 0.18);
+ color: #c7d7f4;
+ border-color: rgba(122, 149, 196, 0.38);
+}
+.dev-name-line {
+ display: flex;
+ align-items: center;
+ gap: 7px;
+}
+.dev-plat-stack {
+ display: flex;
+ align-items: center;
+ gap: 5px;
+ margin-bottom: 4px;
+}
+.dev-plat-stack:last-child { margin-bottom: 0; }
+.online-pulse {
+ width: 8px;
+ height: 8px;
+ border-radius: 50%;
+ background: var(--subtle);
+ flex: 0 0 auto;
+}
+.online-pulse.is-on {
+ background: var(--sage);
+ box-shadow: 0 0 0 0 rgba(59, 130, 94, 0.55);
+ animation: onlinePulse 2.2s ease-out infinite;
+}
+@keyframes onlinePulse {
+ 0% { box-shadow: 0 0 0 0 rgba(59, 130, 94, 0.55); }
+ 70% { box-shadow: 0 0 0 7px rgba(59, 130, 94, 0); }
+ 100% { box-shadow: 0 0 0 0 rgba(59, 130, 94, 0); }
+}
+
+/* 总控台元素交错入场动效与按压反馈 */
+#content.is-entering .mc-hero-ribbon > *,
+#content.is-entering .mc-bento-grid > *,
+#content.is-entering .mc-device-grid > *,
+#content.is-entering .mc-log-terminal > *,
+#content.is-entering .preset-grid > * {
+ animation: enterRow 420ms var(--ease-spring) calc(var(--j, 0) * 38ms) both;
+}
+.mc-mode-pill {
+ transition: transform 0.2s var(--ease-spring), border-color 0.2s ease, background-color 0.2s ease, color 0.2s ease;
+}
+.mc-mode-pill:hover:not(:disabled) {
+ transform: translateY(-1px);
+}
+.mc-mode-pill:active:not(:disabled),
+.mc-pod-actions button:active:not(:disabled) {
+ transform: scale(0.965);
+}
 .mc-lv {
  display: inline-flex;
  align-items: center;
@@ -1894,14 +2026,17 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.62 var(--font
  margin: 8px 0;
 }
 
-@media (max-width: 1280px) {
+@media (max-width: 1520px) {
  .mc-hero-ribbon { grid-template-columns: repeat(3, minmax(0, 1fr)); }
- .mc-bento-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 1180px) {
  .mc-ops-deck { grid-template-columns: 1fr; }
+}
+@media (max-width: 820px) {
+ .mc-bento-grid { grid-template-columns: 1fr; }
 }
 @media (max-width: 720px) {
  .mc-hero-ribbon { grid-template-columns: repeat(2, minmax(0, 1fr)); }
- .mc-bento-grid { grid-template-columns: 1fr; }
- .mc-log-row { grid-template-columns: 82px 54px minmax(0, 1fr); }
- .mc-log-dev, .mc-log-src { display: none; }
+ .mc-log-row:not(.is-compact) { grid-template-columns: 82px 54px minmax(0, 1fr); }
+ .mc-log-row:not(.is-compact) .mc-log-dev, .mc-log-row:not(.is-compact) .mc-log-src { display: none; }
 }

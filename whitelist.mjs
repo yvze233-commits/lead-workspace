@@ -41,6 +41,7 @@ export function getTeamRoster(get) {
   contactedUserIds: Array.isArray(r.contactedUserIds) ? r.contactedUserIds : [],
   contactedCommentIds: Array.isArray(r.contactedCommentIds) ? r.contactedCommentIds : [],
   sharedConfig: r.sharedConfig && typeof r.sharedConfig === 'object' ? r.sharedConfig : {},
+  rosterGeneratedAt: r.rosterGeneratedAt || '',
   updatedAt: r.updatedAt || ''
  };
 }
@@ -127,17 +128,26 @@ export function collisionReason({all, get}, {userId = '', name = '', commentId =
  return '';
 }
 
-/** 保存总控台回传的全团队账号与已触达客户名单 */
+/** 保存总控台回传的全团队账号与已触达客户名单（完整名册覆盖替换，支持释放已解除的占用并忽略乱序旧名册） */
 export function mergeTeamRoster({get, put, now}, remoteRoster) {
  if (!remoteRoster || typeof remoteRoster !== 'object') return;
  const old = getTeamRoster(get);
+ const incomingAt = Date.parse(remoteRoster.generatedAt || remoteRoster.updatedAt || '');
+ const savedAt = Date.parse(old.rosterGeneratedAt || '');
+ if (Number.isFinite(incomingAt) && Number.isFinite(savedAt) && incomingAt < savedAt) return;
+ const isFull = remoteRoster.full === true || (Array.isArray(remoteRoster.contactedUserIds) && Array.isArray(remoteRoster.contactedCommentIds));
  const accMap = new Map();
- for (const a of [...old.accounts, ...(remoteRoster.accounts || [])]) {
+ const accSource = isFull && Array.isArray(remoteRoster.accounts) ? remoteRoster.accounts : [...old.accounts, ...(remoteRoster.accounts || [])];
+ for (const a of accSource) {
   if (!a || (!a.platformId && !a.name)) continue;
   accMap.set((a.platformId || '') + '|' + (a.name || ''), {platformId: String(a.platformId || ''), name: String(a.name || '')});
  }
- const contactedUserIds = [...new Set([...old.contactedUserIds, ...(remoteRoster.contactedUserIds || [])].map(String).filter(Boolean))].slice(-5000);
- const contactedCommentIds = [...new Set([...old.contactedCommentIds, ...(remoteRoster.contactedCommentIds || [])].map(String).filter(Boolean))].slice(-5000);
+ const contactedUserIds = isFull
+  ? [...new Set((remoteRoster.contactedUserIds || []).map(String).filter(Boolean))].slice(-5000)
+  : [...new Set([...old.contactedUserIds, ...(remoteRoster.contactedUserIds || [])].map(String).filter(Boolean))].slice(-5000);
+ const contactedCommentIds = isFull
+  ? [...new Set((remoteRoster.contactedCommentIds || []).map(String).filter(Boolean))].slice(-5000)
+  : [...new Set([...old.contactedCommentIds, ...(remoteRoster.contactedCommentIds || [])].map(String).filter(Boolean))].slice(-5000);
  const sharedConfig = remoteRoster.sharedConfig && typeof remoteRoster.sharedConfig === 'object' ? remoteRoster.sharedConfig : old.sharedConfig || {};
  put('config', {
   id: 'team-sync-roster',
@@ -145,6 +155,7 @@ export function mergeTeamRoster({get, put, now}, remoteRoster) {
   contactedUserIds,
   contactedCommentIds,
   sharedConfig,
+  rosterGeneratedAt: Number.isFinite(incomingAt) ? new Date(incomingAt).toISOString() : (old.rosterGeneratedAt || now()),
   updatedAt: now()
  });
 }

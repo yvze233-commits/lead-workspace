@@ -73,7 +73,9 @@ function toEntries(source, text, {shipAll}) {
    const level = /panic|fatal/i.test(line) ? 'fatal' : /error|fail|失败|错误|异常/i.test(line) ? 'error' : /warn|timeout|超时/i.test(line) ? 'warn' : 'info';
    if (source === 'executor' && !shipAll && !EXECUTOR_INTERESTING.test(line)) continue;
    const stamp = line.match(/\d{4}[-/]\d{2}[-/]\d{2}[ T]\d{2}:\d{2}:\d{2}/)?.[0];
-   entry = {at: stamp ? new Date(stamp.replace(/\//g, '-').replace(' ', 'T') + '+08:00').toISOString() : new Date().toISOString(), level, source, msg: line};
+   const parsedMs = stamp ? Date.parse(stamp.replace(/\//g, '-').replace(' ', 'T') + '+08:00') : NaN;
+   const safeAt = Number.isFinite(parsedMs) ? new Date(parsedMs).toISOString() : new Date().toISOString();
+   entry = {at: safeAt, level, source, msg: line};
   }
   entry.source = entry.source || source;
   entry.msg = redact(String(entry.msg || '')).slice(0, 4000);
@@ -164,7 +166,8 @@ export function installLogShipper({root, dataDir = path.join(root, 'data'), get,
  function computeIntegrityRate(s) {
   const gen = Number(s.totalGenerated || s.totalSent || 0);
   const sent = Number(s.totalSent || 0);
-  if (!gen) return 100;
+  const pending = countPendingBytes(s.offsets || {});
+  if (!gen) return pending > 0 ? 0 : 100;
   return Math.min(100, Math.max(0, Math.round((sent / gen) * 100)));
  }
 
@@ -356,11 +359,14 @@ export function installLogShipper({root, dataDir = path.join(root, 'data'), get,
 
  /** 运营点击「上传诊断包」：先把所有未传增量日志 100% 补齐，再附上完整环境与最近 250 条日志快照 */
  async function uploadDiagnostics(extra = {}) {
-  await flush({force: true}).catch(() => {});
+  const incRes = await flush({force: true}).catch(e => ({ok: false, error: e.message, sent: 0}));
   const {entries} = collectBatch({}, {}, {tailBytes: 240 * 1024});
-  const diagPayload = JSON.parse(redact(JSON.stringify({...extra, recentLogs: entries.slice(-250)})));
+  const snapshotLogs = entries.slice(-250);
+  const diagPayload = JSON.parse(redact(JSON.stringify({...extra, recentLogs: snapshotLogs})));
   const result = await post(envelope([], {diagnostics: diagPayload}));
-  return {ok: true, sent: entries.length, ...result};
+  const pendingBytes = countPendingBytes(state().offsets);
+  const incrementalOk = incRes?.ok === true || (!!incRes?.busy && pendingBytes === 0);
+  return {ok: true, sent: snapshotLogs.length, snapshotCount: snapshotLogs.length, incrementalOk, incrementalError: incrementalOk ? '' : (incRes?.error || ''), pendingBytes, ...result};
  }
 
  return {

@@ -16,8 +16,12 @@ Get-ChildItem -Path $root -File | Where-Object {
 } | ForEach-Object { Copy-Item $_.FullName (Join-Path $pkgDir $_.Name) -Force }
 
 Copy-Item (Join-Path $root 'public') (Join-Path $pkgDir 'public') -Recurse -Force
-if (Test-Path (Join-Path $root 'deployment')) {
- Copy-Item (Join-Path $root 'deployment') (Join-Path $pkgDir 'deployment') -Recurse -Force
+# 严禁将本机 deployment/client.json、services.json 等凭据文件打进可分发便携包，仅白名单复制示例模板
+$deployDest = Join-Path $pkgDir 'deployment'
+New-Item -ItemType Directory -Force -Path $deployDest | Out-Null
+foreach ($tpl in @('admin.example.json', 'README.md')) {
+ $srcTpl = Join-Path $root ('deployment\' + $tpl)
+ if (Test-Path -LiteralPath $srcTpl) { Copy-Item -LiteralPath $srcTpl -Destination (Join-Path $deployDest $tpl) -Force }
 }
 
 Write-Host '[3/5] 内置 Node.js 便携运行时...' -ForegroundColor Cyan
@@ -62,8 +66,13 @@ $guide = @"
 "@
 Set-Content -Path (Join-Path $pkgDir '使用说明.txt') -Value $guide -Encoding UTF8
 
-Write-Host '[5/5] 正在压缩生成绿色发布包（可能需要 15–30 秒）...' -ForegroundColor Cyan
+Write-Host '[5/5] 生成校验清单并压缩绿色发布包（可能需要 15–30 秒）...' -ForegroundColor Cyan
+Get-ChildItem -LiteralPath (Join-Path $pkgDir 'runtime') -Recurse -File | ForEach-Object {
+ [pscustomobject]@{ path=$_.FullName.Substring($pkgDir.Length+1); bytes=$_.Length; sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash }
+} | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $pkgDir 'runtime-manifest.json') -Encoding utf8
 Compress-Archive -Path $pkgDir -DestinationPath $zipPath -CompressionLevel Optimal -Force
+$zipHash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash
+Set-Content -LiteralPath ($zipPath + '.sha256') -Value ($zipHash + '  ' + [IO.Path]::GetFileName($zipPath)) -Encoding utf8
 
 $sizeMB = [math]::Round((Get-Item $zipPath).Length / 1MB, 1)
 Write-Host "打包完成：$zipPath ($sizeMB MB)" -ForegroundColor Green

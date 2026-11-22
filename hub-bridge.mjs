@@ -32,6 +32,21 @@ function isRemoteUrl(rawUrl, localIps = []) {
  }
 }
 
+function readDbReportingConfig(root) {
+ const dbPath = path.join(root, 'data', 'leads.db');
+ if (!existsSync(dbPath)) return null;
+ let db;
+ try {
+  db = new DatabaseSync(dbPath, {open: true, readOnly: true});
+  const row = db.prepare("SELECT body FROM records WHERE id='reporting-config'").get();
+  return row?.body ? JSON.parse(row.body) : null;
+ } catch {
+  return null;
+ } finally {
+  try {db?.close();} catch {}
+ }
+}
+
 export function detectWorkspaceRole(root, reportingConfig = null) {
  if (process.env.LEAD_ROLE === 'client') return 'client';
  if (process.env.LEAD_ROLE === 'master') return 'master';
@@ -45,7 +60,9 @@ export function detectWorkspaceRole(root, reportingConfig = null) {
    if (isRemoteUrl(cfg.url, localIps)) return 'client';
   } catch {}
  }
- if (reportingConfig?.role === 'client') return 'client';
+ const effectiveCfg = reportingConfig || readDbReportingConfig(root);
+ if (effectiveCfg?.role === 'client') return 'client';
+ if (effectiveCfg?.enabled && isRemoteUrl(effectiveCfg?.url, localIps)) return 'client';
  if (isRemoteUrl(reportingConfig?.url, localIps)) return 'client';
  return 'master';
 }

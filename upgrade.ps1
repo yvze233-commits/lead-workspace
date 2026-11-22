@@ -16,6 +16,12 @@ $stage=Join-Path $work 'new'
 $previous=Join-Path $work 'previous'
 New-Item -ItemType Directory -Path $stage,$previous -Force|Out-Null
 Expand-Archive -LiteralPath $packagePath -DestinationPath $stage
+if (!(Test-Path -LiteralPath (Join-Path $stage 'runtime\node\node.exe'))) {
+ $subDirs = @(Get-ChildItem -LiteralPath $stage -Directory)
+ if ($subDirs.Count -eq 1 -and (Test-Path -LiteralPath (Join-Path $subDirs[0].FullName 'runtime\node\node.exe'))) {
+  $stage = $subDirs[0].FullName
+ }
+}
 $verify=Join-Path $stage 'verify-upgrade.mjs'
 Set-Content -LiteralPath $verify -Encoding utf8 -Value "import {verifyRuntime} from './runtime-check.mjs';import {fileURLToPath} from 'node:url';verifyRuntime(fileURLToPath(new URL('.',import.meta.url)));"
 & (Join-Path $stage 'runtime\node\node.exe') $verify

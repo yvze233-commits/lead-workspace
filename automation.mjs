@@ -3,17 +3,22 @@ import {randomUUID} from 'node:crypto';
 export function recordReplies({execution:x,rows,all,get,put,now,onLead=()=>{}}){
  let added=0;
  for(const c of rows){
+  if(!c||c.hidden===true||c.is_hidden===true||c.visible===false||c.status===2)continue;
   const id=String(c.id||c.comment_id||''),author=c.userInfo||c.user_info||{},uid=String(author.userId||author.user_id||'');
   const explicit=String(c.targetComment?.id||c.target_comment?.id||c.targetCommentId||c.target_comment_id||'');
   const matches=explicit?explicit===x.verifiedCommentId:(x.kind!=='reply'&&c.parentId===x.verifiedCommentId);
   if(!id||!uid||!matches||uid===(x.platformId||get(x.accountId)?.platformId)||!c.content)continue;
   const eventId='platform-reply:'+id;if(get(eventId))continue;
-  const stamp=Number(c.createTime||c.create_time||0),ms=stamp<1e12?stamp*1000:stamp;
-  if(!ms||ms<Date.parse(x.startedAt)-5000)continue;
+  const rawStamp=c.createTime??c.create_time;
+  const stamp=Number(rawStamp);
+  const ms=Number.isFinite(stamp)&&stamp>0?(stamp<1e12?stamp*1000:stamp):Date.parse(String(rawStamp||''));
+  if(!Number.isFinite(ms)||Math.abs(ms)>8.64e15||ms<Date.parse(x.startedAt)-5000)continue;
+  let isoAt='';
+  try{isoAt=new Date(ms).toISOString();}catch{continue;}
   const isDouyin=x.platform==='douyin',prefix=isDouyin?'dy':'xhs';
   let lead=all('lead').find(l=>l.sourceId===prefix+':comment:'+id);
   if(!lead){lead={id:randomUUID(),platform:isDouyin?'douyin':'xhs',userId:uid,name:author.nickname||author.nickName||uid,sourceId:prefix+':comment:'+id,content:c.content,context:x.content,feedId:x.feedId,xsecToken:x.xsecToken,commentId:id,sourceType:'comment',url:(isDouyin?'https://www.douyin.com/video/':'https://www.xiaohongshu.com/explore/')+x.feedId,createdAt:now(),status:'待处理',analysis:null};put('lead',lead);}
-  put('event',{id:eventId,taskId:x.taskId,leadId:lead.id,accountId:x.accountId,executionId:x.id,relatedEventId:'verified-comment:'+x.verifiedCommentId,channel:'comment',commentId:id,responderUserId:uid,action:'收到回复',note:c.content,source:'平台自动读取',at:new Date(ms).toISOString(),observedAt:now()});
+  put('event',{id:eventId,taskId:x.taskId,leadId:lead.id,accountId:x.accountId,executionId:x.id,relatedEventId:'verified-comment:'+x.verifiedCommentId,channel:'comment',commentId:id,responderUserId:uid,action:'收到回复',note:c.content,source:'平台自动读取',at:isoAt,observedAt:now()});
   const saved=get('customer:'+uid),terminal=['已拒绝','已成交','已流失'];
   if(!terminal.includes(saved?.stage)&&!all('lead').some(l=>l.userId===uid&&['已拒绝','已成交'].includes(l.status))){if(!saved||['待判断','可跟进','已触达'].includes(saved.stage))put('customer',{...saved,id:'customer:'+uid,userId:uid,stage:'已回复',tags:saved?.tags||[],nextFollowAt:saved?.nextFollowAt||'',updatedAt:now()});}
   put('execution',{...get(x.id),id:x.id,lastActivityAt:now()});
@@ -43,7 +48,14 @@ export function installAutomation({all,get,put,now,executor}){
     .sort((a,b)=>(a.feedId||'').localeCompare(b.feedId||'')||(a.lastMonitorAt||'').localeCompare(b.lastMonitorAt||'')):[];
    const audits=executions.filter(x=>x.status==='已核验成功'&&x.nextVisibilityAuditAt&&due(x.nextVisibilityAuditAt,force));
    const auditIds=new Set(audits.map(x=>x.id));
-   const candidates=[...pending,...audits,...repliesDue.filter(x=>!auditIds.has(x.id))].slice(0,cfg.maxPerRun);
+   const repliesOnly=repliesDue.filter(x=>!auditIds.has(x.id));
+   const verifyQueue=[...pending,...audits];
+   let candidates;
+   if(repliesOnly.length&&cfg.maxPerRun>=2&&verifyQueue.length>=cfg.maxPerRun){
+    candidates=[...verifyQueue.slice(0,cfg.maxPerRun-1),repliesOnly[0]];
+   }else{
+    candidates=[...verifyQueue,...repliesOnly].slice(0,cfg.maxPerRun);
+   }
    for(const x of candidates){
     if(all('execution').some(e=>e.status==='发送中'))break;
     checked++;let error='';

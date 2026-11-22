@@ -15,7 +15,7 @@ function rememberContacts(deviceId,data){
   const lead=(data.leads||[]).find(l=>l.id===x.leadId);
   const userId=x.target?.userId||lead?.userId;
   const commentId=x.target?.commentId||lead?.commentId||'';
-  if(x.sendPhase==='preflight')continue;
+  if(x.sendPhase==='preflight'||x.sendPhase==='coordinating')continue;
   if(!userId||!['发送中','结果未知','执行器报告成功','已核验成功'].includes(x.status))continue;
   upsert.run(userId,deviceId,x.taskId||x.id,x.accountId||'','attempted',at);
   if(commentId)upsert.run('comment:'+commentId,deviceId,x.taskId||x.id,x.accountId||'','attempted',at);
@@ -46,7 +46,7 @@ function buildTeamRoster(excludeDeviceId=''){
  // 只向当前设备下发「其他设备」已领取/已触达的客户与评论，避免本机待发送草稿误把自己的总部锁当成其他电脑撞车
  const owners=db.prepare('SELECT userId FROM customer_owners WHERE deviceId!=? ORDER BY updatedAt DESC LIMIT 5000').all(String(excludeDeviceId||'')).map(r=>r.userId);
  return {
-  accounts:[...accMap.values()],
+  full:true,generatedAt:new Date().toISOString(),accounts:[...accMap.values()],
   contactedUserIds:owners.filter(k=>!k.startsWith('comment:')),
   contactedCommentIds:owners.filter(k=>k.startsWith('comment:')).map(k=>k.slice(8)),
   sharedConfig:readSharedConfig()
@@ -132,10 +132,10 @@ export const hub=http.createServer(async(req,res)=>{
     if(body.action==='release-customer'){
      for(const k of keys){
       const old=db.prepare('SELECT * FROM customer_owners WHERE userId=?').get(k);
-      if(old&&old.deviceId===body.deviceId&&old.operationId===body.operationId)db.prepare("DELETE FROM customer_owners WHERE userId=? AND state='reserved'").run(k);
+      if(old&&old.deviceId===body.deviceId&&old.operationId===body.operationId)db.prepare("DELETE FROM customer_owners WHERE userId=? AND state IN ('reserved','coordinating')").run(k);
      }
     }else{
-     const at=new Date().toISOString(),st=body.action==='begin-contact'?'attempted':'reserved';
+     const at=new Date().toISOString(),st=body.action==='begin-contact'?(body.stage==='coordinating'?'coordinating':'attempted'):'reserved';
      for(const k of keys)db.prepare('INSERT OR REPLACE INTO customer_owners VALUES(?,?,?,?,?,?)').run(k,body.deviceId,body.operationId,String(body.accountId||''),st,at);
     }
     return res.end(JSON.stringify({allowed:true}));

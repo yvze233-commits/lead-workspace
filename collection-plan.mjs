@@ -5,5 +5,6 @@ export function validatePlan(p){
  for(const key of ['sort','timeFilter','noteType','commentSort']){if(!capabilities[key].includes(p[key]))throw Error(`不支持的计划参数 ${key}`);out[key]=p[key]}
  for(const key of ['keyword','goal','exclude','rationale']){out[key]=String(p[key]||'').trim();if(out[key].length>(key==='keyword'?100:2000))throw Error('计划文本过长')}
  if(!out.keyword)throw Error('计划缺少关键词');out.includeAuthors=p.includeAuthors!==false;out.autoAI=p.autoAI===true;
+ if(['auto','tikhub','executor','douyin'].includes(p.provider))out.provider=p.provider;
  return out;
 }

@@ -3,7 +3,7 @@ import {payload} from './collector.mjs';
 import {validatePlan} from './collection-plan.mjs';
 import {hasCourseIntent,isCommentReplyTarget} from './contact-policy.mjs';
 export const campaignIds = lead => [...new Set([lead?.collectionId,...(lead?.collectionIds||[])].filter(Boolean))];
-const confirmed = x => x.status==='已核验成功'&&x.lastCommentVisible!==false&&x.independentVisible!==false;
+const confirmed = x => x.status==='已核验成功'&&x.lastCommentVisible!==false&&x.independentVisible!==false&&!x.visibilityReadError;
 const terminalWorkflow = new Set(['发送前失败','已取消','失败','已跳过','已触达','等待核验','等待资料','等待人工任务','总部占用']);
 export const occupiedStatuses=['待发送','发送中','结果未知','执行器报告成功','已核验成功'];
 export function installCampaigns({all,get,put,now,collector,isBlocked=()=>false}){
@@ -36,7 +36,10 @@ export function installCampaigns({all,get,put,now,collector,isBlocked=()=>false}
   const events=all('event').filter(e=>ids.has(e.leadId)||xids.has(e.executionId));
   const replies=xs.filter(targetReply);
   const count=(status,rows=replies)=>rows.filter(x=>x.status===status).length;
-  const pending=leads.filter(l=>!l.analysis).length,valuable=new Set(leads.filter(l=>isCommentReplyTarget(l)&&hasCourseIntent(l)).map(l=>l.userId)).size;
+  const pending=leads.filter(l=>!l.analysis).length;
+  const reachedUsers=new Set(all('execution').filter(x=>occupiedStatuses.includes(x.status)).map(x=>leadFor(x)?.userId).filter(Boolean));
+  const actionableValuable=new Set(leads.filter(l=>isCommentReplyTarget(l)&&hasCourseIntent(l)&&!isBlocked(l.userId)&&!reachedUsers.has(l.userId)&&!terminalWorkflow.has(get('workflow:'+l.userId)?.status)).map(l=>l.userId)).size;
+  const valuable=new Set(leads.filter(l=>isCommentReplyTarget(l)&&hasCourseIntent(l)).map(l=>l.userId)).size;
   const verified=replies.filter(confirmed).length,review=count('待发送'),unknown=count('结果未知')+count('执行器报告成功');
   const jobs=all('workflow-job').filter(w=>ids.has(w.leadId));
   const analysisJobs=all('analysis-job').filter(a=>ids.has(a.leadId));
@@ -48,7 +51,7 @@ export function installCampaigns({all,get,put,now,collector,isBlocked=()=>false}
   const occupiedUnconfirmed=unresolved+visibilityReview;
   if(occupiedUnconfirmed)issues.push(occupiedUnconfirmed+' 条已占用名额，需查看发布记录并重新核验');
   const workflow=get('workflow-config');
-  const status=c?.paused?'已暂停':verifying?'系统自动确认中':target&&verified>=target?'目标已完成':occupiedUnconfirmed&&target&&occupied>=target?'名额已满 · 有发布待复核':count('发送中')?'正在发布评论':review?(replies.some(x=>x.status==='待发送'&&x.autoPublish)?'等待自动发布':replies.some(x=>x.status==='待发送'&&(!x.aiReview?.approved||x.aiReview.version!==reviewVersion(x)))?'AI 正在审核评论':'待发送评论'):j.status==='运行中'?'正在找客户':pending?(analysisJobs.some(a=>['配置暂停','日预算暂停','失败'].includes(a.status))?'分析等待恢复':'正在分析客户'):issues.length?'需要处理异常':valuable?(workflow?.enabled?'等待准备评论':workflow?.accountId?'自动发布已暂停':'等待扫码登录'):'本轮无合适客户';
+  const status=c?.paused?'已暂停':verifying?'系统自动确认中':target&&verified>=target?'目标已完成':occupiedUnconfirmed&&target&&occupied>=target?'名额已满 · 有发布待复核':count('发送中')?'正在发布评论':review?(replies.some(x=>x.status==='待发送'&&x.autoPublish)?'等待自动发布':replies.some(x=>x.status==='待发送'&&(!x.aiReview?.approved||x.aiReview.version!==reviewVersion(x)))?'AI 正在审核评论':'待发送评论'):j.status==='运行中'?'正在找客户':j.status==='已停止'?'采集已停止':j.status==='失败'?'采集失败':pending?(analysisJobs.some(a=>['配置暂停','日预算暂停','失败'].includes(a.status))?'分析等待恢复':'正在分析客户'):issues.length?'需要处理异常':actionableValuable?(workflow?.enabled?'等待准备评论':workflow?.accountId?'自动发布已暂停':'等待扫码登录'):valuable?'本轮客户均已跟进':'本轮无合适客户';
   return {id:j.id,provider:j.provider||'tikhub',goal:j.goal||j.keyword,keyword:j.keyword,createdAt:j.createdAt,targetCount:target,paused:!!c?.paused,status,collectionStatus:j.status,notes:j.notes??null,readComments,excluded:leads.filter(l=>l.analysis&&['无效','洞察'].includes(l.analysis.value)).length,exclusionReasons:leads.filter(l=>l.analysis&&['无效','洞察'].includes(l.analysis.value)).slice(0,8).map(l=>({leadId:l.id,userId:l.userId,name:l.name,reason:l.analysis.reason})),requests:j.requests||0,occupied,visibilityReview,nextResumeAt:j.nextResumeAt,sourceCount:leads.length,newSourceCount:leads.filter(l=>l.collectionId===j.id).length,repeatedSourceCount:leads.filter(l=>l.collectionId!==j.id).length,customerCount:new Set(leads.map(l=>l.userId)).size,analyzed:leads.length-pending,pending,valuable,review,verified,historicalVerified,unknown,verifying,unresolved,failed:count('发送前失败',xs),replied:new Set(events.filter(e=>e.action==='收到回复').map(e=>e.responderUserId||get(e.leadId)?.userId)).size,consulting:new Set(events.filter(e=>e.action==='有效咨询').map(e=>get(e.leadId)?.userId)).size,issues:[...new Set(issues)],executionIds:xs.map(x=>x.id),leadIds:[...ids],shortfall:target?Math.max(0,target-verified):0};
  }).reverse()};}
  let toppingUp=false;
@@ -76,7 +79,9 @@ export function installCampaigns({all,get,put,now,collector,isBlocked=()=>false}
   const plan=validatePlan(b.plan||b),targetCount=Number(b.targetCount??5);
   if(!Number.isInteger(targetCount)||targetCount<0||targetCount>200)throw Error('每轮评论目标须为 0–200 条（0 表示不限）');
   // Capture intent before dispatch; the collector persists its ID before starting asynchronous work.
-  const result=await collector.route('/api/collect',{...plan,provider:b.provider||b.plan?.provider,includeAuthors:false,commentersOnly:true,autoAI:true,incremental:true,refreshHours:6});
+  const incremental=b.incremental!==undefined?b.incremental===true:b.plan?.incremental!==undefined?b.plan.incremental===true:true;
+  const refreshHours=b.refreshHours??b.plan?.refreshHours??6;
+  const result=await collector.route('/api/collect',{...plan,provider:b.provider||b.plan?.provider||plan.provider,includeAuthors:false,commentersOnly:true,autoAI:true,incremental,refreshHours,...(b.dispatchToken?{dispatchToken:b.dispatchToken}:{}),...(b.scheduleId?{scheduleId:b.scheduleId}:{})});
   put('campaign',{id:'campaign:'+result.id,collectionId:result.id,targetCount:targetCount||null,paused:false,autoTopUp:true,createdAt:now()});return result;
  },async setTarget(b){
   const j=get(b.id);if(!j||!all('collection').some(x=>x.id===b.id))throw Error('任务不存在');
@@ -88,6 +93,9 @@ export function installCampaigns({all,get,put,now,collector,isBlocked=()=>false}
   const old=config(b.id)||{id:'campaign:'+b.id,collectionId:b.id,targetCount:null,createdAt:now()};
   const row=put('campaign',{...old,paused:b.paused===true,updatedAt:now()});
   if(row.paused&&j.status==='运行中')await collector.route('/api/collect-stop',{id:j.id});
+  if(!row.paused&&['已停止','已中断','部分完成'].includes(j.status)&&j.requests<j.maxRequests&&!all('collection').some(x=>x.status==='运行中')){
+   await collector.route('/api/collect-resume',{id:j.id}).catch(()=>{});
+  }
   return row;
  },assertSend(x){const id=executionCampaign(x),c=config(id);if(c?.paused)throw Error('本轮任务已暂停，请先继续任务');if(c?.targetCount&&executions(id).filter(y=>y.id!==x.id&&targetReply(y)&&['发送中','结果未知','执行器报告成功','已核验成功'].includes(y.status)).length>=c.targetCount)throw Error('本轮评论目标已满，未核验评论也占用名额，不能重复补发');}};
 }

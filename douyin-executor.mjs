@@ -485,7 +485,7 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
   return withPage(cdp => readLoginInfo(cdp, false), {visible: true});
  }
 
- async function searchVideos({keyword, maxNotes = 8} = {}) {
+ async function searchVideos({keyword, maxNotes = 8, page = 1} = {}) {
   return withPage(async cdp => {
    // 确保当前页面在 douyin.com 域下，复用页面内字节官方 bdms 运行时自动签名 fetch
    const hostRes = await cdp.send('Runtime.evaluate', {expression: 'location.hostname', returnByValue: true}).catch(() => null);
@@ -495,14 +495,16 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
    }
    const kw = JSON.stringify(String(keyword || '').trim());
    const count = Math.min(20, Math.max(8, Number(maxNotes) || 8));
+   const offset = Math.max(0, (Math.max(1, Number(page) || 1) - 1) * count);
    const captured = [];
    const seenIds = new Set();
+   let hasMore = false;
    const evalRes = await cdp.send('Runtime.evaluate', {
     expression: `(async () => {
      const kw = encodeURIComponent(${kw});
      const urls = [
-      '/aweme/v1/web/search/item/?device_platform=webapp&aid=6383&channel=channel_pc_web&search_channel=aweme_video_web&keyword=' + kw + '&search_source=normal_search&query_correct_type=1&is_filter_search=0&offset=0&count=${count}',
-      '/aweme/v1/web/general/search/single/?device_platform=webapp&aid=6383&channel=channel_pc_web&search_channel=aweme_general&enable_history=1&keyword=' + kw + '&search_source=normal_search&query_correct_type=1&is_filter_search=0&offset=0&count=${count}'
+      '/aweme/v1/web/search/item/?device_platform=webapp&aid=6383&channel=channel_pc_web&search_channel=aweme_video_web&keyword=' + kw + '&search_source=normal_search&query_correct_type=1&is_filter_search=0&offset=${offset}&count=${count}',
+      '/aweme/v1/web/general/search/single/?device_platform=webapp&aid=6383&channel=channel_pc_web&search_channel=aweme_general&enable_history=1&keyword=' + kw + '&search_source=normal_search&query_correct_type=1&is_filter_search=0&offset=${offset}&count=${count}'
      ];
      const bodies = [];
      for (const u of urls) {
@@ -520,6 +522,7 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
    }, 20000);
    for (const rawText of evalRes?.result?.value || []) {
     for (const parsed of parseDouyinJsonChunks(rawText)) {
+     if (parsed?.has_more === 1 || parsed?.has_more === true) hasMore = true;
      for (const item of normalizeDouyinSearchPayload(parsed)) {
       if (!item?.id || seenIds.has(item.id)) continue;
       seenIds.add(item.id);
@@ -528,7 +531,7 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
     }
    }
    if (!captured.length) throw Error('抖音搜索未获取到视频列表（可能登录态失效或触发了风控验证，请重新扫码登录）');
-   return {items: captured.slice(0, maxNotes), has_more: false};
+   return {items: captured.slice(0, maxNotes), has_more: hasMore};
   }, {visible: true});
  }
 
@@ -590,7 +593,6 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
      await new Promise(r => setTimeout(r, 600));
     } catch { break; }
    }
-   if (!noteInfo.user_info.user_id) noteInfo.user_info.user_id = 'dy_author_' + awemeId;
    return {note: noteInfo, comments, has_more: false};
   }, {visible: true});
  }
@@ -654,20 +656,20 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
    }, 20000);
    const res = evalRes?.result?.value || {};
    if (res.verifyHeader) {
-    throw Error('抖音触发评论二次身份验证（账号保护）：请确保 douyin.com 走国内直连网络，并在双击「启动抖音浏览器.cmd」打开的窗口中手动发一条评论完成扫码/短信验证后，即可正常自动回复');
+    throw Object.assign(Error('抖音触发评论二次身份验证（账号保护）：请确保 douyin.com 走国内直连网络，并在双击「启动抖音浏览器.cmd」打开的窗口中手动发一条评论完成扫码/短信验证后，即可正常自动回复'), {definitelyUnsent: true});
    }
    let parsed = {};
    try { parsed = JSON.parse(res.txt || '{}'); } catch {}
-   if (res.status !== 200 || !res.txt) {
-    throw Error(`抖音返回发布失败：HTTP ${res.status || 0}（可能触发登录校验或频率限制）`);
+   if (!res.status || res.status >= 500 || (res.status === 200 && !res.txt)) {
+    throw Object.assign(Error(`抖音提交响应异常：HTTP ${res.status || 0}（可能已写入平台，需回读核验）`), {uncertain: true});
+   }
+   if (res.status !== 200) {
+    throw Object.assign(Error(`抖音明确拒绝发布：HTTP ${res.status}`), {definitelyUnsent: res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429});
    }
    if (parsed?.status_code && parsed.status_code !== 0) {
-    throw Error('抖音返回发布失败：' + (parsed.status_msg || parsed.status_code));
+    throw Object.assign(Error('抖音明确拒绝发布：' + (parsed.status_msg || parsed.status_code)), {definitelyUnsent: true});
    }
    const cid = String(parsed?.comment?.cid || '');
-   if (!cid && parsed?.status_code !== 0) {
-    throw Error('抖音返回发布失败：响应未包含有效评论 ID');
-   }
    return {ok: true, cid, raw: parsed};
   }, {visible: true});
  }
