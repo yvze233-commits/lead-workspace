@@ -80,15 +80,16 @@ const isMasterConsole=()=>state.hub?.isMaster!==false;
 
 function sheetTabsFor(currentPage){
  const master=isMasterConsole();
+ if(currentPage==='overview')return '';
  const groups=[
-  master?[['overview','一体化总控台'],['team','团队与日志中心'],['accounts','账号与扫码'],['ai','AI 模型配置']]:[['overview','运营工作台'],['accounts','账号与扫码'],['ai','AI 模型配置']],
   [['collect','AI 找客任务'],['hotposts','热帖持续蹲守池'],['sources','采集原文库']],
   [['customers','客户工作台'],['feedback','互动收件箱'],['deliveries','发布记录'],['executor','待发队列'],['tasks','线下转化']],
   master?[['team','团队与日志中心'],['sync','本机上报配置'],['reports','本机调用明细']]:[['sync','本机上报配置'],['reports','本机调用明细']],
   [['automation','自动化策略'],['accounts','账号与扫码'],['ai','AI 模型配置'],['health','运行诊断']]
  ];
  const normalized=currentPage==='leads'?'sources':currentPage;
- const g=groups.find(list=>list.some(([k])=>k===normalized))||groups[0];
+ const g=groups.find(list=>list.some(([k])=>k===normalized));
+ if(!g)return '';
  return '<div class="sheet-tabs" role="tablist">'+g.map(([k,label])=>`<button type="button" data-page="${k}" class="sheet-tab ${normalized===k?'active':''}">${label}</button>`).join('')+'</div>';
 }
 
@@ -476,76 +477,53 @@ function masterConsolePage(){
 
  const master=isMasterConsole();
  const kpiTiles=[
-  master?['在线团队设备',`${onlineDevs} / ${totalDevs}`,`24h 错误 ${errors24h} · 跨机实时汇总`,'team','var(--sage)']:['累计采集原文',(state.leads||[]).length,'已过滤水词与同行信号','sources','var(--sage)'],
+  ['平台已核验评论',verified,`待发 ${pendingExecs} · 核验中 ${unresolved}`,'deliveries','var(--sage)'],
   ['高意向可跟进买方',valuableCusts,`去重客户库 ${custs.length} 人`,'customers','var(--rose)'],
   ['待处理客户追问',pending.length,`累计收到追问 ${totalReplies} 条`,'feedback','var(--amber)'],
-  ['平台已核验评论',verified,`待发 ${pendingExecs} · 核验中 ${unresolved}`,'deliveries','var(--sage)'],
-  ['持续蹲守爆帖',hp.length,'定时刷最新评论抢首评','hotposts','var(--rose)'],
-  ['四重防撞车保护',protectedTotal,`团队号 ${teamAccCount} · 跨机锁 ${lockedCount}`,master?'team':'accounts','var(--ink)']
+  master?['在线设备 / 蹲守热帖',`${onlineDevs}/${totalDevs} · ${hp.length}`,`24h 错误 ${errors24h} · 防撞保护 ${protectedTotal}`,'team','var(--ink)']:['持续蹲守热帖',hp.length,`累计原文 ${(state.leads||[]).length} · 防撞 ${protectedTotal}`,'hotposts','var(--ink)']
  ];
- const heroRibbon='<div class="mc-hero-ribbon">'+kpiTiles.map(([label,val,sub,targetPage,accent])=>{
+ const heroRibbon='<div class="mc-kpi-4">'+kpiTiles.map(([label,val,sub,targetPage,accent])=>{
   const isNum=typeof val==='number';
   return `<button type="button" class="mc-kpi-card spot" data-page="${targetPage}" style="--mc-accent:${accent}"><div class="mc-kpi-head"><span>${label}</span><span class="setup-arrow">→</span></div><strong class="mc-kpi-val"${isNum?` data-count="${val}"`:''}>${esc(val)}</strong><div class="mc-kpi-sub"><span>${esc(sub)}</span></div></button>`;
  }).join('')+'</div>';
 
- const bentoGrid=`<div class="mc-bento-grid">
-  <section class="mc-pod spot">
-   <div class="mc-pod-head"><div><h2>01 · 双平台账号与直扫舱</h2><p>网页内直接拉取高清二维码扫码并自动绑定</p></div>${badge(xhsOk||dy?.loggedIn?'账号就绪':'待扫码')}</div>
-   <div class="mc-pod-body">
-    <div class="mc-status-line"><span>小红书执行器</span>${badge(xhsLabel)}</div>
-    <div class="mc-status-line"><span>抖音本机 Edge</span>${badge(dyLabel)}</div>
-    <div id="login-qr" role="status"></div>
-    <div id="douyin-status" role="status"></div>
+ const activePreset=!w.enabled?'paused':w.maxIntervalSeconds>=120?'safe':w.maxIntervalSeconds>0?'balanced':'fast';
+ const readyBar=`<section class="mc-ready-bar spot" aria-label="运行就绪状态">
+  <div class="mc-ready-items">
+   <div class="mc-ready-item">
+    <span class="dot ${xhsOk?'ok':'warn'}"></span>
+    <div class="mc-ready-meta"><small>小红书</small><b>${esc(check?.loggedIn?(check.username||'已登录'):xhsOk?'已绑定':'待扫码')}</b></div>
+    <button type="button" class="mc-mini-btn" data-exec-action="qrcode">扫码</button>
+    <button type="button" class="mc-mini-btn is-ghost" data-exec-action="status">检测</button>
    </div>
-   <div class="mc-pod-actions">
-    <button type="button" class="primary" data-exec-action="qrcode">小红书扫码</button>
-    <button type="button" data-exec-action="status">检查小红书</button>
-    <button type="button" data-douyin-action="open">抖音扫码</button>
-    <button type="button" data-douyin-action="status">检查抖音</button>
+   <div class="mc-ready-item">
+    <span class="dot ${dy?.loggedIn?'ok':'warn'}"></span>
+    <div class="mc-ready-meta"><small>抖音 Edge</small><b>${esc(dy?.loggedIn?(dy.username||'已登录'):'待扫码')}</b></div>
+    <button type="button" class="mc-mini-btn" data-douyin-action="open">扫码</button>
+    <button type="button" class="mc-mini-btn is-ghost" data-douyin-action="status">检测</button>
    </div>
-  </section>
-
-  <section class="mc-pod spot">
-   <div class="mc-pod-head"><div><h2>02 · Clash / DNS 网络自愈舱</h2><p>专治开过代理后二维码报 500、超时或空白</p></div>${badge(netState)}</div>
-   <div class="mc-pod-body">
-    <div id="network-status">${netSummary}</div>
-   </div>
-   <div class="mc-pod-actions">
-    <button type="button" class="primary" data-network-action="repair">一键修复代理与 DNS</button>
-    <button type="button" data-network-action="diagnose">重新体检</button>
-   </div>
-  </section>
-
-  <section class="mc-pod spot">
-   <div class="mc-pod-head"><div><h2>03 · 运行模式与 AI 引擎舱</h2><p>${esc(paceText)} · 账号：${esc(name(w.accountId))}</p></div>${badge(w.enabled?'自动运行中':'已暂停')}</div>
-   <div class="mc-pod-body">
-    <div class="mc-status-line"><span>AI 模型 (${esc(s.model||'未设置')})</span>${badge(s.hasKey&&s.model?'已配置':'待配置')}</div>
-    <div class="mc-mode-pills">
-     <button type="button" class="mc-mode-pill" data-apply-preset="safe" title="本机0费用采集 · 60-150s间隔 · 09-22点活跃">🛡️ 安全养号</button>
-     <button type="button" class="mc-mode-pill" data-apply-preset="balanced" title="自动通道 · 30-75s间隔 · 08-23点活跃">⚡ 高效获客</button>
-     <button type="button" class="mc-mode-pill" data-apply-preset="fast" title="0等待立即发送 · 全天运行">🚀 极速联调</button>
+   <div class="mc-ready-item">
+    <span class="dot ${w.enabled?'ok':'warn'}"></span>
+    <div class="mc-ready-meta"><small>发布节奏</small><b>${esc(paceText)}</b></div>
+    <div class="mc-seg-group" role="group" aria-label="运行模式">
+     <button type="button" class="mc-seg ${activePreset==='safe'?'is-on':''}" data-apply-preset="safe" title="60-150s 拟人间隔">养号</button>
+     <button type="button" class="mc-seg ${activePreset==='balanced'?'is-on':''}" data-apply-preset="balanced" title="30-75s 高效间隔">高效</button>
+     <button type="button" class="mc-seg ${activePreset==='fast'?'is-on':''}" data-apply-preset="fast" title="0等待立即发送">极速</button>
     </div>
    </div>
-   <div class="mc-pod-actions">
-    <button type="button" class="primary" data-workflow-run>立即处理队列</button>
-    <button type="button" data-page="ai">配置 AI 密钥 →</button>
-    <button type="button" data-page="automation">高级策略</button>
+   <div class="mc-ready-item">
+    <span class="dot ${net?.ok===false?'warn':'ok'}"></span>
+    <div class="mc-ready-meta"><small>网络与防撞</small><b>${esc(netState)} · ${protectedTotal} 项</b></div>
+    <button type="button" class="mc-mini-btn is-ghost" data-network-action="diagnose">体检</button>
+    <button type="button" class="mc-mini-btn is-ghost" data-workflow-run>跑队列</button>
    </div>
-  </section>
-
-  <section class="mc-pod spot">
-   <div class="mc-pod-head"><div><h2>04 · 追问群提醒与防撞白名单</h2><p>客户回问秒推企微/飞书/钉钉 · 四重防撞锁</p></div>${badge('四重防撞已开启')}</div>
-   <div class="mc-pod-body">
-    <div class="mc-status-line"><span>客户追问提醒</span>${badge(nf.effectiveWebhookUrl?'群机器人+桌面':nf.desktopNotify!==false?'桌面弹窗已开':'未开启')}</div>
-    <div class="mc-status-line"><span>团队防撞保护</span><small>团队号 ${teamAccCount} · 跨机锁 ${lockedCount} 人</small></div>
-   </div>
-   <div class="mc-pod-actions">
-    <button type="button" class="primary" data-run-monitor>立即读新回复</button>
-    <button type="button" data-test-webhook>测试群提醒</button>
-    <button type="button" data-page="${master?'team':'accounts'}">${master?'白名单与团队 →':'防撞白名单 →'}</button>
-   </div>
-  </section>
- </div>`;
+  </div>
+  <div class="mc-drawer">
+   <div id="login-qr" role="status"></div>
+   <div id="douyin-status" role="status"></div>
+   <div id="network-status" style="display:none">${netSummary}</div>
+  </div>
+ </section>`;
 
  const quickGoals=[
   ['日语零基础报班','寻找想报日语零基础入门网课或发音纠音班的准学员，排除求免费资料和同行'],
@@ -553,8 +531,8 @@ function masterConsolePage(){
   ['JLPT 考级冲刺','寻找备考 JLPT N3/N2/N1 想报冲刺班或保过督学课的考生'],
   ['赴日留学 / 考研','寻找咨询赴日留学 EJU 日语或考研日语 203 培训课程的学生及家长']
  ];
- const quickLauncher=`<section class="panel spot">
-  <div class="panel-head"><div><h2>⚡ 快速发起 AI 找客任务</h2><p>输入找客目标或点选高频场景，AI 自动规划高转化搜索词并采集筛选评论区真实买方</p></div><button type="button" class="link" data-page="collect">高级漏斗与图表 →</button></div>
+ const quickLauncher=`<section class="panel spot mc-panel">
+  <div class="panel-head"><div><h2>发起 AI 找客任务</h2><p>输入找客目标或点选快捷场景，自动采集并筛选评论区真实买方</p></div><button type="button" class="link" data-page="collect">全部任务 →</button></div>
   <form id="campaign-goal" class="composer">
    <input id="campaign-goal-text" name="goal" required maxlength="2000" placeholder="描述你想找的客户，如：寻找正在咨询日语一对一网课、比价或避雷的真实买方…" value="${esc(goalText)}">
    <div class="composer-foot">
@@ -565,25 +543,15 @@ function masterConsolePage(){
   <div id="campaign-preview">${campaignPreview?planPreview(campaignPreview):''}</div>
  </section>`;
 
- const recentCampaigns=`<section class="panel spot">
-  <div class="panel-head"><div><h2>最近任务</h2><p>实时采集、AI 判客与评论核验进度</p></div><div class="form-actions"><button type="button" data-page="collect">全部任务 (${jobs.length}) →</button></div></div>
-  ${productTable(['任务关键词 / 目标','状态','已核验 / 目标','操作'],jobs.slice().sort((a,b)=>String(b.createdAt||'').localeCompare(String(a.createdAt||''))).slice(0,6).map(j=>`<tr><td><b>${esc(j.keyword)}</b><p class="text-preview">${esc(j.goal)}</p></td><td><span class="state-chip ${j.status==='目标已完成'?'state-success':j.paused?'state-warning':'state-neutral'}">${esc(j.status)}</span></td><td class="cell-mono"><strong>${j.verified??0}</strong> / ${j.targetCount||'不限'}</td><td><div class="record-row-actions"><button type="button" data-campaign-toggle="${esc(j.id)}" data-paused="${!j.paused}">${j.paused?'继续':'暂停'}</button><button type="button" data-campaign-review="${esc(j.id)}">评论</button><button type="button" data-campaign-customers="${esc(j.id)}">客户</button></div></td></tr>`))}
+ const recentCampaigns=`<section class="panel spot mc-panel">
+  <div class="panel-head"><div><h2>最近任务</h2><p>实时采集、AI 判客与评论核验进度</p></div><div class="form-actions"><button type="button" data-page="collect">全部 (${jobs.length}) →</button></div></div>
+  ${productTable(['关键词 / 目标','状态','进度','操作'],jobs.slice().sort((a,b)=>String(b.createdAt||'').localeCompare(String(a.createdAt||''))).slice(0,5).map(j=>`<tr><td><b>${esc(j.keyword)}</b><p class="text-preview">${esc(j.goal)}</p></td><td><span class="state-chip ${j.status==='目标已完成'?'state-success':j.paused?'state-warning':'state-neutral'}">${esc(j.status)}</span></td><td class="cell-mono"><strong>${j.verified??0}</strong> / ${j.targetCount||'不限'}</td><td><div class="record-row-actions"><button type="button" data-campaign-toggle="${esc(j.id)}" data-paused="${!j.paused}">${j.paused?'继续':'暂停'}</button><button type="button" data-campaign-review="${esc(j.id)}">评论</button><button type="button" data-campaign-customers="${esc(j.id)}">客户</button></div></td></tr>`))}
  </section>`;
 
- const hotPostsMini=`<section class="panel spot">
-  <div class="panel-head"><div><h2>🔥 高转化热帖持续蹲守池（${hp.length} 篇）</h2><p>自动纳入产出买方或追问的爆款帖，定时刷最新评论抢首评；支持手动粘贴小红书/抖音链接</p></div><div class="form-actions"><button type="button" class="primary" data-hot-poll-all>立即刷全部热帖</button><button type="button" data-page="hotposts">蹲守策略 →</button></div></div>
-  <form id="hot-post-pin-form" class="row" style="margin-bottom:12px">
-   <input name="url" required placeholder="粘贴小红书笔记链接（含 xsec_token）或抖音视频链接/ID…">
-   <input name="title" placeholder="备注标题（可选）" style="max-width:180px">
-   <button>＋ 加入蹲守</button>
-  </form>
-  ${productTable(['爆帖标题 / 平台','买方 / 追问产出','最近刷新','操作'],hp.slice(0,5).map(p=>`<tr><td><b>${esc(p.title)}</b> ${p.pinned?badge('置顶'):''}<br><small>${badge(p.platform==='douyin'?'抖音':'小红书')} · 累计 ${p.totalComments||0} 评</small></td><td class="cell-mono"><b>${p.buyerCount||0}</b> 买方 / <b>${p.replyCount||0}</b> 追问</td><td><small>${p.lastPolledAt?time(p.lastPolledAt)+' (+'+(p.lastNewLeads||0)+')':'待刷新'}</small></td><td><div class="record-row-actions"><button type="button" data-hot-poll="${esc(p.feedId)}">刷最新评论</button><a class="source-link" href="${esc(p.url)}" target="_blank" rel="noopener">原帖 ↗</a></div></td></tr>`))}
- </section>`;
-
- const feedbackRows=(state.feedback||[]).filter(x=>(x.replies||[]).length>0).slice(0,5);
- const inboxCard=`<section class="panel spot">
-  <div class="panel-head"><div><h2>💬 客户新追问与互动收件箱</h2><p>发现客户在评论下回问自动置顶，点击档案直接跟进转化</p></div><div class="form-actions"><button type="button" class="primary" data-run-monitor>读取新回复</button><button type="button" data-page="feedback">收件箱 (${pending.length}) →</button></div></div>
-  ${pending.length?pending.slice(0,5).map(t=>`<article class="followup-card"><div class="row"><b>${esc(t.reason||'收到客户新回复')}</b>${badge('待跟进')}<small style="margin-left:auto">${esc(name(t.accountId))}</small></div><p class="text-preview">${esc(t.content||'客户已回复，请尽快跟进')}</p><form class="feedback-done row" data-id="${esc(t.id)}"><input name="note" placeholder="记录沟通结果或微信号…"><button class="primary">完成待办</button><button type="button" data-customer="${esc(t.userId)}">客户档案 →</button></form></article>`).join(''):(feedbackRows.length?feedbackRows.map(x=>{const last=(x.replies||[]).at(-1);return `<div class="action-line"><div><b>${esc(x.targetName||'客户')}</b>：${esc(last?.content||x.content||'')} <small>${time(last?.at||x.lastReadAt)}</small></div><button type="button" data-page="feedback">查看对话 →</button></div>`;}).join(''):'<div class="empty-state"><b>暂无待处理的客户追问</b><small>系统每 10 分钟自动巡检已发评论下的新回复，有追问将立刻弹窗并推送到群</small></div>')}
+ const feedbackRows=(state.feedback||[]).filter(x=>(x.replies||[]).length>0).slice(0,4);
+ const inboxCard=`<section class="panel spot mc-panel">
+  <div class="panel-head"><div><h2>客户新追问</h2><p>评论下收到新回复自动置顶提醒</p></div><div class="form-actions"><button type="button" data-run-monitor>读新回复</button><button type="button" class="link" data-page="feedback">收件箱 (${pending.length}) →</button></div></div>
+  ${pending.length?pending.slice(0,4).map(t=>`<article class="followup-card"><div class="row"><b>${esc(t.reason||'收到客户新回复')}</b>${badge('待跟进')}<small style="margin-left:auto">${esc(name(t.accountId))}</small></div><p class="text-preview">${esc(t.content||'客户已回复，请尽快跟进')}</p><form class="feedback-done row" data-id="${esc(t.id)}"><input name="note" placeholder="记录沟通结果或微信号…"><button class="primary">完成</button><button type="button" data-customer="${esc(t.userId)}">档案</button></form></article>`).join(''):(feedbackRows.length?feedbackRows.map(x=>{const last=(x.replies||[]).at(-1);return `<div class="action-line"><div><b>${esc(x.targetName||'客户')}</b>：${esc(last?.content||x.content||'')} <small>${time(last?.at||x.lastReadAt)}</small></div><button type="button" data-page="feedback">查看 →</button></div>`;}).join(''):'<div class="empty-state"><b>暂无待处理的客户追问</b><small>系统自动巡检已发评论下的新回复，有追问将立刻弹窗提醒</small></div>')}
  </section>`;
 
  const logRate=Number(hub.totals?.logUploadRate??state.logShipping?.successRate??100);
@@ -598,19 +566,30 @@ function masterConsolePage(){
   logUploadRate:Number(state.logShipping?.successRate??100),
   errors24h:0
  }];
- const teamAndLogsCard=master?`<section class="panel spot">
-  <div class="panel-head"><div><h2>🖥️ 团队在线设备与实时日志监控</h2><p>全团队日志完整性 <b>${logRate}%（零漏传）</b> · 精确字节偏移提交 + 轮转无缝续读</p></div><div class="form-actions"><button type="button" data-upload-diagnostics>上传诊断包</button><button type="button" class="primary" data-page="team">团队与日志中心 →</button></div></div>
-  <div class="mc-device-grid">
-   ${displayDevs.slice(0,6).map(d=>`<div class="mc-device-row"><div><b>${esc(d.deviceName||d.hostname||d.deviceId)}</b> <small>${d.hostname?esc(d.hostname)+' · ':''}${d.receivedAt?time(d.receivedAt):'刚刚'}</small></div><div class="mc-device-meta">${badge(d.online?'在线':'离线')}${badge('日志完整 '+(d.logUploadRate??100)+'%')}${badge(d.xhs?.loggedIn?'小红书已登':'小红书未登')}${badge(d.douyin?.loggedIn?'抖音已登':'抖音未登')}${d.errors24h?`<span class="state-chip state-danger">24h错误 ${d.errors24h}</span>`:''}</div></div>`).join('')}
+ let savedMcTab='';try{savedMcTab=sessionStorage.getItem?.('lead-mc-subtab')||'';}catch{}
+ const mcSubTab=savedMcTab||(master?'team':'hotposts');
+ const hotTabBody=`<form id="hot-post-pin-form" class="row" style="margin-bottom:10px">
+   <input name="url" required placeholder="粘贴小红书笔记链接或抖音视频链接加入蹲守…">
+   <button>加入蹲守</button>
+  </form>
+  ${hp.length?hp.slice(0,4).map(p=>`<div class="mc-compact-row"><div class="mc-compact-main"><b>${esc(p.title)}</b><small>${p.platform==='douyin'?'抖音':'小红书'} · ${p.buyerCount||0} 买方 / ${p.replyCount||0} 追问 · ${p.lastPolledAt?time(p.lastPolledAt):'待刷新'}</small></div><div class="mc-compact-ops"><button type="button" class="mc-mini-btn" data-hot-poll="${esc(p.feedId)}">刷新</button><a class="source-link" href="${esc(p.url)}" target="_blank" rel="noopener">原帖 ↗</a></div></div>`).join(''):'<div class="empty-state"><b>暂无蹲守热帖</b><small>粘贴爆款帖链接，定时刷最新评论抢首评</small></div>'}`;
+ const teamTabBody=master?`<div class="mc-device-grid">
+   ${displayDevs.slice(0,4).map(d=>`<div class="mc-device-row"><div><span class="online-pulse ${d.online?'is-on':''}"></span><b>${esc(d.deviceName||d.hostname||d.deviceId)}</b></div><div class="mc-device-meta">${badge(d.xhs?.loggedIn?'小红书在线':'小红书未登')}${badge(d.douyin?.loggedIn?'抖音在线':'抖音未登')}${d.errors24h?`<span class="state-chip state-danger">${d.errors24h} 错误</span>`:''}</div></div>`).join('')}
   </div>
-  <div class="subsection-heading" style="display:flex;align-items:center;justify-content:space-between;margin-top:10px"><h3>实时运行日志流（最新 ${(hub.recentLogs||[]).length} 条）</h3><button type="button" class="link" data-page="team">按错误/设备筛选 →</button></div>
-  ${renderLogRows(hub.recentLogs||[],14,true)}
- </section>`:`<section class="panel spot">
-  <div class="panel-head"><div><h2>⏳ 本机待发与最新评论核验</h2><p>实时跟进本机已生成草稿与平台回读核验进度</p></div><div class="form-actions"><button type="button" data-page="executor">待发队列 (${pendingExecs}) →</button><button type="button" class="primary" data-page="deliveries">发布记录 →</button></div></div>
-  ${productTable(['目标客户','回复正文','状态'],xs.slice(-6).reverse().map(x=>{const l=(state.leads||[]).find(l=>l.id===x.leadId)||{};return `<tr><td><b>${esc(l.name||'客户')}</b></td><td><p class="text-preview">${esc(x.content||'')}</p></td><td>${badge(executionResult(x))}</td></tr>`;}))}
+  <div style="margin-top:10px">${renderLogRows(hub.recentLogs||[],6,true)}</div>`:`${productTable(['目标客户','回复正文','状态'],xs.slice(-5).reverse().map(x=>{const l=(state.leads||[]).find(l=>l.id===x.leadId)||{};return `<tr><td><b>${esc(l.name||'客户')}</b></td><td><p class="text-preview">${esc(x.content||'')}</p></td><td>${badge(executionResult(x))}</td></tr>`;}))}`;
+
+ const rightMonitorCard=`<section class="panel spot mc-panel">
+  <div class="panel-head">
+   <div class="mc-seg-group" role="tablist">
+    <button type="button" class="mc-seg ${mcSubTab==='team'?'is-on':''}" data-mc-subtab="team">${master?`设备与日志 (${onlineDevs}/${totalDevs})`:`最新发评 (${xs.length})`}</button>
+    <button type="button" class="mc-seg ${mcSubTab==='hotposts'?'is-on':''}" data-mc-subtab="hotposts">热帖蹲守 (${hp.length})</button>
+   </div>
+   <div class="form-actions">${mcSubTab==='hotposts'?'<button type="button" class="link" data-page="hotposts">管理热帖 →</button>':`<button type="button" class="link" data-page="${master?'team':'deliveries'}">${master?'日志中心 →':'全部记录 →'}</button>`}</div>
+  </div>
+  ${mcSubTab==='hotposts'?hotTabBody:teamTabBody}
  </section>`;
 
- return title(master?'一体化总控台':'运营工作台',master?'单页打通扫码登录、Clash网络自愈、AI找客、热帖蹲守、客户追问提醒与全团队设备日志监控':'单页打通扫码登录、Clash网络自愈、AI找客、热帖蹲守与客户追问跟进')+heroRibbon+bentoGrid+`<div class="mc-ops-deck"><div class="mc-ops-col">${quickLauncher}${recentCampaigns}${hotPostsMini}</div><div class="mc-ops-col">${inboxCard}${teamAndLogsCard}</div></div>`;
+ return title(master?'总控台':'工作台','简洁高效的一体化找客、跟进与设备监控工作台')+readyBar+heroRibbon+`<div class="mc-ops-deck"><div class="mc-ops-col">${quickLauncher}${recentCampaigns}</div><div class="mc-ops-col">${inboxCard}${rightMonitorCard}</div></div>`;
 }
 
 function teamWorkspace(){
@@ -642,7 +621,7 @@ function teamWorkspace(){
  const hero='<div class="mc-hero-ribbon">'+kpis.map(([k,v,sub,c])=>`<div class="mc-kpi-card spot" style="--mc-accent:${c}"><div class="mc-kpi-head"><span>${k}</span></div><strong class="mc-kpi-val">${esc(v)}</strong><div class="mc-kpi-sub"><span>${esc(sub)}</span></div></div>`).join('')+'</div>';
 
  const devTable=`<section class="panel spot">
-  <div class="panel-head"><div><h2>🖥️ 团队运营电脑健康与产出矩阵</h2><p>汇总所有接入电脑的小红书/抖音登录状态、日志完整性校验、Clash/DNS 网络体检与业务产出</p></div><div class="form-actions"><button type="button" class="primary" data-flush-all-sync>立即同步本机数据与日志</button><button type="button" data-upload-diagnostics>上传本机诊断包</button>${devs.some(d=>!d.online)?'<button type="button" data-prune-offline-devices>清理离线设备</button>':''}</div></div>
+  <div class="panel-head"><div><h2>团队运营电脑与产出矩阵</h2><p>汇总所有接入电脑的小红书/抖音登录状态、日志完整性校验、网络体检与业务产出</p></div><div class="form-actions"><button type="button" class="primary" data-flush-all-sync>立即同步本机数据与日志</button><button type="button" data-upload-diagnostics>上传本机诊断包</button>${devs.some(d=>!d.online)?'<button type="button" data-prune-offline-devices>清理离线设备</button>':''}</div></div>
   <div class="record-table-scroll">${productTable(['设备 / 心跳','日志完整度','双平台账号','网络体检','累计产出','24h 异常'],(devs.length?devs:[{
    deviceId:'local',deviceName:state.reporting?.deviceName||'本机总控工作站',hostname:'本机',version:state.version||'',online:true,receivedAt:new Date().toISOString(),
    logUploadRate:Number(state.logShipping?.successRate??100),logs24h:(hub.recentLogs||[]).length,
@@ -660,7 +639,7 @@ function teamWorkspace(){
 
  const sharedAndJoin=`<div class="split">
   <section class="panel spot">
-   <div class="panel-head"><div><h2>🛡️ 全团队统一下发配置（防撞白名单 · 同行词 · 追问群机器人）</h2><p>在此保存后，本机立即生效，团队所有电脑每次心跳/上报时自动拉取同步，无需逐台电脑配置</p></div>${badge('全局广播')}</div>
+   <div class="panel-head"><div><h2>全团队统一下发配置</h2><p>防撞白名单、同行词与追问群机器人，保存后所有分机自动拉取同步</p></div>${badge('全局广播')}</div>
    <form id="hub-shared-form">
     <div class="form-grid">
      <label>团队自有账号白名单（昵称或 ID，防误评自己人、楼中楼见到队友已评自动避让）
@@ -1063,7 +1042,12 @@ document.addEventListener('click',async e=>{
    toast('已复制队友电脑 client.json 接入配置，粘贴到队友电脑 deployment/client.json 即可');
    return;
   }
-  if(b.hasAttribute('data-prune-offline-devices')){
+  if(b.dataset.mcSubtab){
+  try{sessionStorage.setItem?.('lead-mc-subtab',b.dataset.mcSubtab);}catch{}
+  render();
+  return;
+ }
+ if(b.hasAttribute('data-prune-offline-devices')){
   b.disabled=true;
   try{
    const r=await api('hub/prune-offline',{});

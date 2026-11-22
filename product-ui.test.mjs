@@ -36,14 +36,14 @@ test('所有新主页面在空数据下可渲染，保留主要表单入口',asy
  for(const [page,expected] of Object.entries(expectations)){vm.runInContext(`page='${page}';render();`,context);const html=el('#content').innerHTML;assert.ok(html.includes(expected),page+' missing '+expected);assert.ok(!html.includes('NaN'),page+' has invalid number');}
  vm.runInContext(`page='overview';render();`,context);
  const masterHtml=el('#content').innerHTML;
- for(const item of ['双平台账号与直扫舱','Clash / DNS 网络自愈舱','运行模式与 AI 引擎舱','追问群提醒与防撞白名单','高转化热帖持续蹲守池','团队在线设备与实时日志监控']){
+ for(const item of ['mc-ready-bar','mc-kpi-4','发起 AI 找客任务','最近任务','客户新追问','设备与日志','热帖蹲守']){
   assert.ok(masterHtml.includes(item),'overview missing '+item);
  }
  // 员工分机模式：严格隐藏团队设备监控、全团队配置广播与接入密钥
  vm.runInContext(`state={...fixture,hub:{enabled:false,isMaster:false,role:'client'}};page='overview';render();`,context);
  const clientOverview=el('#content').innerHTML;
- assert.ok(clientOverview.includes('运营工作台'));
- assert.ok(!clientOverview.includes('团队在线设备与实时日志监控'));
+ assert.ok(clientOverview.includes('工作台'));
+ assert.ok(!clientOverview.includes('设备与日志'));
  assert.ok(!el('#nav').innerHTML.includes('团队与日志'));
  vm.runInContext(`page='team';render();`,context);
  const clientTeam=el('#content').innerHTML;
