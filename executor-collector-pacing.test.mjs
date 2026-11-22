@@ -227,7 +227,7 @@ test('抖音与小红书双平台自动评论、抖音回读核验、回复回�
    const rows=[
     {id:'dy-our-reply-1',comment_id:'dy-our-reply-1',content:'找到了！之前挑花眼了，后来跟了一位专门带零基础的老师，节奏挺稳的。',create_time:Math.floor(Date.parse(now())/1000),parentId:'c-parent-1',target_comment_id:'c-parent-1',user_info:{user_id:'dy-uid-99',nickname:'抖音号'}}
    ];
-   if(dyThreadCalls>=3)rows.push({id:'dy-customer-followup',comment_id:'dy-customer-followup',content:'姐妹是哪位老师呀？怎么收费',create_time:Math.floor(Date.parse(now())/1000)+5,parentId:'c-parent-1',target_comment_id:'dy-our-reply-1',user_info:{user_id:'buyer-dy',nickname:'抖音买方'}});
+   if(dyThreadCalls>=2)rows.push({id:'dy-customer-followup',comment_id:'dy-customer-followup',content:'姐妹是哪位老师呀？怎么收费',create_time:Math.floor(Date.parse(now())/1000)+5,parentId:'c-parent-1',target_comment_id:'dy-our-reply-1',user_info:{user_id:'buyer-dy',nickname:'抖音买方'}});
    return rows;
   }
  };

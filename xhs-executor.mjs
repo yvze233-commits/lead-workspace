@@ -792,10 +792,12 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
      throw Object.assign(Error('小红书笔记详情页未完整加载（可能 xsec_token 已失效，请先重新采集刷新）'), {definitelyUnsent: true});
     }
 
-    // 若为二级回复：在评论区定位目标评论并点击「回复」按钮
+    // 若为二级回复：在评论区定位目标评论并点击「回复」按钮（最多滚动 18 屏，触底提前结束）
     if (commentId) {
      let clickedReply = false;
-     for (let attempt = 0; attempt < 8 && !clickedReply; attempt++) {
+     let stuckCount = 0;
+     let lastScrollTop = -1;
+     for (let attempt = 0; attempt < 18 && !clickedReply; attempt++) {
       const locate = await cdp.send('Runtime.evaluate', {
        expression: `(() => {
         const cid = ${JSON.stringify(String(commentId))};
@@ -804,8 +806,10 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
          || document.querySelector('[data-comment-id="' + cid + '"]');
         if (!item) {
          const scroller = document.querySelector('.note-scroller, .comments-container, .interaction-container') || document.scrollingElement;
-         if (scroller) scroller.scrollTop += 600;
-         return { found: false };
+         const prev = scroller ? scroller.scrollTop : 0;
+         if (scroller) scroller.scrollTop += 750;
+         const next = scroller ? scroller.scrollTop : 0;
+         return { found: false, prev, next };
         }
         item.scrollIntoView({ behavior: 'instant', block: 'center' });
         const replyBtn = item.querySelector('.reply.icon-container, .reply, [class*="reply-btn"]')
@@ -825,7 +829,15 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
        await new Promise(r => setTimeout(r, 700));
        break;
       }
-      await new Promise(r => setTimeout(r, 650));
+      if (loc && !loc.found) {
+       if (loc.next === loc.prev && loc.next === lastScrollTop) {
+        if (++stuckCount >= 2) break;
+       } else {
+        stuckCount = 0;
+        lastScrollTop = loc.next;
+       }
+      }
+      await new Promise(r => setTimeout(r, 500));
      }
      if (!clickedReply) {
       throw Object.assign(Error('无法找到目标评论或回复按钮（commentId: ' + commentId + '）'), {definitelyUnsent: true});
