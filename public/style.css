@@ -3450,3 +3450,177 @@ input:focus, textarea:focus, select:focus {
  .holo-card, .magnet-btn { transform: none !important; }
  .shiny-text, .star-btn::before, .panel.spot::before { animation: none !important; }
 }
+
+/* ==========================================================================
+   初音未来（Hatsune Miku）全息彩虹折射指挥舱（Holo Card 专属皮肤）
+   ========================================================================== */
+
+.aurora-hero.miku-holo {
+ background: #07101f;
+ border: 1px solid rgba(57, 197, 187, 0.38);
+ box-shadow:
+  0 26px 64px -22px rgba(7, 16, 31, 0.65),
+  0 0 0 1px rgba(57, 197, 187, 0.16) inset,
+  0 0 36px -12px rgba(57, 197, 187, 0.28);
+ transform: perspective(1200px) rotateX(calc(var(--rx, 0deg) * 0.32)) rotateY(calc(var(--ry, 0deg) * 0.32));
+}
+.aurora-hero.miku-holo:hover {
+ transform: perspective(1200px) rotateX(calc(var(--rx, 0deg) * 0.32)) rotateY(calc(var(--ry, 0deg) * 0.32)) translateY(-2px);
+ border-color: rgba(57, 197, 187, 0.68);
+ box-shadow:
+  0 30px 72px -20px rgba(7, 16, 31, 0.72),
+  0 0 44px -10px rgba(57, 197, 187, 0.38),
+  0 0 28px -12px rgba(225, 40, 133, 0.26);
+}
+.aurora-hero.miku-holo::after {
+ background: conic-gradient(
+  from var(--beam-angle),
+  transparent 0deg,
+  transparent 235deg,
+  rgba(57, 197, 187, 0.85) 285deg,
+  rgba(56, 189, 248, 0.85) 312deg,
+  rgba(225, 40, 133, 0.82) 338deg,
+  rgba(167, 243, 208, 0.88) 354deg,
+  transparent 360deg
+ );
+ opacity: 0.88;
+}
+
+/* 初音未来插画底层 + 左侧护眼深色渐变遮罩 */
+.miku-art {
+ position: absolute;
+ inset: 0;
+ z-index: 0;
+ pointer-events: none;
+ background-image:
+  linear-gradient(
+   96deg,
+   rgba(6, 13, 26, 0.90) 0%,
+   rgba(7, 17, 32, 0.76) 44%,
+   rgba(7, 17, 32, 0.28) 70%,
+   rgba(7, 17, 32, 0.06) 100%
+  ),
+  linear-gradient(
+   180deg,
+   rgba(6, 13, 26, 0.26) 0%,
+   transparent 36%,
+   rgba(6, 13, 26, 0.62) 100%
+  ),
+  url('/miku-hero.png');
+ background-size: cover, cover, cover;
+ background-position: center, center, right 22%;
+ transition: transform 0.35s var(--ease-out);
+}
+.aurora-hero.miku-holo:hover .miku-art {
+ transform: scale(1.025);
+}
+
+/* 全息彩虹折射箔层（React Bits Holo Card 精髓：color-dodge 彩虹棱镜 + 微细全息光栅） */
+.miku-foil {
+ z-index: 2 !important;
+ opacity: calc(0.14 + var(--holo-op, 0) * 0.48) !important;
+ background-image:
+  repeating-linear-gradient(
+   130deg,
+   rgba(255, 255, 255, 0.11) 0px,
+   rgba(255, 255, 255, 0.11) 1px,
+   transparent 1px,
+   transparent 6px
+  ),
+  linear-gradient(
+   115deg,
+   transparent 10%,
+   rgba(57, 197, 187, 0.95) 24%,
+   rgba(56, 189, 248, 0.92) 36%,
+   rgba(168, 85, 247, 0.90) 48%,
+   rgba(225, 40, 133, 0.92) 60%,
+   rgba(253, 224, 71, 0.85) 72%,
+   rgba(57, 197, 187, 0.95) 84%,
+   transparent 94%
+  ) !important;
+ background-size: 100% 100%, 260% 260% !important;
+ background-position: 0 0, var(--bg-x, 50%) var(--bg-y, 50%) !important;
+ mix-blend-mode: color-dodge !important;
+ filter: saturate(1.45) contrast(1.1) !important;
+}
+.miku-glare {
+ z-index: 2 !important;
+ opacity: calc(var(--holo-op, 0) * 0.82) !important;
+ background: radial-gradient(
+  340px circle at var(--px, 50%) var(--py, 50%),
+  rgba(255, 255, 255, 0.34) 0%,
+  rgba(57, 197, 187, 0.22) 28%,
+  rgba(225, 40, 133, 0.10) 52%,
+  transparent 74%
+ ) !important;
+ mix-blend-mode: screen !important;
+}
+
+/* 初音主题配色细节点缀（葱绿 × 霓虹洋红） */
+.miku-holo .aurora-mesh i:first-child {
+ background: radial-gradient(circle, rgba(57, 197, 187, 0.58) 0%, transparent 72%);
+}
+.miku-holo .aurora-mesh i:last-child {
+ background: radial-gradient(circle, rgba(225, 40, 133, 0.45) 0%, rgba(57, 197, 187, 0.35) 55%, transparent 76%);
+}
+.miku-holo .aurora-title,
+.miku-holo .aurora-composer {
+ max-width: 72%;
+}
+.miku-holo .aurora-title h2.shiny-text {
+ background: linear-gradient(
+  110deg,
+  #ccfbf1 0%,
+  #5eead4 32%,
+  #ffffff 48%,
+  #f9a8d4 62%,
+  #99f6e4 100%
+ ) !important;
+ background-size: 260% 100% !important;
+ -webkit-background-clip: text !important;
+ background-clip: text !important;
+}
+.miku-holo .aurora-input-wrap {
+ background: rgba(7, 16, 31, 0.62);
+ border-color: rgba(57, 197, 187, 0.34);
+}
+.miku-holo .aurora-input-wrap:focus-within {
+ background: rgba(7, 16, 31, 0.78);
+ border-color: #39c5bb;
+ box-shadow: 0 0 0 4px rgba(57, 197, 187, 0.24);
+}
+.miku-holo .aurora-search-ico { color: #5eead4; }
+.miku-holo .aurora-go {
+ background: linear-gradient(135deg, #0d9488 0%, #39c5bb 48%, #0284c7 100%) !important;
+ box-shadow: 0 8px 22px -6px rgba(57, 197, 187, 0.58), inset 0 1px 0 rgba(255, 255, 255, 0.35) !important;
+}
+.miku-holo .aurora-chip {
+ background: rgba(7, 16, 31, 0.56) !important;
+ border-color: rgba(57, 197, 187, 0.28) !important;
+ color: #ccfbf1 !important;
+}
+.miku-holo .aurora-chip:hover {
+ background: rgba(57, 197, 187, 0.28) !important;
+ border-color: #39c5bb !important;
+ color: #ffffff !important;
+}
+.miku-holo .mc-ready-bar {
+ background: rgba(7, 16, 31, 0.66);
+ border-color: rgba(57, 197, 187, 0.22);
+ backdrop-filter: blur(14px);
+}
+.miku-holo .mc-seg.is-on {
+ background: linear-gradient(135deg, #0d9488, #39c5bb);
+ color: #042f2e;
+ font-weight: 700;
+ box-shadow: 0 2px 10px rgba(57, 197, 187, 0.45);
+}
+.miku-holo .aurora-eyebrow {
+ background: rgba(7, 16, 31, 0.58);
+ border-color: rgba(57, 197, 187, 0.32);
+ color: #ccfbf1;
+}
+@media (max-width: 860px) {
+ .miku-holo .aurora-title,
+ .miku-holo .aurora-composer { max-width: 100%; }
+}

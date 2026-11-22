@@ -587,7 +587,10 @@ function masterConsolePage(){
   ['赴日留学 / 考研','寻找咨询赴日留学 EJU 日语或考研日语 203 培训课程的学生及家长']
  ];
  const heroPillText=master?`主控指挥舱 · ${onlineDevs}/${totalDevs} 台设备在线`:(state.reporting?.enabled&&state.reporting?.url?'已连接团队主控机 · 换局域网自动重连':'独立运营工作台 · 双平台持久化引擎');
- const auroraHero=`<section class="aurora-hero spot beam-card">
+ const auroraHero=`<section class="aurora-hero miku-holo holo-card spot beam-card">
+  <span class="miku-art" aria-hidden="true"></span>
+  <span class="holo-foil miku-foil" aria-hidden="true"></span>
+  <span class="holo-glare miku-glare" aria-hidden="true"></span>
   <div class="aurora-mesh" aria-hidden="true"><i></i><i></i></div>
   <div class="aurora-head">
    <div class="aurora-eyebrow"><span class="live-dot"></span><span>${esc(heroPillText)}</span></div>
