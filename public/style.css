@@ -3273,7 +3273,7 @@ input:focus, textarea:focus, select:focus {
   0 18px 40px -14px rgba(79, 70, 229, 0.28),
   0 4px 14px -4px rgba(15, 23, 42, 0.08);
 }
-.holo-card > *:not(.holo-foil):not(.holo-glare):not(.bento-wave) {
+.holo-card > *:not(.holo-foil):not(.holo-glare):not(.bento-wave):not(.miku-art) {
  position: relative;
  z-index: 3;
 }
@@ -3488,27 +3488,30 @@ input:focus, textarea:focus, select:focus {
 
 /* 初音未来插画底层 + 左侧护眼深色渐变遮罩 */
 .miku-art {
- position: absolute;
- inset: 0;
- z-index: 0;
+ display: block !important;
+ position: absolute !important;
+ inset: 0 !important;
+ width: 100%;
+ height: 100%;
+ z-index: 0 !important;
  pointer-events: none;
  background-image:
   linear-gradient(
    96deg,
-   rgba(6, 13, 26, 0.90) 0%,
-   rgba(7, 17, 32, 0.76) 44%,
-   rgba(7, 17, 32, 0.28) 70%,
-   rgba(7, 17, 32, 0.06) 100%
+   rgba(6, 13, 26, 0.88) 0%,
+   rgba(7, 17, 32, 0.72) 42%,
+   rgba(7, 17, 32, 0.20) 68%,
+   rgba(7, 17, 32, 0.04) 100%
   ),
   linear-gradient(
    180deg,
-   rgba(6, 13, 26, 0.26) 0%,
+   rgba(6, 13, 26, 0.22) 0%,
    transparent 36%,
-   rgba(6, 13, 26, 0.62) 100%
+   rgba(6, 13, 26, 0.56) 100%
   ),
   url('/miku-hero.png');
  background-size: cover, cover, cover;
- background-position: center, center, right 22%;
+ background-position: center, center, right 18%;
  transition: transform 0.35s var(--ease-out);
 }
 .aurora-hero.miku-holo:hover .miku-art {
@@ -3518,34 +3521,34 @@ input:focus, textarea:focus, select:focus {
 /* 全息彩虹折射箔层（React Bits Holo Card 精髓：color-dodge 彩虹棱镜 + 微细全息光栅） */
 .miku-foil {
  z-index: 2 !important;
- opacity: calc(0.14 + var(--holo-op, 0) * 0.48) !important;
+ opacity: calc(0.10 + var(--holo-op, 0) * 0.28) !important;
  background-image:
   repeating-linear-gradient(
    130deg,
-   rgba(255, 255, 255, 0.11) 0px,
-   rgba(255, 255, 255, 0.11) 1px,
+   rgba(255, 255, 255, 0.09) 0px,
+   rgba(255, 255, 255, 0.09) 1px,
    transparent 1px,
    transparent 6px
   ),
   linear-gradient(
    115deg,
-   transparent 10%,
-   rgba(57, 197, 187, 0.95) 24%,
-   rgba(56, 189, 248, 0.92) 36%,
-   rgba(168, 85, 247, 0.90) 48%,
-   rgba(225, 40, 133, 0.92) 60%,
-   rgba(253, 224, 71, 0.85) 72%,
-   rgba(57, 197, 187, 0.95) 84%,
+   transparent 12%,
+   rgba(57, 197, 187, 0.90) 26%,
+   rgba(56, 189, 248, 0.88) 38%,
+   rgba(168, 85, 247, 0.86) 50%,
+   rgba(225, 40, 133, 0.88) 62%,
+   rgba(253, 224, 71, 0.78) 74%,
+   rgba(57, 197, 187, 0.90) 85%,
    transparent 94%
   ) !important;
  background-size: 100% 100%, 260% 260% !important;
  background-position: 0 0, var(--bg-x, 50%) var(--bg-y, 50%) !important;
  mix-blend-mode: color-dodge !important;
- filter: saturate(1.45) contrast(1.1) !important;
+ filter: saturate(1.35) contrast(1.06) !important;
 }
 .miku-glare {
  z-index: 2 !important;
- opacity: calc(var(--holo-op, 0) * 0.82) !important;
+ opacity: calc(var(--holo-op, 0) * 0.52) !important;
  background: radial-gradient(
   340px circle at var(--px, 50%) var(--py, 50%),
   rgba(255, 255, 255, 0.34) 0%,
