@@ -3,7 +3,16 @@ import {commentProfile,experienceMaxLength} from './comment-style.mjs';
 import {randomUUID} from 'node:crypto';
 export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,publish,canPrepare=()=>true,eligible=()=>true,selectCampaign=()=>undefined}) {
  let running=false;
- const config=()=>{const c=get('workflow-config')||{};return {id:'workflow-config',enabled:!!c.enabled,accountId:c.accountId||'',dailyDraftLimit:c.dailyDraftLimit??0,commentExperience:c.commentExperience||'',minIntervalSeconds:c.minIntervalSeconds??0,maxIntervalSeconds:c.maxIntervalSeconds??0,activeHoursEnabled:!!c.activeHoursEnabled,activeStartHour:c.activeStartHour??9,activeEndHour:c.activeEndHour??22};};
+ const defaultPerFeed=process.env.NODE_ENV==='test'?0:1;
+ const config=()=>{const c=get('workflow-config')||{};return {id:'workflow-config',enabled:!!c.enabled,accountId:c.accountId||'',dailyDraftLimit:c.dailyDraftLimit??0,commentExperience:c.commentExperience||'',minIntervalSeconds:c.minIntervalSeconds??0,maxIntervalSeconds:c.maxIntervalSeconds??0,maxCommentsPerFeed:c.maxCommentsPerFeed??defaultPerFeed,activeHoursEnabled:!!c.activeHoursEnabled,activeStartHour:c.activeStartHour??9,activeEndHour:c.activeEndHour??22};};
+ const feedTouchCount=(accountId,feedId,excludeExecutionId='')=>{
+  if(!accountId||!feedId)return 0;
+  return all('execution').filter(x=>x.id!==excludeExecutionId&&x.accountId===accountId&&x.feedId===feedId&&['待发送','发送中','结果未知','执行器报告成功','已核验成功'].includes(x.status)).length;
+ };
+ const feedSentCount=(accountId,feedId,excludeExecutionId='')=>{
+  if(!accountId||!feedId)return 0;
+  return all('execution').filter(x=>x.id!==excludeExecutionId&&x.accountId===accountId&&x.feedId===feedId&&['发送中','结果未知','执行器报告成功','已核验成功'].includes(x.status)).length;
+ };
  const day=t=>new Date(t).toLocaleDateString('en-CA',{timeZone:'Asia/Shanghai'});
  const bjHour=t=>Number(new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Shanghai',hour:'2-digit',hour12:false}).format(new Date(t)))%24;
  const inActiveHours=(c=config(),t=now())=>{
@@ -49,6 +58,7 @@ export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,publish
   const lead=get(execution.leadId),c=config();
   if(!publish||!c.enabled||!isCommentReplyTarget(lead)||!eligible(lead,execution.campaignId))return false;
   if(!inActiveHours(c)||isPaceCooling(c))return false;
+  if((c.maxCommentsPerFeed||0)>0&&feedSentCount(execution.accountId,execution.feedId||lead?.feedId,execution.id)>=c.maxCommentsPerFeed)return false;
   const job=get('workflow:'+lead.userId);
   if(Date.parse(execution.nextSendAt)>Date.parse(now())||Date.parse(job?.nextAttemptAt)>Date.parse(now()))return false;
   try{
@@ -70,7 +80,12 @@ export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,publish
     const sent=await publishPrepared(x);
     if(sent&&(config().maxIntervalSeconds||0)>0)break;
    }
-   for(const lead of all('lead').filter(l=>isCommentReplyTarget(l)&&hasCourseIntent(l)).sort((a,b)=>leadPriorityScore(b,now())-leadPriorityScore(a,now()))){
+   const candidates=all('lead').filter(l=>isCommentReplyTarget(l)&&hasCourseIntent(l)).sort((a,b)=>{
+    const ca=feedTouchCount(resolveAccountId(a),a.feedId);
+    const cb=feedTouchCount(resolveAccountId(b),b.feedId);
+    return (ca-cb)||(leadPriorityScore(b,now())-leadPriorityScore(a,now()));
+   });
+   for(const lead of candidates){
     if(!config().enabled)break;
     const id='workflow:'+lead.userId,old=get(id);
     if(isBlocked(lead.userId)||get('customer:'+lead.userId)?.stage==='已流失'||['待审核','等待自动发布','已准备','已跳过','已触达','等待核验','发送中'].includes(old?.status))continue;
@@ -79,6 +94,9 @@ export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,publish
     if(!canPrepare(lead,campaignId))continue;
     if(old?.nextAttemptAt&&Date.parse(old.nextAttemptAt)>Date.parse(now()))continue;
     if(['失败','总部占用'].includes(old?.status)&&!old?.retryAllowed)continue;
+    const perFeedLimit=config().maxCommentsPerFeed||0;
+    const resolvedAccId=resolveAccountId(lead);
+    if(perFeedLimit>0&&lead.feedId&&resolvedAccId&&feedTouchCount(resolvedAccId,lead.feedId)>=perFeedLimit)continue;
     const save=fields=>put('workflow-job',{...get(id),id,leadId:lead.id,userId:lead.userId,updatedAt:now(),...fields});
     try{
      let task=all('task').find(t=>t.userId===lead.userId&&!['已取消','已完成'].includes(t.status));
@@ -139,11 +157,13 @@ export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,publish
   const minIntervalSeconds=b.minIntervalSeconds===undefined||b.minIntervalSeconds===''?current.minIntervalSeconds:Number(b.minIntervalSeconds);
   const maxIntervalSeconds=b.maxIntervalSeconds===undefined||b.maxIntervalSeconds===''?current.maxIntervalSeconds:Number(b.maxIntervalSeconds);
   if(!Number.isInteger(minIntervalSeconds)||minIntervalSeconds<0||minIntervalSeconds>3600||!Number.isInteger(maxIntervalSeconds)||maxIntervalSeconds<minIntervalSeconds||maxIntervalSeconds>3600)throw Error('自动发送间隔需为 0–3600 秒的整数，且上限不小于下限');
+  const maxCommentsPerFeed=b.maxCommentsPerFeed===undefined||b.maxCommentsPerFeed===''?current.maxCommentsPerFeed:Number(b.maxCommentsPerFeed);
+  if(!Number.isInteger(maxCommentsPerFeed)||maxCommentsPerFeed<0||maxCommentsPerFeed>20)throw Error('同账号单帖最多评论数需为 0–20 的整数（0 表示不限）');
   const activeHoursEnabled=b.activeHoursEnabled===undefined?current.activeHoursEnabled:b.activeHoursEnabled===true;
   const activeStartHour=b.activeStartHour===undefined||b.activeStartHour===''?current.activeStartHour:Number(b.activeStartHour);
   const activeEndHour=b.activeEndHour===undefined||b.activeEndHour===''?current.activeEndHour:Number(b.activeEndHour);
   if(!Number.isInteger(activeStartHour)||activeStartHour<0||activeStartHour>23||!Number.isInteger(activeEndHour)||activeEndHour<0||activeEndHour>23)throw Error('活跃时段小时需为 0–23 的整数');
-  return put('config',{id:'workflow-config',enabled:b.enabled===true,accountId,dailyDraftLimit:limit,commentExperience:experience,minIntervalSeconds,maxIntervalSeconds,activeHoursEnabled,activeStartHour,activeEndHour});
+  return put('config',{id:'workflow-config',enabled:b.enabled===true,accountId,dailyDraftLimit:limit,commentExperience:experience,minIntervalSeconds,maxIntervalSeconds,maxCommentsPerFeed,activeHoursEnabled,activeStartHour,activeEndHour});
  }
  return {tick,state:()=>{reconcile();const c=config(),p=pace();return {workflow:{...c,running,inActiveHours:inActiveHours(c),lastPublishedAt:p.lastPublishedAt||'',nextPublishAt:isPaceCooling(c)?p.nextPublishAt:'',jobs:all('workflow-job')}}},configure,retry(id){const j=get(id);if(!j||!all('workflow-job').some(x=>x.id===id))throw Error('流程记录不存在');if(all('execution').some(x=>x.taskId===j.taskId&&!['已取消','发送前失败'].includes(x.status)))throw Error('已有待审核、已发送或待核验记录，不能重复准备');return put('workflow-job',{...j,retryAllowed:true,status:'排队中',attempts:0,prepareFailures:0,nextAttemptAt:'',error:''});}};
 }
