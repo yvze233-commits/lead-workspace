@@ -237,10 +237,11 @@ function setupMikuCanvas(){
  if(!canvas||typeof canvas.getContext!=='function'||reduced())return;
  const ctx=canvas.getContext('2d');
  const chars='MIKU01ミクアイウエオカキクケコ♪#<>/[]*+=';
- const charW=16,charH=22,fontSize=14;
- const mikuColors=['57,197,187','56,189,248','225,40,133','125,211,252'];
- const bgColorsDark=['34,76,84','28,52,74','52,44,82'];
- const bgColorsLight=['148,184,186','164,180,204','190,174,198'];
+ const charW=14,charH=18,fontSize=13;
+ const mikuFill=['57,197,187','56,189,248','45,212,191'];
+ const mikuEdge=['153,246,228','57,197,187','225,40,133'];
+ const bgColorsDark=['38,62,76','32,48,66','48,42,74'];
+ const bgColorsLight=['152,184,188','164,178,200','184,172,196'];
 
  let w=0,h=0,cols=0,rows=0,cells=[],timer=0,lastTheme='';
  let maskImg=null,maskReady=false;
@@ -251,25 +252,35 @@ function setupMikuCanvas(){
   if(!cols||!rows||!maskReady||!maskImg)return;
   off.width=cols;off.height=rows;
   offCtx.clearRect(0,0,cols,rows);
+  // 按 cover 居中完整铺入高对比初音双马尾剪影，让左右超长双马尾延伸至屏幕两侧
   const imgRatio=maskImg.naturalWidth/Math.max(1,maskImg.naturalHeight);
   const gridRatio=(cols*charW)/Math.max(1,rows*charH);
   let dw=cols,dh=rows,dx=0,dy=0;
-  if(gridRatio>imgRatio){dh=cols*(charW/charH)/imgRatio;dy=(rows-dh)*0.22;}
-  else{dw=rows*(charH/charW)*imgRatio;dx=(cols-dw)*0.72;}
+  if(gridRatio>imgRatio){dh=cols*(charW/charH)/imgRatio;dy=(rows-dh)*0.32;}
+  else{dw=rows*(charH/charW)*imgRatio;dx=(cols-dw)*0.5;}
   offCtx.drawImage(maskImg,dx,dy,dw,dh);
   const imgData=offCtx.getImageData(0,0,cols,rows).data;
+  const inside=new Uint8Array(cells.length);
   for(let i=0;i<cells.length;i++){
-   const p=i*4,r=imgData[p],g=imgData[p+1],b=imgData[p+2];
-   const lum=(0.299*r+0.587*g+0.114*b)/255;
-   const sat=(Math.max(r,g,b)-Math.min(r,g,b))/255;
-   const score=Math.max(0,Math.min(1,(lum-0.11)*1.45+sat*0.55));
-   cells[i].mask=score>0.18?score:0;
-   cells[i].isPink=r>g+28&&b>g+10;
+   const p=i*4;
+   const lum=(imgData[p]+imgData[p+1]+imgData[p+2])/765;
+   inside[i]=lum>0.38?1:0;
+  }
+  for(let i=0;i<cells.length;i++){
+   const x=i%cols,y=Math.floor(i/cols);
+   const inMe=inside[i];
+   let isEdge=0;
+   if(inMe){
+    if((x>0&&!inside[i-1])||(x<cols-1&&!inside[i+1])||(y>0&&!inside[i-cols])||(y<rows-1&&!inside[i+cols]))isEdge=1;
+   }
+   cells[i].mask=inMe;
+   cells[i].edge=isEdge;
   }
  }
 
  function pickRgb(cell,dark){
-  if(cell.mask>0.2)return cell.isPink?'225,40,133':mikuColors[Math.floor(Math.random()*3)];
+  if(cell.edge)return Math.random()<0.22?mikuEdge[2]:mikuEdge[Math.floor(Math.random()*2)];
+  if(cell.mask)return mikuFill[Math.floor(Math.random()*mikuFill.length)];
   const pal=dark?bgColorsDark:bgColorsLight;
   return pal[Math.floor(Math.random()*pal.length)];
  }
@@ -278,11 +289,8 @@ function setupMikuCanvas(){
   const cell=cells[idx];
   const x=(idx%cols)*charW,y=Math.floor(idx/cols)*charH;
   ctx.clearRect(x,y,charW,charH);
-  // 边缘柔和渐隐权重（替代每帧全屏 RadialGradient）
-  const nx=(x/Math.max(1,w)-0.5)*2,ny=(y/Math.max(1,h)-0.45)*2;
-  const edgeFade=Math.max(0.18,1-Math.max(0,Math.hypot(nx,ny)-0.45)*0.78);
-  const baseAlpha=cell.mask>0.2?(dark?(0.24+cell.mask*0.52):(0.18+cell.mask*0.38)):(dark?0.12:0.11);
-  ctx.fillStyle=`rgba(${cell.rgb},${(baseAlpha*edgeFade).toFixed(3)})`;
+  const alpha=cell.edge?(dark?0.92:0.78):cell.mask?(dark?0.48:0.36):(dark?0.09:0.10);
+  ctx.fillStyle=`rgba(${cell.rgb},${alpha})`;
   ctx.fillText(cell.ch,x,y);
  }
 
@@ -291,7 +299,7 @@ function setupMikuCanvas(){
   const dark=root.dataset.theme==='dark';
   lastTheme=root.dataset.theme||'light';
   ctx.clearRect(0,0,w,h);
-  ctx.font=`600 ${fontSize}px "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace`;
+  ctx.font=`700 ${fontSize}px "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace`;
   ctx.textBaseline='top';
   for(let i=0;i<cells.length;i++){
    cells[i].rgb=pickRgb(cells[i],dark);
@@ -305,14 +313,14 @@ function setupMikuCanvas(){
   canvas.style.width=w+'px';canvas.style.height=h+'px';
   cols=Math.ceil(w/charW);rows=Math.ceil(h/charH);
   cells=new Array(cols*rows);
-  for(let i=0;i<cells.length;i++)cells[i]={ch:chars[Math.floor(Math.random()*chars.length)],mask:0,isPink:false,rgb:'34,76,84'};
+  for(let i=0;i<cells.length;i++)cells[i]={ch:chars[Math.floor(Math.random()*chars.length)],mask:0,edge:0,rgb:'38,62,76'};
   sampleMask();
   fullPaint();
  }
 
  const img=new Image();
  img.onload=()=>{maskImg=img;maskReady=true;sampleMask();fullPaint();};
- img.src='/miku-hero.png';
+ img.src='/miku-silhouette.png';
 
  initGrid();
  let resizeTimer=0;

@@ -3640,14 +3640,14 @@ main {
  z-index: 1;
 }
 
-/* 轻量化半透明玻璃卡片（移除大面积 backdrop-filter: blur 消除滚动与重绘卡顿） */
+/* 轻量化半透明玻璃卡片（移除大面积 backdrop-filter: blur 消除滚动与重绘卡顿，同时柔和透出初音轮廓矩阵） */
 .panel, .mc-kpi-card {
- background: rgba(255, 255, 255, 0.92);
+ background: rgba(255, 255, 255, 0.84);
  backdrop-filter: none;
 }
 :root[data-theme="dark"] .panel,
 :root[data-theme="dark"] .mc-kpi-card {
- background: rgba(17, 17, 23, 0.88);
+ background: rgba(13, 16, 24, 0.78);
  backdrop-filter: none;
 }
 
