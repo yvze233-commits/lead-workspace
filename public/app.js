@@ -17,8 +17,8 @@ function lanPairCardHtml({compact=false}={}){
  const primary=hubs[0]||null;
  const rep=state.reporting||{};
  const defaultIp=primary?.ip||(rep.url?String(rep.url).replace(/^https?:\/\//,'').split(':')[0]:'');
- const defaultPort=primary?.hubPort||8780;
- const statusText=primary?`已自动发现主控机：${primary.hubName||'团队主控台'}（${primary.ip}:${primary.hubPort}）`:'暂未自动发现主控机（请确认在同一 Wi-Fi / 局域网，或手动输入主控机 IP）';
+ const defaultPort=primary?.port||primary?.hubPort||8780;
+ const statusText=primary?`已自动发现主控机：${primary.hubName||'团队主控台'}（${primary.ip}:${defaultPort}）`:'暂未自动发现主控机（请确认在同一 Wi-Fi / 局域网，或手动输入主控机 IP）';
  return `<section class="panel spot lan-pair-banner${compact?' is-compact':''}">
   <div class="panel-head">
    <div><h2>接入团队主控机</h2><p>${esc(statusText)}</p></div>
