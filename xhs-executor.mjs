@@ -737,10 +737,18 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
    let postResp = null;
    let postHttpStatus = 0;
    let postRequestId = '';
+   const postReqIds = new Set();
 
+   const offWillSend = cdp.on('Network.requestWillBeSent', params => {
+    const u = params?.request?.url || '';
+    if (u.includes('/api/sns/web/v1/comment/post') && String(params?.request?.method || '').toUpperCase() === 'POST') {
+     postReqIds.add(params.requestId);
+    }
+   });
    const offRecv = cdp.on('Network.responseReceived', params => {
     const u = params?.response?.url || '';
-    if (u.includes('/api/sns/web/v1/comment/post')) {
+    if (u.includes('/api/sns/web/v1/comment/post') && (postReqIds.has(params.requestId) || !postReqIds.size)) {
+     if (postReqIds.size && !postReqIds.has(params.requestId)) return;
      postHttpStatus = params.response.status;
      postRequestId = params.requestId;
     }
@@ -892,6 +900,7 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
     const cid = String(postResp?.data?.comment?.id || postResp?.data?.id || '');
     return {ok: true, cid, raw: postResp};
    } finally {
+    offWillSend();
     offRecv();
     offFinished();
    }
