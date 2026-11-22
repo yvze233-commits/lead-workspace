@@ -24,12 +24,14 @@ import {installCollector} from './collector.mjs';
 import {installNotifier} from './notifier.mjs';
 import {installHotPosts} from './hot-posts.mjs';
 import {getWhitelistConfig,getTeamRoster,parseWhitelistInput,isWhitelistedUser} from './whitelist.mjs';
-import {createHubBridge} from './hub-bridge.mjs';
+import {createHubBridge,detectLanIps} from './hub-bridge.mjs';
+import {createLanDiscovery} from './lan-discovery.mjs';
 import {createLogger} from './logger.mjs';
 import {createNetworkDoctor,summarizeDiagnosis} from './network-doctor.mjs';
 import {installLogShipper} from './log-shipper.mjs';
 import packageInfo from './package.json' with {type:'json'};
 import http from 'node:http';
+import os from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync,readFileSync,readdirSync,statSync,existsSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
@@ -83,6 +85,38 @@ function auditChange(kind,prev,x){
 const put=(kind,x)=>{const prev=watchedKinds.has(kind)?get(x.id):null;db.prepare('INSERT INTO records VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body').run(x.id,kind,JSON.stringify(x));if(watchedKinds.has(kind))auditChange(kind,prev,x);return x};
 db.exec('CREATE INDEX IF NOT EXISTS records_kind ON records(kind)');
 const hubBridge=createHubBridge({root,dataDir:dir,get,put,now:()=>new Date().toISOString()});
+const lanDiscovery=createLanDiscovery({
+ role:hubBridge.isMaster()?'master':'client',
+ hubId:hubBridge.isMaster()?hubBridge.ensureHubId():'',
+ hubPort:Number(process.env.HUB_PORT||8780),
+ hubName:get('reporting-config')?.deviceName||os.hostname(),
+ getLanIps:()=>detectLanIps(),
+ getPairOpen:()=>Boolean(hubBridge.getPairCode()?.enabled),
+ getClientMeta:()=>{
+  const rc=get('reporting-config')||{};
+  return {
+   deviceId:rc.deviceId||'',
+   deviceName:rc.deviceName||os.hostname(),
+   paired:Boolean(rc.enabled&&rc.token&&rc.hubId),
+   hubId:rc.hubId||'',
+   xhsLoggedIn:Boolean(get('executor-check')?.loggedIn),
+   dyLoggedIn:Boolean(get('douyin-check')?.loggedIn)
+  };
+ },
+ onHubFound:hub=>{
+  const rc=get('reporting-config');
+  if(!rc?.hubId||rc.hubId!==hub.hubId||!rc.token)return;
+  const nextUrl=`http://${hub.ip}:${hub.port}/api/ingest`;
+  const nextLogUrl=`http://${hub.ip}:${hub.port}/api/logs`;
+  if(rc.url!==nextUrl||rc.logUrl!==nextLogUrl){
+   put('config',{...rc,id:'reporting-config',url:nextUrl,logUrl:nextLogUrl,enabled:true,updatedAt:now()});
+   logger.info('lan',`检测到主控机切换至新局域网 IP，已自动热切换上报地址：${nextUrl}`);
+   try{reporting.flush({force:true}).catch(()=>{});logShipper.flush({force:true}).catch(()=>{});}catch{}
+  }
+ },
+ log:logger.log
+});
+if(process.env.NODE_ENV!=='test')lanDiscovery.start();
 if(process.env.NODE_ENV!=='test')bootstrapConfig({root,get,put});
 const startedAt=new Date().toISOString();
 function health(){let backups=[];try{backups=readdirSync(path.join(dir,'backups')).filter(f=>f.endsWith('.db')).sort().map(f=>({name:f,bytes:statSync(path.join(dir,'backups',f)).size}));}catch{}return {startedAt,uptimeSeconds:Math.floor(process.uptime()),backups,queues:{analysis:all('analysis-job').reduce((a,j)=>(a[j.status]=(a[j.status]||0)+1,a),{}),collections:all('collection').filter(j=>j.status==='运行中').length,followups:all('followup').filter(j=>j.status==='待处理').length},capabilities:{accountHistory:false,privateMessages:false,trackedComments:true,incrementalSync:true}};}
@@ -226,12 +260,48 @@ async function route(method,url,b,{automatic:automaticComment=false,commentAccou
   return cfg;
  }
  if(method==='POST'&&url==='/api/hub/shared-config'){
+  if(!hubBridge.isMaster())throw Object.assign(Error('仅主控机可操作'),{statusCode:403});
   const cfg=hubBridge.saveSharedConfig(b);
   logger.info('server','总控台已更新并下发全团队共享配置',{teamAccounts:cfg.teamAccounts.length,ignoredUsers:cfg.ignoredUsers.length,peerKeywords:cfg.peerKeywords.length,hasWebhook:!!cfg.webhookUrl});
   return cfg;
  }
- if(method==='POST'&&url==='/api/hub/logs')return {logs:hubBridge.queryLogs(b)};
- if(method==='POST'&&url==='/api/hub/prune-offline')return hubBridge.pruneOfflineDevices();
+ if(method==='POST'&&url==='/api/hub/logs'){if(!hubBridge.isMaster())throw Object.assign(Error('仅主控机可操作'),{statusCode:403});return {logs:hubBridge.queryLogs(b)};}
+ if(method==='POST'&&url==='/api/hub/prune-offline'){if(!hubBridge.isMaster())throw Object.assign(Error('仅主控机可操作'),{statusCode:403});return hubBridge.pruneOfflineDevices();}
+ if(method==='POST'&&url==='/api/hub/pair-code'){
+  if(!hubBridge.isMaster())throw Object.assign(Error('仅主控机可操作'),{statusCode:403});
+  if(b.action==='close')return hubBridge.closePairCode();
+  return hubBridge.rotatePairCode({ttlHours:b.ttlHours??24});
+ }
+ if(method==='POST'&&url==='/api/hub/scan-lan'){
+  if(!hubBridge.isMaster())throw Object.assign(Error('仅主控机可操作'),{statusCode:403});
+  return {peers:await lanDiscovery.scanPeers()};
+ }
+ if(method==='POST'&&url==='/api/lan/probe'){lanDiscovery.probeHubs();return lanDiscovery.state();}
+ if(method==='POST'&&url==='/api/lan/pair'){
+  const code=String(b.code||'').replace(/[\s-]+/g,'').trim();
+  must(/^\d{6}$/.test(code),'请输入 6 位数字配对码');
+  const host=String(b.hubIp||'').trim();
+  const port=Number(b.hubPort||8780);
+  must(host&&/^[a-zA-Z0-9.:-]+$/.test(host),'缺少有效的主控机局域网地址');
+  const devName=String(b.deviceName||get('reporting-config')?.deviceName||os.hostname()).trim().slice(0,60);
+  const rcOld=get('reporting-config')||{};
+  const deviceId=rcOld.deviceId||randomUUID();
+  const resp=await fetch(`http://${host}:${port}/api/pair`,{
+   method:'POST',
+   headers:{'Content-Type':'application/json'},
+   body:JSON.stringify({code,deviceId,deviceName:devName}),
+   signal:AbortSignal.timeout(8000)
+  });
+  const data=await resp.json().catch(()=>({}));
+  if(!resp.ok||!data.ok)throw Error(data.error||`主控机拒绝配对（HTTP ${resp.status}）`);
+  const ingestUrl=`http://${host}:${port}/api/ingest`;
+  const logUrl=`http://${host}:${port}/api/logs`;
+  put('config',{...rcOld,id:'reporting-config',role:'client',hubId:data.hubId||'',deviceId,deviceName:devName,url:ingestUrl,logUrl,token:data.token,enabled:true,coordinationEnabled:true,updatedAt:now()});
+  logger.info('lan',`已通过 6 位配对码接入主控机 ${host}:${port}`);
+  reporting.flush({force:true}).catch(()=>{});
+  logShipper.flush({force:true}).catch(()=>{});
+  return {ok:true,hubId:data.hubId||'',url:ingestUrl,deviceName:devName};
+ }
  if(method==='GET'&&url==='/api/network/diagnose')return networkDoctor.diagnose({force:true});
  if(method==='POST'&&url==='/api/network/diagnose')return networkDoctor.diagnose({force:true});
  if(method==='POST'&&url==='/api/network/repair')return networkDoctor.repair();
@@ -282,7 +352,7 @@ async function route(method,url,b,{automatic:automaticComment=false,commentAccou
  if(method==='POST'&&url==='/api/collection-plan'){must(typeof b.goal==='string'&&b.goal.trim()&&b.goal.length<=2000,'请输入不超过2000字的目标');const result=await ai('plan',{goal:b.goal,capabilities});let parsed;try{parsed=JSON.parse(result.content.replace(/^```(?:json)?\s*|\s*```$/g,''))}catch{throw Error('AI计划格式错误，请重试')}const plan={...validatePlan(parsed),includeAuthors:false};put('plan',{id:randomUUID(),...plan,model:result.model,at:result.at});return {plan,capabilities}}
  if(method==='POST'&&(url==='/api/collect'||url==='/api/collect-stop'||url==='/api/collect-resume'||url==='/api/tikhub/config'||url==='/api/collector/config'))return collector.route(url,b);
 if(method==='GET'&&url==='/api/health')return {app:'tikhub-leads',version:packageInfo.version,workspace:root};
-if(method==='GET'&&url==='/api/state'){const s=settings();feedback.sync();return {version:packageInfo.version,...campaigns.state(),health:health(),...feedback.state(),...schedules.state(),...workflow.state(),...automation.state(),...reporting.state(),customers:customers.state(),...executor.state(),...douyin.state(),...logShipper.state(),...notifier.state(),...hotPosts.state(),hub:hubBridge.state(),network:networkDoctor.last(),whitelist:{...getWhitelistConfig(get),syncedAccounts:getTeamRoster(get).accounts,syncedContactedCount:getTeamRoster(get).contactedUserIds.length,sharedConfig:getTeamRoster(get).sharedConfig||{}},...collector.state(),analysisConfig:analysisQueue.configuration(),analysisJobs:analysisQueue.state(),analysisHistory:all('analysis-history'),metrics:metrics({leads:all('lead'),events:all('event'),accounts:all('account'),executions:all('execution')}),leads:all('lead'),accounts:all('account'),tasks:all('task'),events:all('event'),calls:all('calls'),settings:{...s,apiKey:undefined,hasKey:!!s.apiKey}}}
+if(method==='GET'&&url==='/api/state'){const s=settings();feedback.sync();return {version:packageInfo.version,...campaigns.state(),health:health(),...feedback.state(),...schedules.state(),...workflow.state(),...automation.state(),...reporting.state(),customers:customers.state(),...executor.state(),...douyin.state(),...logShipper.state(),...notifier.state(),...hotPosts.state(),hub:hubBridge.state(),lan:lanDiscovery.state(),network:networkDoctor.last(),whitelist:{...getWhitelistConfig(get),syncedAccounts:getTeamRoster(get).accounts,syncedContactedCount:getTeamRoster(get).contactedUserIds.length,sharedConfig:getTeamRoster(get).sharedConfig||{}},...collector.state(),analysisConfig:analysisQueue.configuration(),analysisJobs:analysisQueue.state(),analysisHistory:all('analysis-history'),metrics:metrics({leads:all('lead'),events:all('event'),accounts:all('account'),executions:all('execution')}),leads:all('lead'),accounts:all('account'),tasks:all('task'),events:all('event'),calls:all('calls'),settings:{...s,apiKey:undefined,hasKey:!!s.apiKey}}}
  if(method==='POST'&&url==='/api/settings'){const old=settings();must(typeof b.baseUrl==='string'&&typeof b.model==='string','缺少模型配置');const u=new URL(b.baseUrl);must(['http:','https:'].includes(u.protocol),'接口地址无效');put('settings',{id:'settings',baseUrl:b.baseUrl,model:b.model,business:String(b.business||''),apiKey:b.clearKey?'':b.apiKey||old.apiKey});return {ok:true}}
  if(method==='POST'&&url==='/api/leads'){const rows=Array.isArray(b)?b:[b];must(rows.length<=500,'每批最多 500 条');for(const x of rows)must(x.userId&&x.content&&x.sourceId,'每条线索需要用户ID、来源ID和原文');let added=0;for(const x of rows){if(all('lead').some(l=>l.sourceId===String(x.sourceId)))continue;put('lead',{id:randomUUID(),userId:String(x.userId),name:String(x.name||x.userId),sourceId:String(x.sourceId),content:String(x.content),context:String(x.context||''),url:String(x.url||''),createdAt:now(),status:'待处理',analysis:null});added++}return {added}}
  if(method==='POST'&&url==='/api/accounts'){must(b.operator&&b.platformId,'请填写运营和平台账号ID');must(!all('account').some(x=>x.platformId===b.platformId),'该账号已登记');return put('account',{id:randomUUID(),operator:b.operator,platformId:b.platformId,name:b.name||b.platformId,status:'已登记 · 登录待验证'})}
@@ -319,7 +389,7 @@ if(method==='GET'&&url==='/api/state'){const s=settings();feedback.sync();return
  if(method==='POST'&&url==='/api/review'){const l=get(b.leadId);must(l?.userId,'线索不存在');must(['高','中','低','无','未知'].includes(b.intent),'意向无效');put('review',{id:randomUUID(),leadId:l.id,before:l.analysis,after:b.intent,reason:String(b.reason||''),at:now()});const value=['高','中'].includes(b.intent)?'可跟进':b.intent==='低'?'潜在':b.intent==='无'?'无效':(l.analysis?.value||'待复核');return put('lead',{...l,analyzedAt:l.analyzedAt||now(),analysis:{...l.analysis,intent:b.intent,value,reason:b.reason||'人工修正'},reviewed:true})}
  throw Error('接口不存在');
 }
-export const server=http.createServer(async(req,res)=>{res.setHeader('X-Content-Type-Options','nosniff');try{validateLocalRequest(req);res.setHeader('Cache-Control','no-store');if(req.url.startsWith('/api/')){let raw='';for await(const chunk of req){raw+=chunk;if(raw.length>2e6)throw Error('请求内容过大')}const result=await route(req.method,req.url,raw?JSON.parse(raw):{});res.writeHead(200,{'Content-Type':'application/json'});res.end(JSON.stringify(result));}else{must(req.method==='GET','请求方法无效');const files={'/':'index.html','/app.js':'app.js','/style.css':'style.css','/campaign-view.js':'campaign-view.js','/insights.js':'insights.js','/motion.js':'motion.js'};const file=files[req.url];if(!file){res.writeHead(404);return res.end('Not found')}res.setHeader('Content-Type',file.endsWith('.html')?'text/html; charset=utf-8':file.endsWith('.css')?'text/css':'text/javascript');res.end(readFileSync(path.join(root,'public',file)))}}catch(e){res.writeHead(400,{'Content-Type':'application/json'});res.end(JSON.stringify({error:e.message}))}});
+export const server=http.createServer(async(req,res)=>{res.setHeader('X-Content-Type-Options','nosniff');try{validateLocalRequest(req);res.setHeader('Cache-Control','no-store');if(req.url.startsWith('/api/')){let raw='';for await(const chunk of req){raw+=chunk;if(raw.length>2e6)throw Error('请求内容过大')}const result=await route(req.method,req.url,raw?JSON.parse(raw):{});res.writeHead(200,{'Content-Type':'application/json'});res.end(JSON.stringify(result));}else{must(req.method==='GET','请求方法无效');const files={'/':'index.html','/app.js':'app.js','/style.css':'style.css','/campaign-view.js':'campaign-view.js','/insights.js':'insights.js','/motion.js':'motion.js'};const file=files[req.url];if(!file){res.writeHead(404);return res.end('Not found')}res.setHeader('Content-Type',file.endsWith('.html')?'text/html; charset=utf-8':file.endsWith('.css')?'text/css':'text/javascript');res.end(readFileSync(path.join(root,'public',file)))}}catch(e){res.writeHead(e.statusCode||400,{'Content-Type':'application/json'});res.end(JSON.stringify({error:e.message}))}});
 if(process.env.NODE_ENV!=='test'){
  const port=Number(process.env.PORT||8770),bindHost=process.env.LEAD_BIND_HOST||'127.0.0.1';
  const advertised=bindHost==='0.0.0.0'?String(process.env.LEAD_ALLOWED_HOSTS||'127.0.0.1').split(',').map(x=>x.trim()).filter(Boolean):[bindHost];

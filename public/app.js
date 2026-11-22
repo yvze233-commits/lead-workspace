@@ -2,7 +2,37 @@ import {insightData,demandType} from './insights.js';
 import {campaignWorkspace} from './campaign-view.js';
 import './motion.js';
 let state={},page='overview',query='',filter='',leadView='all';
-let hubLogFilter={device:'',level:'',source:'',q:'',rangeMs:86400000},hubFilteredLogs=null;
+let hubLogFilter={device:'',level:'',source:'',q:'',rangeMs:86400000},hubFilteredLogs=null,lanScanPeers=null;
+function formatPairCode(code){const s=String(code||'').replace(/\D/g,'');return s.length===6?s.slice(0,3)+' - '+s.slice(3):s||'------';}
+function formatPairExpiry(pc){
+ if(!pc||!pc.active||!pc.code)return '当前未开放接入';
+ if(pc.neverExpires||!pc.expiresAt)return '长期有效（可随时刷新或关闭）';
+ const leftMs=Date.parse(pc.expiresAt)-Date.now();
+ if(leftMs<=0)return '已过期，请点击刷新';
+ const hrs=Math.floor(leftMs/3600000),mins=Math.ceil((leftMs%3600000)/60000);
+ return hrs>=24?`剩余约 ${Math.round(hrs/24)} 天`:hrs>=1?`剩余约 ${hrs} 小时`:`剩余约 ${Math.max(1,mins)} 分钟`;
+}
+function lanPairCardHtml({compact=false}={}){
+ const hubs=state.lan?.discoveredHubs||[];
+ const primary=hubs[0]||null;
+ const rep=state.reporting||{};
+ const defaultIp=primary?.ip||(rep.url?String(rep.url).replace(/^https?:\/\//,'').split(':')[0]:'');
+ const defaultPort=primary?.hubPort||8780;
+ const statusText=primary?`已自动发现主控机：${primary.hubName||'团队主控台'}（${primary.ip}:${primary.hubPort}）`:'暂未自动发现主控机（请确认在同一 Wi-Fi / 局域网，或手动输入主控机 IP）';
+ return `<section class="panel spot lan-pair-banner${compact?' is-compact':''}">
+  <div class="panel-head">
+   <div><h2>接入团队主控机</h2><p>${esc(statusText)}</p></div>
+   <div class="form-actions"><button type="button" class="mc-mini-btn is-ghost" data-probe-lan>重新扫描局域网</button></div>
+  </div>
+  <form id="lan-pair-form" class="lan-pair-form">
+   <label>6 位接入配对码<input name="code" required maxlength="10" inputmode="numeric" placeholder="向管理员索取 6 位数字" autocomplete="off"></label>
+   <label>本机设备名<input name="deviceName" value="${esc(rep.deviceName||'')}" placeholder="如：小李运营机"></label>
+   <label>主控机局域网 IP<input name="hubIp" required value="${esc(defaultIp)}" placeholder="自动识别或手动填 192.168.x.x"></label>
+   <input type="hidden" name="hubPort" value="${esc(defaultPort)}">
+   <div class="lan-pair-submit"><button class="primary">一键接入主控机</button></div>
+  </form>
+ </section>`;
+}
 const $=s=>document.querySelector(s);
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const labels={
@@ -299,7 +329,8 @@ function analysisHistory(c){
 
 function reportingPage(){
  const c=state.reporting||{};
- return title('数据上报','本机独立运营，总控制台仅接收增量同步。')+'<div class="split"><form id="reporting-form" class="panel spot"><h2>总部同步配置</h2><div class="form-grid"><label>本机设备名<input name="deviceName" required value="'+esc(c.deviceName||'')+'"></label><label>接收地址<input name="url" type="url" required value="'+esc(c.url||'')+'"></label></div><label>设备凭证<input type="password" name="token" autocomplete="new-password" placeholder="留空保留原凭证"></label><label class="check-line"><input type="checkbox" name="enabled" '+(c.enabled?'checked':'')+'>启用每 30 秒自动增量上报</label><div class="form-actions"><button class="primary">保存配置</button></div></form><section class="panel spot"><div class="panel-head"><h2>同步状态</h2>'+badge(c.status||'未同步')+'</div><dl class="evidence-list"><div><dt>当前状态</dt><dd>'+esc(c.status||'尚未上报')+'</dd></div><div><dt>最近成功</dt><dd>'+(c.sentAt?time(c.sentAt):'尚无记录')+'</dd></div>'+(c.error?'<div><dt>错误信息</dt><dd class="text-danger">'+esc(c.error)+'</dd></div>':'')+'</dl><div class="form-actions"><button data-report-now class="primary">立即上报</button></div></section></div>';
+ const pairBlock=isMasterConsole()?'':lanPairCardHtml();
+ return title('数据上报','本机独立运营，总控制台仅接收增量同步；换局域网后已配对分机 3 秒自动识别主控机新 IP。')+pairBlock+'<div class="split"><form id="reporting-form" class="panel spot"><h2>总部同步配置</h2><div class="form-grid"><label>本机设备名<input name="deviceName" required value="'+esc(c.deviceName||'')+'"></label><label>接收地址<input name="url" type="url" required value="'+esc(c.url||'')+'"></label></div><label>设备凭证<input type="password" name="token" autocomplete="new-password" placeholder="留空保留原凭证"></label><label class="check-line"><input type="checkbox" name="enabled" '+(c.enabled?'checked':'')+'>启用每 30 秒自动增量上报</label><div class="form-actions"><button class="primary">保存配置</button></div></form><section class="panel spot"><div class="panel-head"><h2>同步状态</h2>'+badge(c.status||'未同步')+'</div><dl class="evidence-list"><div><dt>当前状态</dt><dd>'+esc(c.status||'尚未上报')+'</dd></div><div><dt>最近成功</dt><dd>'+(c.sentAt?time(c.sentAt):'尚无记录')+'</dd></div>'+(c.error?'<div><dt>错误信息</dt><dd class="text-danger">'+esc(c.error)+'</dd></div>':'')+'</dl><div class="form-actions"><button data-report-now class="primary">立即上报</button></div></section></div>';
 }
 
 function automationPanel(){
@@ -589,7 +620,8 @@ function masterConsolePage(){
   ${mcSubTab==='hotposts'?hotTabBody:teamTabBody}
  </section>`;
 
- return title(master?'总控台':'工作台','简洁高效的一体化找客、跟进与设备监控工作台')+readyBar+heroRibbon+`<div class="mc-ops-deck"><div class="mc-ops-col">${quickLauncher}${recentCampaigns}</div><div class="mc-ops-col">${inboxCard}${rightMonitorCard}</div></div>`;
+ const clientPairBanner=(!master&&!(state.reporting?.enabled&&state.reporting?.url))?lanPairCardHtml({compact:true}):'';
+ return title(master?'总控台':'工作台',master?'简洁高效的一体化找客、跟进与设备监控工作台':(state.reporting?.enabled&&state.reporting?.url?'已连接团队主控机 · 换局域网自动重连':'独立运营工作台 · 可输入管理员 6 位配对码接入主控机'))+clientPairBanner+readyBar+heroRibbon+`<div class="mc-ops-deck"><div class="mc-ops-col">${quickLauncher}${recentCampaigns}</div><div class="mc-ops-col">${inboxCard}${rightMonitorCard}</div></div>`;
 }
 
 function teamWorkspace(){
@@ -665,13 +697,32 @@ function teamWorkspace(){
   </section>
 
   <section class="panel spot">
-   <div class="panel-head"><div><h2>🔗 队友电脑 10 秒接入指南</h2><p>已自动识别本机局域网 IP 与总部密钥，复制下方配置到队友电脑即可自动汇总数据、防撞锁与日志</p></div>${badge((hub.lanIps||[]).length?'局域网 IP：'+hub.lanIps[0]:'本机回环')}</div>
-   <p class="field-hint">在队友电脑的工作台目录下创建或替换 <code>deployment/client.json</code>（或在「本机上报配置」填入以下地址和凭证），重启工作台即可：</p>
-   <pre class="mc-code-box" id="client-config-box">${esc(hub.clientConfigTemplate||'')}</pre>
-   <div class="form-actions">
-    <button type="button" class="primary" data-copy-client-config>一键复制队友 client.json 配置</button>
+   <div class="panel-head"><div><h2>局域网自动配对与发现</h2><p>运营分机同局域网自动发现本机，首次输 6 位码一键接入；后续换 Wi-Fi / 换 IP 3 秒自动重连</p></div>${badge((hub.lanIps||[]).length?'局域网 IP：'+hub.lanIps[0]:'本机回环')}</div>
+   <div class="pair-code-card">
+    <div class="pair-code-main">
+     <small>当前 6 位接入配对码</small>
+     <strong class="pair-code-display${hub.pairCode?.active?'':' is-off'}">${esc(hub.pairCode?.active?formatPairCode(hub.pairCode.code):'已关闭接入')}</strong>
+     <span class="muted">${esc(formatPairExpiry(hub.pairCode))}</span>
+    </div>
+    <div class="pair-code-actions">
+     ${hub.pairCode?.active?'<button type="button" class="primary" data-copy-pair-code>复制配对码</button>':''}
+     <button type="button" data-pair-rotate="24">换新码 (24h)</button>
+     <button type="button" data-pair-rotate="168">7 天有效</button>
+     <button type="button" data-pair-rotate="0">长期有效</button>
+     ${hub.pairCode?.active?'<button type="button" data-pair-close>关闭接入</button>':''}
+    </div>
+   </div>
+   <div class="form-actions" style="margin-top:12px">
+    <button type="button" class="primary" data-scan-lan>扫描局域网已开项目的电脑</button>
     <button type="button" data-page="sync">本机上报设置 →</button>
    </div>
+   ${lanScanPeers!==null?`<div class="lan-peer-list">${lanScanPeers.length?lanScanPeers.map(p=>`<div class="action-line"><div><b>${esc(p.deviceName||p.hostname||p.ip)}</b> <small class="cell-mono">${esc(p.ip)}:${esc(p.port||8770)}</small></div><div>${badge(p.role==='master'?'主控机':p.paired?'已接入本机':'待配对分机')}</div></div>`).join(''):'<div class="empty-state">暂未扫描到同局域网内其他开启本项目的电脑</div>'}</div>`:''}
+   <details class="advanced-fold" style="margin-top:12px">
+    <summary>备用：跨网段 / 防火墙阻拦时手动复制 client.json</summary>
+    <p class="field-hint">若跨网段无法自动广播发现，可将下方配置保存到分机 <code>deployment/client.json</code>：</p>
+    <pre class="mc-code-box" id="client-config-box">${esc(hub.clientConfigTemplate||'')}</pre>
+    <div class="form-actions"><button type="button" data-copy-client-config>复制 client.json 配置</button></div>
+   </details>
    ${(hub.diagnostics||[]).length?`<div class="subsection-heading"><h3>最近收到的诊断快照（${hub.diagnostics.length} 份）</h3></div>`+(hub.diagnostics||[]).slice(0,4).map(d=>`<div class="action-line"><div><b>${esc(d.deviceName)}</b> · <small>${time(d.receivedAt)}</small></div><span class="muted">${esc(d.note||'系统诊断快照')}</span></div>`).join(''):''}
   </section>
  </div>`;
@@ -1042,6 +1093,57 @@ document.addEventListener('click',async e=>{
    toast('已复制队友电脑 client.json 接入配置，粘贴到队友电脑 deployment/client.json 即可');
    return;
   }
+  if(b.hasAttribute('data-copy-pair-code')){
+   const code=state.hub?.pairCode?.code||'';
+   if(!code){toast('当前未开放配对码');return;}
+   if(navigator.clipboard?.writeText)await navigator.clipboard.writeText(code);
+   toast('已复制 6 位配对码：'+formatPairCode(code));
+   return;
+  }
+  if(b.dataset.pairRotate!==undefined){
+   b.disabled=true;
+   try{
+    const ttlHours=Number(b.dataset.pairRotate);
+    const r=await api('hub/pair-code',{ttlHours});
+    await refresh();
+    toast('已生成新配对码：'+formatPairCode(r.code)+'（'+(ttlHours===0?'长期有效':ttlHours+' 小时有效')+'）');
+   }catch(err){toast(err.message);}
+   finally{b.disabled=false;}
+   return;
+  }
+  if(b.hasAttribute('data-pair-close')){
+   b.disabled=true;
+   try{
+    await api('hub/pair-code',{action:'close'});
+    await refresh();
+    toast('已关闭新分机接入（已配对分机不受影响）');
+   }catch(err){toast(err.message);}
+   finally{b.disabled=false;}
+   return;
+  }
+  if(b.hasAttribute('data-scan-lan')){
+   b.disabled=true;const orig=b.textContent;b.textContent='扫描局域网中…';
+   try{
+    const r=await api('hub/scan-lan',{});
+    lanScanPeers=r.peers||[];
+    render();
+    toast(lanScanPeers.length?`扫描到 ${lanScanPeers.length} 台同局域网设备`:'暂未扫描到其他开启本项目的电脑');
+   }catch(err){toast(err.message);}
+   finally{b.disabled=false;b.textContent=orig;}
+   return;
+  }
+  if(b.hasAttribute('data-probe-lan')){
+   b.disabled=true;const orig=b.textContent;b.textContent='扫描中…';
+   try{
+    await api('lan/probe',{});
+    await new Promise(r=>setTimeout(r,900));
+    await refresh();
+    const hubs=state.lan?.discoveredHubs||[];
+    toast(hubs.length?`已发现主控机：${hubs[0].ip}:${hubs[0].hubPort}`:'暂未发现局域网主控机，可手动填入主控机 IP');
+   }catch(err){toast(err.message);}
+   finally{b.disabled=false;b.textContent=orig;}
+   return;
+  }
   if(b.dataset.mcSubtab){
   try{sessionStorage.setItem?.('lead-mc-subtab',b.dataset.mcSubtab);}catch{}
   render();
@@ -1052,8 +1154,8 @@ document.addEventListener('click',async e=>{
   try{
    const r=await api('hub/prune-offline',{});
    toast(r.removed?`已清理 ${r.removed} 台离线设备`:'当前没有需要清理的离线设备');
-   await load();
-  }catch(err){toast(err.message,true);}
+   await refresh();
+  }catch(err){toast(err.message);}
   finally{b.disabled=false;}
   return;
  }
@@ -1212,6 +1314,12 @@ document.addEventListener('submit',async e=>{
    await api('executor/send',{id:x.id,confirmedAccountId:b.confirmed?x.accountId:null});
   }
   else if(f.id==='reporting-form')await api('reporting/config',{...b,enabled:b.enabled==='on'});
+  else if(f.id==='lan-pair-form'){
+   const r=await api('lan/pair',{code:b.code,hubIp:b.hubIp,hubPort:Number(b.hubPort||8780),deviceName:b.deviceName});
+   await refresh();
+   toast(`已接入主控机（${r.url}），换局域网后将自动重连`);
+   return;
+  }
   else if(f.id==='customer-form')await api('customers/save',{...b,userId:f.dataset.user,nextFollowAt:b.nextFollowAt?b.nextFollowAt+':00+08:00':''});
   else if(f.id==='customer-note-form')await api('customers/note',{...b,userId:f.dataset.user});
   else if(f.id==='automation-form')await api('automation/config',{...b,enabled:b.enabled==='on'});

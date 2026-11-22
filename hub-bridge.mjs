@@ -50,6 +50,14 @@ function readDbReportingConfig(root) {
 export function detectWorkspaceRole(root, reportingConfig = null) {
  if (process.env.LEAD_ROLE === 'client') return 'client';
  if (process.env.LEAD_ROLE === 'master') return 'master';
+ const roleFile = path.join(root, 'deployment', 'role.json');
+ if (existsSync(roleFile)) {
+  try {
+   const r = cleanJson(readFileSync(roleFile, 'utf8'));
+   if (r.role === 'client') return 'client';
+   if (r.role === 'master') return 'master';
+  } catch {}
+ }
  const localIps = detectLanIps();
  const clientFile = path.join(root, 'deployment', 'client.json');
  if (existsSync(clientFile)) {
@@ -340,6 +348,8 @@ export function createHubBridge({root, dataDir, get, put, now}) {
    enabled: true,
    isMaster: true,
    role: 'master',
+   hubId: ensureHubId(),
+   pairCode: getPairCode({autoCreate: true}),
    port: hubPort,
    lanIps,
    primaryHost,
@@ -368,31 +378,95 @@ export function createHubBridge({root, dataDir, get, put, now}) {
   };
  }
 
- function pruneOfflineDevices() {
-  if (!isMaster) return {ok: false, removed: 0};
-  const dbPath = path.join(hubDataDir, 'hub.db');
-  if (!existsSync(dbPath)) return {ok: true, removed: 0};
-  const hdb = new DatabaseSync(dbPath);
+ function ensureHubId() {
+  if (!isMaster()) return '';
+  const f = path.join(hubDir, 'hub-id.json');
   try {
-   const cutoff = Date.now() - 5 * 60000;
-   const rows = hdb.prepare('SELECT device_id, last_seen_at FROM devices').all();
-   const offlineIds = rows.filter(r => !r.last_seen_at || Date.parse(r.last_seen_at) < cutoff).map(r => r.device_id);
-   if (!offlineIds.length) return {ok: true, removed: 0};
-   const delDev = hdb.prepare('DELETE FROM devices WHERE device_id = ?');
-   const delHb = hdb.prepare('DELETE FROM heartbeats WHERE deviceId = ?');
-   const delLog = hdb.prepare('DELETE FROM logs WHERE deviceId = ?');
-   const delDiag = hdb.prepare('DELETE FROM diagnostics WHERE deviceId = ?');
-   for (const id of offlineIds) {
-    delDev.run(id);
-    try { delHb.run(id); } catch {}
-    try { delLog.run(id); } catch {}
-    try { delDiag.run(id); } catch {}
+   if (existsSync(f)) {
+    const id = cleanJson(readFileSync(f, 'utf8'))?.hubId;
+    if (id) return String(id);
    }
-   return {ok: true, removed: offlineIds.length};
-  } finally {
-   hdb.close();
-  }
+  } catch {}
+  const hubId = 'hub-' + randomBytes(6).toString('hex');
+  try { mkdirSync(hubDir, {recursive: true}); writeFileSync(f, JSON.stringify({hubId, createdAt: now()}, null, 2)); } catch {}
+  return hubId;
  }
 
- return {state, queryLogs, saveSharedConfig, readSharedConfig, pruneOfflineDevices, isMaster};
+ function randomSixDigits() {
+  return String(100000 + (randomBytes(4).readUInt32BE(0) % 900000));
+ }
+
+ function getPairCode({autoCreate = true} = {}) {
+  if (!isMaster()) return null;
+  const f = path.join(hubDir, 'pair-code.json');
+  let saved = null;
+  try { if (existsSync(f)) saved = cleanJson(readFileSync(f, 'utf8')); } catch {}
+  if (!saved && autoCreate) return rotatePairCode({ttlHours: 24});
+  if (!saved) return {active: false, enabled: false, code: '', createdAt: '', expiresAt: '', ttlHours: 24, neverExpires: false, expired: false};
+  const neverExpires = Number(saved.ttlHours) === 0 || !saved.expiresAt;
+  const expired = Boolean(!neverExpires && saved.expiresAt && Date.parse(saved.expiresAt) <= Date.now());
+  const active = Boolean(saved.enabled && !expired && saved.code);
+  return {
+   active,
+   enabled: active,
+   code: active ? String(saved.code) : '',
+   createdAt: saved.createdAt || saved.updatedAt || '',
+   expiresAt: neverExpires ? '' : (saved.expiresAt || ''),
+   ttlHours: Number(saved.ttlHours ?? 24),
+   neverExpires: Boolean(saved.enabled && neverExpires),
+   expired
+  };
+ }
+
+ function rotatePairCode({ttlHours = 24} = {}) {
+  if (!isMaster()) throw Error('仅主控机可生成配对码');
+  const hrs = Number(ttlHours);
+  const validHrs = Number.isFinite(hrs) && hrs >= 0 ? Math.min(8760, hrs) : 24;
+  const code = randomSixDigits();
+  const createdAt = now();
+  const neverExpires = validHrs === 0;
+  const expiresAt = neverExpires ? '' : new Date(Date.now() + validHrs * 3600000).toISOString();
+  const payload = {enabled: true, code, ttlHours: validHrs, createdAt, expiresAt, updatedAt: createdAt};
+  mkdirSync(hubDir, {recursive: true});
+  writeFileSync(path.join(hubDir, 'pair-code.json'), JSON.stringify(payload, null, 2));
+  return {...payload, active: true, neverExpires, expired: false};
+ }
+
+ function closePairCode() {
+  if (!isMaster()) throw Error('仅主控机可关闭配对接入');
+  const ts = now();
+  const payload = {enabled: false, code: '', ttlHours: 24, createdAt: ts, expiresAt: '', updatedAt: ts};
+  mkdirSync(hubDir, {recursive: true});
+  writeFileSync(path.join(hubDir, 'pair-code.json'), JSON.stringify(payload, null, 2));
+  return {...payload, active: false, neverExpires: false, expired: false};
+ }
+
+ function pruneOfflineDevices() {
+  if (!isMaster()) return {ok: false, removed: 0};
+  const d = getDb();
+  const cutoff = Date.now() - 5 * 60000;
+  const rows = d.prepare('SELECT id, receivedAt FROM devices').all();
+  const hbRows = d.prepare('SELECT deviceId, receivedAt FROM heartbeats').all();
+  const hbMap = new Map(hbRows.map(r => [r.deviceId, r.receivedAt]));
+  const allIds = new Set([...rows.map(r => r.id), ...hbRows.map(r => r.deviceId)]);
+  const devMap = new Map(rows.map(r => [r.id, r.receivedAt]));
+  const offlineIds = [...allIds].filter(id => {
+   const t = Math.max(Date.parse(devMap.get(id) || 0) || 0, Date.parse(hbMap.get(id) || 0) || 0);
+   return !t || t < cutoff;
+  });
+  if (!offlineIds.length) return {ok: true, removed: 0};
+  const delDev = d.prepare('DELETE FROM devices WHERE id = ?');
+  const delHb = d.prepare('DELETE FROM heartbeats WHERE deviceId = ?');
+  const delLog = d.prepare('DELETE FROM logs WHERE deviceId = ?');
+  const delDiag = d.prepare('DELETE FROM diagnostics WHERE deviceId = ?');
+  for (const id of offlineIds) {
+   delDev.run(id);
+   try { delHb.run(id); } catch {}
+   try { delLog.run(id); } catch {}
+   try { delDiag.run(id); } catch {}
+  }
+  return {ok: true, removed: offlineIds.length};
+ }
+
+ return {state, queryLogs, saveSharedConfig, readSharedConfig, pruneOfflineDevices, ensureHubId, getPairCode, rotatePairCode, closePairCode, isMaster};
 }

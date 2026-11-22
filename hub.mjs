@@ -97,10 +97,49 @@ function queryLogs(url){
  const limit=Math.min(2000,Math.max(1,Number(p.get('limit'))||300));
  return db.prepare('SELECT id,deviceId,deviceName,at,receivedAt,level,source,msg,extra FROM logs'+(where.length?' WHERE '+where.join(' AND '):'')+' ORDER BY at DESC,id DESC LIMIT '+limit).all(...args).map(r=>({...r,extra:r.extra?JSON.parse(r.extra):undefined}));
 }
+const pairFailures=new Map();
+function pairLockCheck(ip){
+ const rec=pairFailures.get(ip);
+ if(!rec)return false;
+ if(Date.now()>(rec.lockedUntil||0)){if(rec.lockedUntil)pairFailures.delete(ip);return false;}
+ return true;
+}
+function pairRecordFail(ip){
+ const rec=pairFailures.get(ip)||{count:0,lockedUntil:0};
+ rec.count++;
+ if(rec.count>=5)rec.lockedUntil=Date.now()+5*60000;
+ pairFailures.set(ip,rec);
+}
 export const hub=http.createServer(async(req,res)=>{
  res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Cache-Control','no-store');
  try{
   const url=new URL(req.url,'http://hub');
+  if(req.method==='POST'&&url.pathname==='/api/pair'){
+   const remoteIp=String(req.socket?.remoteAddress||'unknown');
+   if(pairLockCheck(remoteIp)){res.writeHead(429,{'Content-Type':'application/json'});return res.end(JSON.stringify({error:'配对码错误次数过多，请 5 分钟后再试'}));}
+   const body=await readBody(req,65536);
+   const inputCode=String(body.code||'').replace(/[\s-]+/g,'').trim();
+   const pairFile=path.join(dir,'pair-code.json');
+   let pairCfg=null;
+   try{if(existsSync(pairFile))pairCfg=JSON.parse(readFileSync(pairFile,'utf8').replace(/^\uFEFF/,''));}catch{}
+   const expired=pairCfg?.expiresAt&&Date.parse(pairCfg.expiresAt)<=Date.now();
+   if(!pairCfg?.enabled||expired||!pairCfg.code){
+    res.writeHead(403,{'Content-Type':'application/json'});
+    return res.end(JSON.stringify({error:'主控机当前未开放新设备配对或配对码已过期，请联系管理员刷新配对码'}));
+   }
+   if(!inputCode||!equal(inputCode,String(pairCfg.code))){
+    pairRecordFail(remoteIp);
+    res.writeHead(401,{'Content-Type':'application/json'});
+    return res.end(JSON.stringify({error:'6 位配对码不正确，请核对后重试'}));
+   }
+   pairFailures.delete(remoteIp);
+   let hubId='';
+   try{const hf=path.join(dir,'hub-id.json');if(existsSync(hf))hubId=String(JSON.parse(readFileSync(hf,'utf8')).hubId||'');}catch{}
+   const token=credentials._deployment||Object.values(credentials)[0]||'';
+   if(!token){res.writeHead(500,{'Content-Type':'application/json'});return res.end(JSON.stringify({error:'主控机尚未初始化同步凭证'}));}
+   res.writeHead(200,{'Content-Type':'application/json'});
+   return res.end(JSON.stringify({ok:true,hubId,token,deviceName:String(body.deviceName||'运营分机')}));
+  }
   if(req.method==='POST'&&url.pathname==='/api/logs'){
    const body=await readBody(req,8e6);
    if(typeof body.deviceId!=='string'||!body.deviceId||body.deviceId.length>200||!authorized(req,body.deviceId)){res.writeHead(401);return res.end();}
