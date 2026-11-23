@@ -26,6 +26,7 @@ import {installHotPosts} from './hot-posts.mjs';
 import {getWhitelistConfig,getTeamRoster,parseWhitelistInput,isWhitelistedUser,mergeTeamRoster} from './whitelist.mjs';
 import {createHubBridge,detectLanIps} from './hub-bridge.mjs';
 import {createLanDiscovery} from './lan-discovery.mjs';
+import {buildCodeManifest,applyRemoteUpdate} from './lan-updater.mjs';
 import {createLogger} from './logger.mjs';
 import {createNetworkDoctor,summarizeDiagnosis} from './network-doctor.mjs';
 import {installLogShipper} from './log-shipper.mjs';
@@ -194,6 +195,56 @@ if(process.env.NODE_ENV!=='test'){
  setInterval(()=>{feedback.sync();notifier.tick().catch(()=>{});},10000).unref();
  setInterval(()=>hotPosts.poll().catch(e=>logger.warn('hot-posts','热帖定时巡检失败：'+e.message)),60000).unref();
 }
+// 局域网热更新（LAN OTA）：分机检测到主控机发布新代码指纹后自动增量拉取并在空闲时 1 秒热重启生效
+const localManifestInit=(()=>{try{return buildCodeManifest(root);}catch{return {bundleHash:'',fileCount:0,version:packageInfo.version};}})();
+const updaterState={bundleHash:localManifestInit.bundleHash,updating:false,pendingRestart:false,lastCheckAt:'',lastUpdatedAt:'',lastError:'',updatedFiles:[]};
+function isWorkspaceBusy(){
+ return all('collection').some(j=>j.status==='运行中')||all('execution').some(x=>x.status==='发送中')||activeAICalls>0;
+}
+function triggerHotRestartIfIdle(){
+ if(!updaterState.pendingRestart||isWorkspaceBusy())return false;
+ logger.info('updater','当前无运行中任务，正在执行局域网热更新自动重启...');
+ setTimeout(()=>process.exit(75),600);
+ return true;
+}
+async function checkAndApplyLanUpdate({manual=false}={}){
+ if(hubBridge.isMaster())return {ok:true,updated:0,message:'本机为主控机，无需从远端拉取更新'};
+ if(updaterState.updating)return {ok:false,busy:true,message:'正在同步更新中，请稍候'};
+ const rc=get('reporting-config')||{};
+ if(!rc.enabled||!rc.url||!rc.token){
+  if(manual)throw Error('尚未连接主控机，请先输入 6 位配对码接入');
+  return {ok:false,skipped:true};
+ }
+ const remoteRel=getTeamRoster(get).sharedConfig?.updateRelease;
+ if(!manual&&(!remoteRel?.bundleHash||remoteRel.bundleHash===updaterState.bundleHash))return {ok:true,updated:0,idle:true};
+ updaterState.updating=true;updaterState.lastCheckAt=now();updaterState.lastError='';
+ try{
+  const hubBaseUrl=String(rc.url).replace(/\/api\/ingest\/?$/,'');
+  const res=await applyRemoteUpdate({root,hubBaseUrl,token:rc.token,deviceId:rc.deviceId||'',log:logger.log});
+  updaterState.bundleHash=res.bundleHash||updaterState.bundleHash;
+  if(res.updated>0){
+   updaterState.lastUpdatedAt=now();
+   updaterState.updatedFiles=res.files||[];
+   updaterState.pendingRestart=true;
+   const restarted=triggerHotRestartIfIdle();
+   return {...res,restarting:restarted,pendingRestart:!restarted};
+  }
+  return {...res,restarting:false,pendingRestart:false};
+ }catch(e){
+  updaterState.lastError=e.message;
+  logger.warn('updater','局域网热更新检查失败：'+e.message);
+  if(manual)throw e;
+  return {ok:false,error:e.message};
+ }finally{
+  updaterState.updating=false;
+ }
+}
+if(process.env.NODE_ENV!=='test'&&!hubBridge.isMaster()){
+ setInterval(()=>{
+  if(updaterState.pendingRestart){triggerHotRestartIfIdle();return;}
+  checkAndApplyLanUpdate({manual:false}).catch(()=>{});
+ },25000).unref();
+}
 const customers=installCustomers({all,get,put,now});
 const reporting=installReporting({all,get,put,now,managedDeployment:process.env.NODE_ENV!=='test'&&process.env.LEAD_IGNORE_DEPLOYMENT_CLIENT!=='1'});
 if(process.env.NODE_ENV!=='test'){const reportTimer=setInterval(()=>reporting.flush(),30000);reportTimer.unref();}
@@ -295,6 +346,13 @@ async function route(method,url,b,{automatic:automaticComment=false,commentAccou
   if(!hubBridge.isMaster())throw Object.assign(Error('仅主控机可操作'),{statusCode:403});
   return {peers:await lanDiscovery.scanPeers()};
  }
+ if(method==='POST'&&url==='/api/hub/push-update'){
+  if(!hubBridge.isMaster())throw Object.assign(Error('仅主控机可操作'),{statusCode:403});
+  const rel=hubBridge.publishUpdate({note:b.note});
+  logger.info('updater',`主控台已向全团队推送代码热更新（指纹 #${rel.bundleHash}，共 ${rel.fileCount} 个文件）`);
+  return {ok:true,release:rel};
+ }
+ if(method==='POST'&&url==='/api/update/check')return checkAndApplyLanUpdate({manual:true});
  if(method==='POST'&&url==='/api/lan/probe'){lanDiscovery.probeHubs();return lanDiscovery.state();}
  if(method==='POST'&&url==='/api/lan/pair'){
   const code=String(b.code||'').replace(/[\s-]+/g,'').trim();
@@ -371,7 +429,7 @@ async function route(method,url,b,{automatic:automaticComment=false,commentAccou
  if(method==='POST'&&url==='/api/collection-plan'){must(typeof b.goal==='string'&&b.goal.trim()&&b.goal.length<=2000,'请输入不超过2000字的目标');const result=await ai('plan',{goal:b.goal,capabilities});let parsed;try{parsed=JSON.parse(result.content.replace(/^```(?:json)?\s*|\s*```$/g,''))}catch{throw Error('AI计划格式错误，请重试')}const plan={...validatePlan(parsed),includeAuthors:false};put('plan',{id:randomUUID(),...plan,model:result.model,at:result.at});return {plan,capabilities}}
  if(method==='POST'&&(url==='/api/collect'||url==='/api/collect-stop'||url==='/api/collect-resume'||url==='/api/tikhub/config'||url==='/api/collector/config'))return collector.route(url,b);
 if(method==='GET'&&url==='/api/health')return {app:'tikhub-leads',version:packageInfo.version,workspace:root};
-if(method==='GET'&&url==='/api/state'){const s=settings();feedback.sync();return {version:packageInfo.version,...campaigns.state(),health:health(),...feedback.state(),...schedules.state(),...workflow.state(),...automation.state(),...reporting.state(),customers:customers.state(),...executor.state(),...douyin.state(),...logShipper.state(),...notifier.state(),...hotPosts.state(),hub:hubBridge.state(),lan:lanDiscovery.state(),network:networkDoctor.last(),whitelist:{...getWhitelistConfig(get),syncedAccounts:getTeamRoster(get).accounts,syncedContactedCount:getTeamRoster(get).contactedUserIds.length,sharedConfig:getTeamRoster(get).sharedConfig||{}},...collector.state(),analysisConfig:analysisQueue.configuration(),analysisJobs:analysisQueue.state(),analysisHistory:all('analysis-history'),metrics:metrics({leads:all('lead'),events:all('event'),accounts:all('account'),executions:all('execution')}),leads:all('lead'),accounts:all('account'),tasks:all('task'),events:all('event'),calls:all('calls'),settings:{...s,apiKey:undefined,hasKey:!!s.apiKey}}}
+if(method==='GET'&&url==='/api/state'){const s=settings();feedback.sync();return {version:packageInfo.version,...campaigns.state(),health:health(),...feedback.state(),...schedules.state(),...workflow.state(),...automation.state(),...reporting.state(),customers:customers.state(),...executor.state(),...douyin.state(),...logShipper.state(),...notifier.state(),...hotPosts.state(),hub:hubBridge.state(),lan:lanDiscovery.state(),updater:{...updaterState,remoteRelease:getTeamRoster(get).sharedConfig?.updateRelease||null},network:networkDoctor.last(),whitelist:{...getWhitelistConfig(get),syncedAccounts:getTeamRoster(get).accounts,syncedContactedCount:getTeamRoster(get).contactedUserIds.length,sharedConfig:getTeamRoster(get).sharedConfig||{}},...collector.state(),analysisConfig:analysisQueue.configuration(),analysisJobs:analysisQueue.state(),analysisHistory:all('analysis-history'),metrics:metrics({leads:all('lead'),events:all('event'),accounts:all('account'),executions:all('execution')}),leads:all('lead'),accounts:all('account'),tasks:all('task'),events:all('event'),calls:all('calls'),settings:{...s,apiKey:undefined,hasKey:!!s.apiKey}}}
  if(method==='POST'&&url==='/api/settings'){const old=settings();must(typeof b.baseUrl==='string'&&typeof b.model==='string','缺少模型配置');const u=new URL(b.baseUrl);must(['http:','https:'].includes(u.protocol),'接口地址无效');put('settings',{id:'settings',baseUrl:b.baseUrl,model:b.model,business:String(b.business||''),apiKey:b.clearKey?'':b.apiKey||old.apiKey});return {ok:true}}
  if(method==='POST'&&url==='/api/leads'){const rows=Array.isArray(b)?b:[b];must(rows.length<=500,'每批最多 500 条');for(const x of rows)must(x.userId&&x.content&&x.sourceId,'每条线索需要用户ID、来源ID和原文');let added=0;for(const x of rows){if(all('lead').some(l=>l.sourceId===String(x.sourceId)))continue;put('lead',{id:randomUUID(),userId:String(x.userId),name:String(x.name||x.userId),sourceId:String(x.sourceId),content:String(x.content),context:String(x.context||''),url:String(x.url||''),createdAt:now(),status:'待处理',analysis:null});added++}return {added}}
  if(method==='POST'&&url==='/api/accounts'){must(b.operator&&b.platformId,'请填写运营和平台账号ID');must(!all('account').some(x=>x.platformId===b.platformId),'该账号已登记');return put('account',{id:randomUUID(),operator:b.operator,platformId:b.platformId,name:b.name||b.platformId,status:'已登记 · 登录待验证'})}

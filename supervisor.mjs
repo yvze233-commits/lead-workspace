@@ -110,6 +110,9 @@ function startServer() {
   if (code === 98) {
    console.error('工作台端口已占用，请先停止旧实例。');
    stop(1);
+  } else if (code === 75 && !stopping) {
+   console.log('检测到局域网热更新完成，正在 1 秒内无缝重启工作台...');
+   restartTimer = setTimeout(startServer, 250);
   } else if (!stopping) {
    restartTimer = setTimeout(startServer, 5000);
   }

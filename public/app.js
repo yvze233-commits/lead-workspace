@@ -328,9 +328,10 @@ function analysisHistory(c){
 }
 
 function reportingPage(){
- const c=state.reporting||{};
+ const c=state.reporting||{},up=state.updater||{};
  const pairBlock=isMasterConsole()?'':lanPairCardHtml();
- return title('数据上报','本机独立运营，总控制台仅接收增量同步；换局域网后已配对分机 3 秒自动识别主控机新 IP。')+pairBlock+'<div class="split"><form id="reporting-form" class="panel spot"><h2>总部同步配置</h2><div class="form-grid"><label>本机设备名<input name="deviceName" required value="'+esc(c.deviceName||'')+'"></label><label>接收地址<input name="url" type="url" required value="'+esc(c.url||'')+'"></label></div><label>设备凭证<input type="password" name="token" autocomplete="new-password" placeholder="留空保留原凭证"></label><label class="check-line"><input type="checkbox" name="enabled" '+(c.enabled?'checked':'')+'>启用每 30 秒自动增量上报</label><div class="form-actions"><button class="primary">保存配置</button></div></form><section class="panel spot"><div class="panel-head"><h2>同步状态</h2>'+badge(c.status||'未同步')+'</div><dl class="evidence-list"><div><dt>当前状态</dt><dd>'+esc(c.status||'尚未上报')+'</dd></div><div><dt>最近成功</dt><dd>'+(c.sentAt?time(c.sentAt):'尚无记录')+'</dd></div>'+(c.error?'<div><dt>错误信息</dt><dd class="text-danger">'+esc(c.error)+'</dd></div>':'')+'</dl><div class="form-actions"><button data-report-now class="primary">立即上报</button></div></section></div>';
+ const otaStatus=up.pendingRestart?'新版本已下载，等待当前任务空闲后自动重启生效':up.lastUpdatedAt?'已同步至主控最新版（#'+(up.bundleHash||'')+' · '+time(up.lastUpdatedAt)+'）':'当前代码指纹 #'+(up.bundleHash||'—')+(up.remoteRelease?.bundleHash&&up.remoteRelease.bundleHash!==up.bundleHash?' · 发现主控新版本 #'+up.remoteRelease.bundleHash:'');
+ return title('数据上报','本机独立运营，总控制台仅接收增量同步；换局域网后已配对分机 3 秒自动识别主控机新 IP，并支持主控一键推送热更新。')+pairBlock+'<div class="split"><form id="reporting-form" class="panel spot"><h2>总部同步配置</h2><div class="form-grid"><label>本机设备名<input name="deviceName" required value="'+esc(c.deviceName||'')+'"></label><label>接收地址<input name="url" type="url" required value="'+esc(c.url||'')+'"></label></div><label>设备凭证<input type="password" name="token" autocomplete="new-password" placeholder="留空保留原凭证"></label><label class="check-line"><input type="checkbox" name="enabled" '+(c.enabled?'checked':'')+'>启用每 30 秒自动增量上报</label><div class="form-actions"><button class="primary">保存配置</button></div></form><section class="panel spot"><div class="panel-head"><h2>同步与热更新状态</h2>'+badge(c.status||'未同步')+'</div><dl class="evidence-list"><div><dt>当前状态</dt><dd>'+esc(c.status||'尚未上报')+'</dd></div><div><dt>最近成功</dt><dd>'+(c.sentAt?time(c.sentAt):'尚无记录')+'</dd></div><div><dt>局域网热更新</dt><dd>'+esc(otaStatus)+'</dd></div>'+(c.error?'<div><dt>错误信息</dt><dd class="text-danger">'+esc(c.error)+'</dd></div>':'')+'</dl><div class="form-actions"><button data-report-now class="primary">立即上报</button>'+(isMasterConsole()?'':'<button type="button" data-check-update>立即拉取主控更新</button>')+'</div></section></div>';
 }
 
 function automationPanel(){
@@ -702,8 +703,11 @@ function teamWorkspace(){
  ];
  const hero='<div class="mc-hero-ribbon">'+kpis.map(([k,v,sub,c])=>`<div class="mc-kpi-card spot" style="--mc-accent:${c}"><div class="mc-kpi-head"><span>${k}</span></div><strong class="mc-kpi-val">${esc(v)}</strong><div class="mc-kpi-sub"><span>${esc(sub)}</span></div></div>`).join('')+'</div>';
 
+ const localHash=hub.localManifest?.bundleHash||'';
+ const pushedRel=sh.updateRelease||null;
+ const pushLabel=pushedRel&&pushedRel.bundleHash===localHash?`已推送最新 (#${localHash})`:`推送更新到所有分机 (#${localHash||'—'})`;
  const devTable=`<section class="panel spot">
-  <div class="panel-head"><div><h2>团队运营电脑与产出矩阵</h2><p>汇总所有接入电脑的小红书/抖音登录状态、日志完整性校验、网络体检与业务产出</p></div><div class="form-actions"><button type="button" class="primary" data-flush-all-sync>立即同步本机数据与日志</button><button type="button" data-upload-diagnostics>上传本机诊断包</button>${devs.some(d=>!d.online)?'<button type="button" data-prune-offline-devices>清理离线设备</button>':''}</div></div>
+  <div class="panel-head"><div><h2>团队运营电脑与产出矩阵</h2><p>汇总所有接入电脑的小红书/抖音登录状态、日志完整性校验、网络体检与业务产出；支持一键将本机最新代码热推送给所有分机（30 秒内自动生效）</p></div><div class="form-actions"><button type="button" class="primary magnet-btn star-btn" data-push-update>${esc(pushLabel)}</button><button type="button" data-flush-all-sync>立即同步本机数据与日志</button><button type="button" data-upload-diagnostics>上传本机诊断包</button>${devs.some(d=>!d.online)?'<button type="button" data-prune-offline-devices>清理离线设备</button>':''}</div></div>
   <div class="record-table-scroll">${productTable(['设备 / 心跳','日志完整度','双平台账号','网络体检','累计产出','24h 异常'],(devs.length?devs:[{
    deviceId:'local',deviceName:state.reporting?.deviceName||'本机总控工作站',hostname:'本机',version:state.version||'',online:true,receivedAt:new Date().toISOString(),
    logUploadRate:Number(state.logShipping?.successRate??100),logs24h:(hub.recentLogs||[]).length,
@@ -1213,6 +1217,30 @@ document.addEventListener('click',async e=>{
    await refresh();
   }catch(err){toast(err.message);}
   finally{b.disabled=false;}
+  return;
+ }
+ if(b.hasAttribute('data-push-update')){
+  b.disabled=true;const orig=b.textContent;b.textContent='发布热更新中…';
+  try{
+   const res=await api('hub/push-update',{note:'主控台一键推送'});
+   await refresh();
+   const rel=res.release||{};
+   toast(`已发布局域网热更新 #${rel.bundleHash||''}（${rel.fileCount||0} 个文件），所有在线分机将在 30 秒内自动同步并在空闲时无感重启`);
+  }catch(err){toast('推送更新失败：'+err.message);}
+  finally{b.disabled=false;b.textContent=orig;}
+  return;
+ }
+ if(b.hasAttribute('data-check-update')){
+  b.disabled=true;const orig=b.textContent;b.textContent='检查并拉取中…';
+  try{
+   const res=await api('update/check',{});
+   await refresh();
+   if(res.restarting)toast(`已同步 ${res.updated||0} 个更新文件，工作台将在 1 秒内无感重启生效…`);
+   else if(res.pendingRestart)toast(`已下载 ${res.updated||0} 个更新文件，当前有任务运行中，任务空闲后将自动重启生效`);
+   else if(res.skipped)toast(res.reason||'当前已是最新版本');
+   else toast('当前已是主控机最新版本');
+  }catch(err){toast('检查更新失败：'+err.message);}
+  finally{b.disabled=false;b.textContent=orig;}
   return;
  }
  if(b.hasAttribute('data-flush-all-sync')){

@@ -1,4 +1,5 @@
 import {applyDelta} from './sync-protocol.mjs';
+import {buildCodeManifest,readAllowedUpdateFile} from './lan-updater.mjs';
 import http from 'node:http';
 import {DatabaseSync} from 'node:sqlite';
 import {existsSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';
@@ -82,13 +83,14 @@ function listSharedHotPosts(){
 function readSharedConfig(){
  const r=db.prepare("SELECT body FROM shared_config WHERE id='global'").get();
  const c=r?JSON.parse(r.body):{};
- return {teamAccounts:Array.isArray(c.teamAccounts)?c.teamAccounts:[],ignoredUsers:Array.isArray(c.ignoredUsers)?c.ignoredUsers:[],peerKeywords:Array.isArray(c.peerKeywords)?c.peerKeywords:[],webhookUrl:String(c.webhookUrl||''),updatedAt:c.updatedAt||''};
+ return {teamAccounts:Array.isArray(c.teamAccounts)?c.teamAccounts:[],ignoredUsers:Array.isArray(c.ignoredUsers)?c.ignoredUsers:[],peerKeywords:Array.isArray(c.peerKeywords)?c.peerKeywords:[],webhookUrl:String(c.webhookUrl||''),updateRelease:c.updateRelease||null,updatedAt:c.updatedAt||''};
 }
 function saveSharedConfig(b){
+ const old=readSharedConfig();
  const split=v=>(Array.isArray(v)?v:String(v||'').split(/[\r\n,，;；、]+/)).map(x=>String(x||'').trim().slice(0,120)).filter(Boolean).slice(0,1000);
  const webhookUrl=String(b.webhookUrl||'').trim().slice(0,500);
  if(webhookUrl&&!/^https?:\/\//i.test(webhookUrl))throw Error('Webhook 地址无效');
- const cfg={teamAccounts:[...new Set(split(b.teamAccounts))],ignoredUsers:[...new Set(split(b.ignoredUsers))],peerKeywords:[...new Set(split(b.peerKeywords))],webhookUrl,updatedAt:new Date().toISOString()};
+ const cfg={teamAccounts:[...new Set(split(b.teamAccounts))],ignoredUsers:[...new Set(split(b.ignoredUsers))],peerKeywords:[...new Set(split(b.peerKeywords))],webhookUrl,updateRelease:b.updateRelease!==undefined?b.updateRelease:old.updateRelease,updatedAt:new Date().toISOString()};
  db.prepare("INSERT OR REPLACE INTO shared_config VALUES('global',?)").run(JSON.stringify(cfg));
  return cfg;
 }
@@ -205,6 +207,26 @@ export const hub=http.createServer(async(req,res)=>{
    if(!token){res.writeHead(500,{'Content-Type':'application/json'});return res.end(JSON.stringify({error:'主控机尚未初始化同步凭证'}));}
    res.writeHead(200,{'Content-Type':'application/json'});
    return res.end(JSON.stringify({ok:true,hubId,token,deviceName:String(body.deviceName||'运营分机')}));
+  }
+  if(req.method==='GET'&&url.pathname==='/api/update/manifest'){
+   const devId=String(req.headers['x-device-id']||url.searchParams.get('deviceId')||'');
+   if(!authorized(req,devId)&&!adminAllowed(req,url)){res.writeHead(401);return res.end();}
+   const manifest=buildCodeManifest(process.env.HUB_CODE_ROOT||root);
+   res.setHeader('Content-Type','application/json');
+   return res.end(JSON.stringify({...manifest,release:readSharedConfig().updateRelease}));
+  }
+  if(req.method==='GET'&&url.pathname==='/api/update/file'){
+   const devId=String(req.headers['x-device-id']||url.searchParams.get('deviceId')||'');
+   if(!authorized(req,devId)&&!adminAllowed(req,url)){res.writeHead(401);return res.end();}
+   const rel=url.searchParams.get('path')||'';
+   try{
+    const buf=readAllowedUpdateFile(process.env.HUB_CODE_ROOT||root,rel);
+    res.setHeader('Content-Type','application/octet-stream');
+    return res.end(buf);
+   }catch(err){
+    res.writeHead(err.statusCode||400,{'Content-Type':'application/json'});
+    return res.end(JSON.stringify({error:err.message}));
+   }
   }
   if(req.method==='POST'&&url.pathname==='/api/hot-posts/share'){
    const body=await readBody(req,512000);

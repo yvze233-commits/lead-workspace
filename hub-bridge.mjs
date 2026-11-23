@@ -1,4 +1,5 @@
 import {DatabaseSync} from 'node:sqlite';
+import {buildCodeManifest} from './lan-updater.mjs';
 import {existsSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
 import {randomBytes} from 'node:crypto';
 import {hostname as osHostname, networkInterfaces} from 'node:os';
@@ -180,12 +181,14 @@ export function createHubBridge({root, dataDir, get, put, now}) {
    ignoredUsers: Array.isArray(c.ignoredUsers) ? c.ignoredUsers : [],
    peerKeywords: Array.isArray(c.peerKeywords) ? c.peerKeywords : [],
    webhookUrl: String(c.webhookUrl || ''),
+   updateRelease: c.updateRelease || null,
    updatedAt: c.updatedAt || ''
   };
  }
 
  function saveSharedConfig(b = {}) {
   assertMaster();
+  const old = readSharedConfig();
   const split = v => (Array.isArray(v) ? v : String(v || '').split(/[\r\n,，;；、]+/)).map(x => String(x || '').trim().slice(0, 120)).filter(Boolean).slice(0, 1000);
   const webhookUrl = String(b.webhookUrl || '').trim().slice(0, 500);
   if (webhookUrl && !/^https?:\/\//i.test(webhookUrl)) throw Error('Webhook 地址无效，需以 http:// 或 https:// 开头');
@@ -194,12 +197,30 @@ export function createHubBridge({root, dataDir, get, put, now}) {
    ignoredUsers: [...new Set(split(b.ignoredUsers))],
    peerKeywords: [...new Set(split(b.peerKeywords))],
    webhookUrl,
+   updateRelease: b.updateRelease !== undefined ? b.updateRelease : old.updateRelease,
    updatedAt: now()
   };
   getDb().prepare("INSERT OR REPLACE INTO shared_config VALUES('global',?)").run(JSON.stringify(cfg));
-  const currentRoster = get('team-roster') || {id: 'team-roster', accounts: [], contactedUserIds: [], contactedCommentIds: []};
-  put('config', {...currentRoster, id: 'team-roster', sharedConfig: cfg, updatedAt: cfg.updatedAt});
+  if (typeof get === 'function' && typeof put === 'function') {
+   const currentRoster = get('team-roster') || {id: 'team-roster', accounts: [], contactedUserIds: [], contactedCommentIds: []};
+   put('config', {...currentRoster, id: 'team-roster', sharedConfig: cfg, updatedAt: cfg.updatedAt});
+  }
   return cfg;
+ }
+
+ function publishUpdate({note = ''} = {}) {
+  assertMaster();
+  const m = buildCodeManifest(root);
+  const release = {
+   version: m.version,
+   bundleHash: m.bundleHash,
+   fileCount: m.fileCount,
+   note: String(note || '主控机一键推送最新代码更新').trim().slice(0, 200),
+   publishedAt: now()
+  };
+  const old = readSharedConfig();
+  saveSharedConfig({...old, updateRelease: release});
+  return release;
  }
 
  function queryLogs(params = {}) {
@@ -373,6 +394,7 @@ export function createHubBridge({root, dataDir, get, put, now}) {
     warns24h: totalWarns24h
    },
    sharedConfig: readSharedConfig(),
+   localManifest: (() => { try { const m = buildCodeManifest(root); return {version: m.version, bundleHash: m.bundleHash, fileCount: m.fileCount}; } catch { return null; } })(),
    autoTeamAccounts: (() => {
     const map = new Map();
     const putA = (platformId, name, platform = 'xhs', deviceName = '') => {
@@ -486,5 +508,5 @@ export function createHubBridge({root, dataDir, get, put, now}) {
   return {ok: true, removed: offlineIds.length};
  }
 
- return {state, queryLogs, saveSharedConfig, readSharedConfig, pruneOfflineDevices, ensureHubId, getPairCode, rotatePairCode, closePairCode, isMaster};
+ return {state, queryLogs, saveSharedConfig, readSharedConfig, publishUpdate, pruneOfflineDevices, ensureHubId, getPairCode, rotatePairCode, closePairCode, isMaster};
 }
