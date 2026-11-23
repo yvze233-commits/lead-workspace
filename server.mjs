@@ -2,7 +2,7 @@ import {bootstrapConfig} from './bootstrap-config.mjs';
 import {validateLocalRequest} from './http-guard.mjs';
 import {saveAdminConfig} from './admin-config.mjs';
 import {installAutoReview,reviewVersion} from './auto-review.mjs';
-import {commentInstruction,commentVersion,commentProfile,assertCommentStyle,recentComments} from './comment-style.mjs';
+import {commentInstruction,commentVersion,commentProfile,assertCommentStyle,recentComments,detectCommentScenario} from './comment-style.mjs';
 import {evidenceVersion} from './contact-policy.mjs';
 import {installCampaigns} from './campaigns.mjs';
 import {installCoordination} from './coordination.mjs';
@@ -437,7 +437,8 @@ if(method==='GET'&&url==='/api/state'){const s=settings();feedback.sync();return
  if(method==='POST'&&url==='/api/event'){must(b.eventId&&b.taskId,'缺少事件ID或任务ID');if(get(b.eventId))return {ok:true,duplicate:true};const t=get(b.taskId);must(t?.leadId,'任务不存在');must(['评论成功','私信成功','发送失败','结果未知','收到回复','有效咨询','预约试听','已成交','已拒绝'].includes(b.action),'动作无效');const l=get(t.leadId);must(!(isBlocked(l.userId)&&['评论成功','私信成功'].includes(b.action)),'该用户已停止触达');const related=b.relatedEventId?get(b.relatedEventId):null;if(b.relatedEventId)must(related?.taskId===t.id&&['评论成功','私信成功'].includes(related.action),'请选择同一任务的成功触达记录');const e={id:b.eventId,relatedEventId:related?.id||'',channel:related?(related.action==='私信成功'?'dm':'comment'):(b.action==='私信成功'?'dm':b.action==='评论成功'?'comment':''),taskId:t.id,accountId:t.accountId,leadId:t.leadId,action:b.action,note:String(b.note||''),at:now(),source:'人工回填'};db.exec('BEGIN');try{put('event',e);if(['已拒绝','已成交'].includes(b.action)){for(const other of all('lead').filter(x=>x.userId===l.userId))put('lead',{...other,status:b.action});for(const task of all('task').filter(x=>x.userId===l.userId))put('task',{...task,status:'已完成'})}else{put('lead',{...l,status:b.action});put('task',{...t,status:'跟进中'})}db.exec('COMMIT')}catch(e){db.exec('ROLLBACK');throw e}return e}
  if(method==='POST'&&url==='/api/ai'){const l=get(b.leadId);must(l?.userId,'线索不存在');must(b.fromQueue||!all('analysis-job').some(x=>x.leadId===l.id&&x.status==='分析中'),'该线索正在队列中分析');if(b.scene==='classify'&&!b.fromQueue)return {queued:analysisQueue.enqueue(l.id,{force:true})?1:0};if(b.scene==='comment')executor.checkLead(l);
   const profile=automaticComment&&b.scene==='comment'?commentProfile(get('workflow-config'),commentAccountId):null;
-  const experience=['寻找机构','比较课程'].includes(l.analysis?.demandType)?profile?.experience:'';const manualAccountId=!profile&&b.scene==='comment'?all('task').find(t=>t.leadId===l.id&&!['已取消','已完成'].includes(t.status))?.accountId||get('workflow-config')?.accountId:'';const voice=b.scene!=='comment'?{}:{commentExperience:profile?experience||'':commentProfile(get('workflow-config'),manualAccountId).experience,recentComments:recentComments(all('execution'),profile?commentAccountId:manualAccountId,{limit:8})};
+  const scenarioGuide=b.scene==='comment'?detectCommentScenario(l.content,l.context):null;
+  const experience=['寻找机构','比较课程'].includes(l.analysis?.demandType)?profile?.experience:'';const manualAccountId=!profile&&b.scene==='comment'?all('task').find(t=>t.leadId===l.id&&!['已取消','已完成'].includes(t.status))?.accountId||get('workflow-config')?.accountId:'';const voice=b.scene!=='comment'?{}:{commentExperience:profile?experience||'':commentProfile(get('workflow-config'),manualAccountId).experience,recentComments:recentComments(all('execution'),profile?commentAccountId:manualAccountId,{limit:8}),scenarioGuide,replyTargetReminder:'注意：你回复的对象是 lead.content（评论者本人），不是原帖博主（lead.context 仅作背景参考）。'};
   const context=profile?{lead:{content:l.content,context:l.context,analysis:l.analysis},...voice}:{lead:{...l,xsecToken:undefined},...voice,history:all('event').filter(x=>all('lead').some(other=>other.id===x.leadId&&other.userId===l.userId)),customer:((c)=>c&&({...c,signals:c.signals.map(({id,content,context,analysis,sourcePublishedAt})=>({id,content,context,analysis,sourcePublishedAt}))}))(customers.state().find(c=>c.userId===l.userId))};
   const recentForStyle=automaticComment?recentComments(all('execution'),commentAccountId):[];
   if(profile){const previous=all('comment-rejection').filter(r=>r.leadId===l.id&&r.profileVersion===profile.version).at(-1);if(previous)context.previousRejection={content:previous.content,reason:previous.reason,correction:'重新生成，不重复被拒绝的表达。个人经历只能原样使用 commentExperience，不得增加任何第一人称经历。'};}
@@ -446,7 +447,7 @@ if(method==='GET'&&url==='/api/state'){const s=settings();feedback.sync();return
    const cleanComment=s=>String(s||'').trim().replace(/^["“「『]+|["”」』]+$/g,'').trim();
    result={...result,content:cleanComment(result.content)};
    try{
-    assertCommentStyle(result.content,{automatic:automaticComment,experience,leadContent:l.content,recent:recentForStyle});
+    assertCommentStyle(result.content,{automatic:automaticComment,experience,leadContent:l.content,leadContext:l.context,recent:recentForStyle});
    }catch(firstError){
     put('comment-rejection',{id:randomUUID(),leadId:l.id,accountId:commentAccountId||'',profileVersion:profile?.version||commentVersion,content:result.content,reason:firstError.message,at:now()});
     // 首次草稿触发话术/开头/相似度拦截时，立即附带失败原因让模型当场自纠重写一次，大幅提升一次合格率
@@ -454,7 +455,7 @@ if(method==='GET'&&url==='/api/state'){const s=settings();feedback.sync();return
     result=await ai(b.scene,retryContext);
     result={...result,content:cleanComment(result.content)};
     try{
-     assertCommentStyle(result.content,{automatic:automaticComment,experience,leadContent:l.content,recent:recentForStyle});
+     assertCommentStyle(result.content,{automatic:automaticComment,experience,leadContent:l.content,leadContext:l.context,recent:recentForStyle});
     }catch(secondError){
      put('comment-rejection',{id:randomUUID(),leadId:l.id,accountId:commentAccountId||'',profileVersion:profile?.version||commentVersion,content:result.content,reason:secondError.message,at:now()});
      throw secondError;
