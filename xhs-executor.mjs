@@ -7,6 +7,7 @@ import net from 'node:net';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {enableProfileSecureDns, shouldBypassLocalProxy, summarizeDiagnosis} from './network-doctor.mjs';
+import {resolveSandboxSpec, ensureLocalProxyBridge, buildSandboxEdgeFlags, applyCdpSandboxEmulation, probeAccountProxy} from './account-sandbox.mjs';
 
 const BROWSER_CANDIDATES = [
  'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
@@ -192,11 +193,11 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
 
  const checkState = () => get('executor-check') || {id: 'executor-check', connected: false, loggedIn: false, username: '', platformId: '', at: ''};
 
- function readSavedPort() {
-  try { return Number(JSON.parse(readFileSync(portFile, 'utf8'))?.port) || 0; } catch { return 0; }
+ function readSavedPort(pFile = portFile) {
+  try { return Number(JSON.parse(readFileSync(pFile, 'utf8'))?.port) || 0; } catch { return 0; }
  }
- function savePort(port) {
-  try { mkdirSync(path.dirname(portFile), {recursive: true}); writeFileSync(portFile, JSON.stringify({port, at: now()})); } catch {}
+ function savePort(port, pFile = portFile) {
+  try { mkdirSync(path.dirname(pFile), {recursive: true}); writeFileSync(pFile, JSON.stringify({port, at: now()})); } catch {}
  }
 
  async function isPortAlive(port) {
@@ -207,50 +208,68 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
   } catch { return false; }
  }
 
- async function ensureBrowser({visible = true, minimized = false} = {}) {
-  const fixedPort = Number(process.env.LEAD_XHS_DEBUG_PORT || 9223);
-  if (await isPortAlive(fixedPort)) {
+ async function ensureBrowser({visible = true, minimized = false, account = null} = {}) {
+  const spec = resolveSandboxSpec(root, 'xhs', account);
+  const isDefaultSlot = spec.slot === 'default' && !spec.account?.proxyUrl;
+  const fixedPort = isDefaultSlot ? Number(process.env.LEAD_XHS_DEBUG_PORT || 9223) : spec.basePort;
+  if (isDefaultSlot && await isPortAlive(fixedPort)) {
    debugPort = fixedPort;
-   savePort(fixedPort);
+   savePort(fixedPort, spec.portFile);
    return fixedPort;
   }
-  if (await isPortAlive(debugPort)) return debugPort;
-  const savedPort = readSavedPort();
+  if (isDefaultSlot && await isPortAlive(debugPort)) return debugPort;
+  const savedPort = readSavedPort(spec.portFile);
   if (await isPortAlive(savedPort)) {
-   debugPort = savedPort;
+   if (isDefaultSlot) debugPort = savedPort;
    return savedPort;
   }
   const exe = findXhsBrowser();
   if (!exe) throw Error('未在本机找到 Microsoft Edge 或 Chrome 浏览器，无法启动小红书执行器');
-  mkdirSync(profileDir, {recursive: true});
-  const networkArgs = [];
-  try {
-   if (await shouldBypassLocalProxy()) networkArgs.push('--no-proxy-server');
-   const report = doctor?.last?.() || null;
-   const dnsBroken = report?.issues?.some(i => ['DNS_POLLUTED', 'ADAPTER_DNS_HIJACKED', 'TUN_ADAPTER_LEFT'].includes(i.code));
-   if ((dnsBroken || process.env.LEAD_SECURE_DNS === '1') && enableProfileSecureDns(profileDir)) {
-    log('warn', 'xhs', '检测到 DNS 异常，已为小红书浏览器启用安全 DNS（阿里/腾讯 DoH）');
+  mkdirSync(spec.profileDir, {recursive: true});
+
+  let localProxyUrl = '';
+  if (spec.account?.proxyUrl) {
+   if (spec.account.strictProxy !== false) {
+    const check = await probeAccountProxy(spec.account).catch(e => ({ok: false, error: e.message}));
+    if (!check.ok) {
+     throw Error(`账号「${spec.account.name || spec.slot}」专属家宽代理不可达（${check.error || '连接失败'}），已触发断连防泄露保护，阻止国内 IP 裸连发评`);
+    }
    }
-  } catch {}
-  if (networkArgs.length) log('info', 'xhs', '小红书浏览器启动参数：' + networkArgs.join(' '));
+   localProxyUrl = await ensureLocalProxyBridge(spec.account.proxyUrl);
+  }
+
+  const networkArgs = [];
+  if (localProxyUrl) {
+   networkArgs.push(...buildSandboxEdgeFlags({localProxyUrl, windowSize: spec.windowSize}));
+  } else {
+   try {
+    if (await shouldBypassLocalProxy()) networkArgs.push('--no-proxy-server');
+    const report = doctor?.last?.() || null;
+    const dnsBroken = report?.issues?.some(i => ['DNS_POLLUTED', 'ADAPTER_DNS_HIJACKED', 'TUN_ADAPTER_LEFT'].includes(i.code));
+    if ((dnsBroken || process.env.LEAD_SECURE_DNS === '1') && enableProfileSecureDns(spec.profileDir)) {
+     log('warn', 'xhs', '检测到 DNS 异常，已为小红书浏览器启用安全 DNS（阿里/腾讯 DoH）');
+    }
+   } catch {}
+  }
+  if (networkArgs.length) log('info', 'xhs', `小红书浏览器 [${spec.slot}] 启动参数：` + networkArgs.join(' '));
   const port = fixedPort || await pickFreePort();
   const tryPort = async p => {
    const args = [
     `--remote-debugging-port=${p}`,
-    `--user-data-dir=${profileDir}`,
+    `--user-data-dir=${spec.profileDir}`,
     '--no-first-run',
     '--no-default-browser-check',
     '--disable-blink-features=AutomationControlled',
     ...networkArgs,
-    ...(visible ? ['--new-window', '--window-size=1180,820', ...(minimized ? ['--start-minimized'] : []), 'https://www.xiaohongshu.com/explore'] : ['--headless=new', 'about:blank'])
+    ...(visible ? ['--new-window', `--window-size=${spec.windowSize || '1180,820'}`, ...(minimized ? ['--start-minimized'] : []), 'https://www.xiaohongshu.com/explore'] : ['--headless=new', 'about:blank'])
    ];
    browserProc = spawn(exe, args, {stdio: 'ignore', windowsHide: !visible, detached: true});
    browserProc.unref();
    const deadline = Date.now() + 15000;
    while (Date.now() < deadline) {
     if (await isPortAlive(p)) {
-     debugPort = p;
-     savePort(p);
+     if (isDefaultSlot) debugPort = p;
+     savePort(p, spec.portFile);
      return p;
     }
     await new Promise(r => setTimeout(r, 300));
@@ -276,7 +295,7 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
   return created.webSocketDebuggerUrl;
  }
 
- async function withPage(fn, {visible = true, waitIdleMs = 25000, minimized = false} = {}) {
+ async function withPage(fn, {visible = true, waitIdleMs = 25000, minimized = false, account = null} = {}) {
   const deadline = Date.now() + waitIdleMs;
   while (busy) {
    if (Date.now() >= deadline) throw Error('小红书浏览器正在执行其他任务，请稍后重试');
@@ -285,12 +304,13 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
   busy = true;
   let cdp;
   try {
-   const port = await ensureBrowser({visible, minimized});
+   const port = await ensureBrowser({visible, minimized, account});
    const wsUrl = await getPageTarget(port);
    cdp = new CDPClient(wsUrl);
    await cdp.connect();
    await cdp.send('Page.enable');
    await cdp.send('Network.enable');
+   if (account) await applyCdpSandboxEmulation(cdp, account);
    return await fn(cdp);
   } finally {
    cdp?.close();
@@ -298,7 +318,7 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
   }
  }
 
- async function readLoginInfo(cdp, navigate = false) {
+ async function readLoginInfo(cdp, navigate = false, targetAccount = null) {
   if (navigate) {
    await cdp.send('Page.navigate', {url: 'https://www.xiaohongshu.com/explore'});
    await new Promise(r => setTimeout(r, 3200));
@@ -372,7 +392,7 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
   });
 
   if (loggedIn && platformId) {
-   let account = all('account').find(a => a.platformId === platformId && (!a.platform || a.platform === 'xiaohongshu'));
+   let account = (targetAccount?.id && get(targetAccount.id)) || all('account').find(a => a.platformId === platformId && (!a.platform || a.platform === 'xiaohongshu'));
    if (!account) {
     account = put('account', {
      id: randomUUID(),
@@ -384,7 +404,7 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
      verifiedAt: now()
     });
    } else {
-    account = put('account', {...account, name: username || account.name, status: '已验证登录', verifiedAt: now()});
+    account = put('account', {...account, platformId, name: username || account.name, status: '已验证登录', verifiedAt: now()});
    }
    const wf = get('workflow-config');
    if (!wf?.accountId) {
@@ -405,19 +425,21 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
   return saved;
  }
 
- async function checkLogin({launch = false} = {}) {
-  const fixedPort = Number(process.env.LEAD_XHS_DEBUG_PORT || 9223);
+ async function checkLogin({launch = false, account = null} = {}) {
+  const spec = resolveSandboxSpec(root, 'xhs', account);
+  const isDefaultSlot = spec.slot === 'default' && !spec.account?.proxyUrl;
+  const fixedPort = isDefaultSlot ? Number(process.env.LEAD_XHS_DEBUG_PORT || 9223) : spec.basePort;
   let activePort = 0;
-  if (await isPortAlive(fixedPort)) activePort = fixedPort;
-  else if (await isPortAlive(debugPort)) activePort = debugPort;
-  else if (await isPortAlive(readSavedPort())) activePort = readSavedPort();
+  if (isDefaultSlot && await isPortAlive(fixedPort)) activePort = fixedPort;
+  else if (isDefaultSlot && await isPortAlive(debugPort)) activePort = debugPort;
+  else if (await isPortAlive(readSavedPort(spec.portFile))) activePort = readSavedPort(spec.portFile);
 
-  if (!activePort && launch && existsSync(profileDir)) {
+  if (!activePort && launch && existsSync(spec.profileDir)) {
    try {
-    activePort = await ensureBrowser({visible: true, minimized: true});
-    log('info', 'xhs', '小红书浏览器未运行，已自动以最小化方式重新启动');
+    activePort = await ensureBrowser({visible: true, minimized: true, account});
+    log('info', 'xhs', `小红书浏览器 [${spec.slot}] 未运行，已自动以最小化方式重新启动`);
     await new Promise(r => setTimeout(r, 3500));
-    return withPage(cdp => readLoginInfo(cdp, true), {visible: true, minimized: true});
+    return withPage(cdp => readLoginInfo(cdp, true, account), {visible: true, minimized: true, account});
    } catch (error) {
     log('error', 'xhs', '自动启动小红书浏览器失败：' + error.message);
    }
@@ -433,29 +455,29 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
     at: now()
    });
   }
-  debugPort = activePort;
-  savePort(activePort);
-  return withPage(cdp => readLoginInfo(cdp, false), {visible: true});
+  if (isDefaultSlot) debugPort = activePort;
+  savePort(activePort, spec.portFile);
+  return withPage(cdp => readLoginInfo(cdp, false, account), {visible: true, account});
  }
 
- async function getLoginQrcode() {
+ async function getLoginQrcode({account = null} = {}) {
   let network = null;
-  if (doctor) network = await doctor.preflight('xhs').catch(() => null);
-  const result = await getLoginQrcodeInner();
+  if (doctor && !account?.proxyUrl) network = await doctor.preflight('xhs').catch(() => null);
+  const result = await getLoginQrcodeInner(account);
   if (!result.is_logged_in && !result.img) {
-   const fresh = doctor ? await doctor.diagnose({force: true, platforms: ['xhs']}).catch(() => network) : network;
+   const fresh = doctor && !account?.proxyUrl ? await doctor.diagnose({force: true, platforms: ['xhs']}).catch(() => network) : network;
    log('error', 'xhs', '小红书登录二维码未能识别', {network: fresh && {issues: fresh.issues, proxy: fresh.proxy, reachability: fresh.reachability}});
    if (fresh?.issues?.length) result.networkHint = '网络体检：' + summarizeDiagnosis(fresh);
   }
   return result;
  }
 
- async function getLoginQrcodeInner() {
+ async function getLoginQrcodeInner(account = null) {
   return withPage(async cdp => {
    await cdp.send('Page.bringToFront').catch(() => {});
    await cdp.send('Page.navigate', {url: 'https://www.xiaohongshu.com/explore'});
    await new Promise(r => setTimeout(r, 2500));
-   const statusNow = await readLoginInfo(cdp, false);
+   const statusNow = await readLoginInfo(cdp, false, account);
    if (statusNow.loggedIn) {
     return {is_logged_in: true, img: '', timeout: '0s', user_id: statusNow.platformId, username: statusNow.username};
    }
@@ -545,7 +567,7 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
     if (shot?.data) img = 'data:image/png;base64,' + shot.data;
    }
    return {is_logged_in: false, img, timeout: '4m0s'};
-  }, {visible: true});
+  }, {visible: true, account});
  }
 
  async function searchFeeds({keyword, sort = 'general', maxNotes = 25, page = 1} = {}) {
@@ -783,7 +805,7 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
   return rows;
  }
 
- async function replyComment({feedId, xsecToken = '', commentId = '', content} = {}) {
+ async function replyComment({feedId, xsecToken = '', commentId = '', content, account = null} = {}) {
   if (!feedId || !content) throw Object.assign(Error('缺少小红书笔记 ID 或回复正文'), {definitelyUnsent: true});
   return withPage(async cdp => {
    let postResp = null;
@@ -1059,7 +1081,7 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
     offRecv();
     offFinished();
    }
-  }, {visible: true});
+  }, {visible: true, account});
  }
 
  function close() {

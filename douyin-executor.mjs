@@ -6,6 +6,7 @@ import net from 'node:net';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {enableProfileSecureDns, shouldBypassLocalProxy, summarizeDiagnosis} from './network-doctor.mjs';
+import {resolveSandboxSpec, ensureLocalProxyBridge, buildSandboxEdgeFlags, applyCdpSandboxEmulation, probeAccountProxy} from './account-sandbox.mjs';
 
 const BROWSER_CANDIDATES = [
  'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
@@ -201,11 +202,11 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
 
  const checkState = () => get('douyin-check') || {id: 'douyin-check', connected: false, loggedIn: false, username: '', platformId: '', at: ''};
 
- function readSavedPort() {
-  try { return Number(JSON.parse(readFileSync(portFile, 'utf8'))?.port) || 0; } catch { return 0; }
+ function readSavedPort(pFile = portFile) {
+  try { return Number(JSON.parse(readFileSync(pFile, 'utf8'))?.port) || 0; } catch { return 0; }
  }
- function savePort(port) {
-  try { mkdirSync(path.dirname(portFile), {recursive: true}); writeFileSync(portFile, JSON.stringify({port, at: now()})); } catch {}
+ function savePort(port, pFile = portFile) {
+  try { mkdirSync(path.dirname(pFile), {recursive: true}); writeFileSync(pFile, JSON.stringify({port, at: now()})); } catch {}
  }
 
  async function isPortAlive(port) {
@@ -216,53 +217,79 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
   } catch { return false; }
  }
 
- async function ensureBrowser({visible = true, minimized = false} = {}) {
-  const fixedPort = Number(process.env.LEAD_DOUYIN_DEBUG_PORT || 9222);
-  if (await isPortAlive(fixedPort)) {
+ async function ensureBrowser({visible = true, minimized = false, account = null} = {}) {
+  const spec = resolveSandboxSpec(root, 'douyin', account);
+  const isDefaultSlot = spec.slot === 'default' && !spec.account?.proxyUrl;
+  const fixedPort = isDefaultSlot ? Number(process.env.LEAD_DOUYIN_DEBUG_PORT || 9222) : spec.basePort;
+  if (isDefaultSlot && await isPortAlive(fixedPort)) {
    debugPort = fixedPort;
-   savePort(fixedPort);
+   savePort(fixedPort, spec.portFile);
    return fixedPort;
   }
-  if (await isPortAlive(debugPort)) return debugPort;
-  const savedPort = readSavedPort();
+  if (isDefaultSlot && await isPortAlive(debugPort)) return debugPort;
+  const savedPort = readSavedPort(spec.portFile);
   if (await isPortAlive(savedPort)) {
-   debugPort = savedPort;
+   if (isDefaultSlot) debugPort = savedPort;
    return savedPort;
   }
   const exe = findSystemBrowser();
   if (!exe) throw Error('未在本机找到 Microsoft Edge 或 Chrome 浏览器，无法启动抖音执行器');
-  mkdirSync(profileDir, {recursive: true});
-  // 网络兜底：系统代理指向本机（Clash 类）时让抖音浏览器直连；DNS 被污染时为该配置目录启用安全 DNS（DoH）
-  const networkArgs = [];
-  try {
-   if (await shouldBypassLocalProxy()) networkArgs.push('--no-proxy-server');
-   const report = doctor?.last?.() || null;
-   const dnsBroken = report?.issues?.some(i => ['DNS_POLLUTED', 'ADAPTER_DNS_HIJACKED', 'TUN_ADAPTER_LEFT'].includes(i.code));
-   if ((dnsBroken || process.env.LEAD_SECURE_DNS === '1') && enableProfileSecureDns(profileDir)) log('warn', 'douyin', '检测到 DNS 异常，已为抖音浏览器启用安全 DNS（阿里/腾讯 DoH）');
-  } catch {}
-  if (networkArgs.length) log('info', 'douyin', '抖音浏览器启动参数：' + networkArgs.join(' '));
-  const port = await pickFreePort();
-  const args = [
-   `--remote-debugging-port=${port}`,
-   `--user-data-dir=${profileDir}`,
-   '--no-first-run',
-   '--no-default-browser-check',
-   '--disable-blink-features=AutomationControlled',
-   ...networkArgs,
-   ...(visible ? ['--new-window', '--window-size=1180,820', ...(minimized ? ['--start-minimized'] : []), 'https://www.douyin.com/'] : ['--headless=new', 'about:blank'])
-  ];
-  browserProc = spawn(exe, args, {stdio: 'ignore', windowsHide: !visible, detached: true});
-  browserProc.unref();
-  const deadline = Date.now() + 15000;
-  while (Date.now() < deadline) {
-   if (await isPortAlive(port)) {
-    debugPort = port;
-    savePort(port);
-    return port;
+  mkdirSync(spec.profileDir, {recursive: true});
+
+  let localProxyUrl = '';
+  if (spec.account?.proxyUrl) {
+   if (spec.account.strictProxy !== false) {
+    const check = await probeAccountProxy(spec.account).catch(e => ({ok: false, error: e.message}));
+    if (!check.ok) {
+     throw Error(`抖音账号「${spec.account.name || spec.slot}」专属家宽代理不可达（${check.error || '连接失败'}），已触发断连防泄露保护，阻止国内 IP 裸连发评`);
+    }
    }
-   await new Promise(r => setTimeout(r, 300));
+   localProxyUrl = await ensureLocalProxyBridge(spec.account.proxyUrl);
   }
-  throw Error('抖音 Edge 浏览器启动超时，请先双击项目目录的「启动抖音浏览器.cmd」后重试');
+
+  const networkArgs = [];
+  if (localProxyUrl) {
+   networkArgs.push(...buildSandboxEdgeFlags({localProxyUrl, windowSize: spec.windowSize}));
+  } else {
+   try {
+    if (await shouldBypassLocalProxy()) networkArgs.push('--no-proxy-server');
+    const report = doctor?.last?.() || null;
+    const dnsBroken = report?.issues?.some(i => ['DNS_POLLUTED', 'ADAPTER_DNS_HIJACKED', 'TUN_ADAPTER_LEFT'].includes(i.code));
+    if ((dnsBroken || process.env.LEAD_SECURE_DNS === '1') && enableProfileSecureDns(spec.profileDir)) log('warn', 'douyin', '检测到 DNS 异常，已为抖音浏览器启用安全 DNS（阿里/腾讯 DoH）');
+   } catch {}
+  }
+  if (networkArgs.length) log('info', 'douyin', `抖音浏览器 [${spec.slot}] 启动参数：` + networkArgs.join(' '));
+  const port = (!isDefaultSlot && fixedPort) ? fixedPort : await pickFreePort();
+  const tryPort = async p => {
+   const args = [
+    `--remote-debugging-port=${p}`,
+    `--user-data-dir=${spec.profileDir}`,
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--disable-blink-features=AutomationControlled',
+    ...networkArgs,
+    ...(visible ? ['--new-window', `--window-size=${spec.windowSize || '1180,820'}`, ...(minimized ? ['--start-minimized'] : []), 'https://www.douyin.com/'] : ['--headless=new', 'about:blank'])
+   ];
+   browserProc = spawn(exe, args, {stdio: 'ignore', windowsHide: !visible, detached: true});
+   browserProc.unref();
+   const deadline = Date.now() + 15000;
+   while (Date.now() < deadline) {
+    if (await isPortAlive(p)) {
+     if (isDefaultSlot) debugPort = p;
+     savePort(p, spec.portFile);
+     return p;
+    }
+    await new Promise(r => setTimeout(r, 300));
+   }
+   return 0;
+  };
+  let started = await tryPort(port);
+  if (!started) {
+   const fallbackPort = await pickFreePort();
+   started = await tryPort(fallbackPort);
+  }
+  if (!started) throw Error('抖音 Edge 浏览器启动超时，请先双击项目目录的「启动抖音浏览器.cmd」后重试');
+  return started;
  }
 
  async function getPageTarget(port) {
@@ -276,7 +303,7 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
   return created.webSocketDebuggerUrl;
  }
 
- async function withPage(fn, {visible = true, waitIdleMs = 25000, minimized = false} = {}) {
+ async function withPage(fn, {visible = true, waitIdleMs = 25000, minimized = false, account = null} = {}) {
   const deadline = Date.now() + waitIdleMs;
   while (busy) {
    if (Date.now() >= deadline) throw Error('抖音浏览器正在执行其他任务，请稍后重试');
@@ -285,12 +312,13 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
   busy = true;
   let cdp;
   try {
-   const port = await ensureBrowser({visible, minimized});
+   const port = await ensureBrowser({visible, minimized, account});
    const wsUrl = await getPageTarget(port);
    cdp = new CDPClient(wsUrl);
    await cdp.connect();
    await cdp.send('Page.enable');
    await cdp.send('Network.enable');
+   if (account) await applyCdpSandboxEmulation(cdp, account);
    return await fn(cdp);
   } finally {
    cdp?.close();
@@ -298,7 +326,7 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
   }
  }
 
- async function readLoginInfo(cdp, navigate = false) {
+ async function readLoginInfo(cdp, navigate = false, targetAccount = null) {
   if (navigate) {
    await cdp.send('Page.navigate', {url: 'https://www.douyin.com/'});
    await new Promise(r => setTimeout(r, 3500));
@@ -345,7 +373,7 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
    at: now()
   });
   if (loggedIn && platformId) {
-   let account = all('account').find(a => a.platformId === platformId) || (profile.uid ? all('account').find(a => a.platform === 'douyin' && String(a.platformId || '').startsWith('dy:')) : null);
+   let account = (targetAccount?.id && get(targetAccount.id)) || all('account').find(a => a.platformId === platformId) || (profile.uid ? all('account').find(a => a.platform === 'douyin' && String(a.platformId || '').startsWith('dy:')) : null);
    if (!account) {
     account = put('account', {
      id: randomUUID(),
@@ -365,19 +393,19 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
   return saved;
  }
 
- async function openLoginWindow() {
+ async function openLoginWindow({account = null} = {}) {
   // 扫码前网络体检：自动修复残留的系统代理 / DNS 缓存（Clash 退出后最常见的“二维码出不来”原因）
   let network = null;
-  if (doctor) network = await doctor.preflight('douyin').catch(() => null);
-  const result = await openLoginWindowInner();
+  if (doctor && !account?.proxyUrl) network = await doctor.preflight('douyin').catch(() => null);
+  const result = await openLoginWindowInner(account);
   if (!result.loggedIn && result.qrFallback) {
-   const fresh = doctor ? await doctor.diagnose({force: true, platforms: ['douyin']}).catch(() => network) : network;
+   const fresh = doctor && !account?.proxyUrl ? await doctor.diagnose({force: true, platforms: ['douyin']}).catch(() => network) : network;
    log('error', 'douyin', '抖音登录二维码未能识别，已返回整页截图', {network: fresh && {issues: fresh.issues, proxy: fresh.proxy, dns: fresh.dns, reachability: fresh.reachability}});
    if (fresh?.issues?.length) result.networkHint = '网络体检：' + summarizeDiagnosis(fresh);
   }
   return result;
  }
- async function openLoginWindowInner() {
+ async function openLoginWindowInner(account = null) {
   return withPage(async cdp => {
    await cdp.send('Page.bringToFront').catch(() => {});
    await cdp.send('Page.navigate', {url: 'https://www.douyin.com/user/self'});
@@ -479,34 +507,36 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
      if (shot?.data) qrImage = 'data:image/png;base64,' + shot.data;
     } catch {}
    }
-   const finalStatus = await readLoginInfo(cdp, false);
+   const finalStatus = await readLoginInfo(cdp, false, account);
    return {...finalStatus, qrImage, qrFallback};
-  }, {visible: true});
+  }, {visible: true, account});
  }
 
- async function checkLogin({launch = false} = {}) {
-  const fixedPort = Number(process.env.LEAD_DOUYIN_DEBUG_PORT || 9222);
+ async function checkLogin({launch = false, account = null} = {}) {
+  const spec = resolveSandboxSpec(root, 'douyin', account);
+  const isDefaultSlot = spec.slot === 'default' && !spec.account?.proxyUrl;
+  const fixedPort = isDefaultSlot ? Number(process.env.LEAD_DOUYIN_DEBUG_PORT || 9222) : spec.basePort;
   let activePort = 0;
-  if (await isPortAlive(fixedPort)) activePort = fixedPort;
-  else if (await isPortAlive(debugPort)) activePort = debugPort;
-  else if (await isPortAlive(readSavedPort())) activePort = readSavedPort();
-  if (!activePort && launch && existsSync(profileDir)) {
-   // 自动任务：浏览器被关掉时用同一个持久化配置目录重新拉起（最小化），登录态保存在 data/douyin-profile 中
+  if (isDefaultSlot && await isPortAlive(fixedPort)) activePort = fixedPort;
+  else if (isDefaultSlot && await isPortAlive(debugPort)) activePort = debugPort;
+  else if (await isPortAlive(readSavedPort(spec.portFile))) activePort = readSavedPort(spec.portFile);
+  if (!activePort && launch && existsSync(spec.profileDir)) {
+   // 自动任务：浏览器被关掉时用同一个持久化配置目录重新拉起（最小化）
    try {
-    activePort = await ensureBrowser({visible: true, minimized: true});
-    log('info', 'douyin', '抖音浏览器未运行，已自动以最小化方式重新启动');
+    activePort = await ensureBrowser({visible: true, minimized: true, account});
+    log('info', 'douyin', `抖音浏览器 [${spec.slot}] 未运行，已自动以最小化方式重新启动`);
     await new Promise(r => setTimeout(r, 4000));
-    return withPage(cdp => readLoginInfo(cdp, true), {visible: true, minimized: true});
+    return withPage(cdp => readLoginInfo(cdp, true, account), {visible: true, minimized: true, account});
    } catch (error) {
     log('error', 'douyin', '自动启动抖音浏览器失败：' + error.message);
    }
   }
   if (!activePort) {
-   return put('check', {id: 'douyin-check', connected: false, loggedIn: false, platformId: '', username: '', error: '请双击项目目录的「启动抖音浏览器.cmd」打开可见 Edge 窗口后，再点检查登录', at: now()});
+   return put('check', {id: 'douyin-check', connected: false, loggedIn: false, platformId: '', username: '', error: '请点击「打开沙箱窗口扫码」或双击项目目录的「启动抖音浏览器.cmd」打开可见 Edge 窗口后，再点检查登录', at: now()});
   }
-  debugPort = activePort;
-  savePort(activePort);
-  return withPage(cdp => readLoginInfo(cdp, false), {visible: true});
+  if (isDefaultSlot) debugPort = activePort;
+  savePort(activePort, spec.portFile);
+  return withPage(cdp => readLoginInfo(cdp, false, account), {visible: true, account});
  }
 
  async function searchVideos({keyword, maxNotes = 8, page = 1} = {}) {
@@ -621,7 +651,7 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
   }, {visible: true});
  }
 
- async function replyComment({awemeId, replyId = '', content} = {}) {
+ async function replyComment({awemeId, replyId = '', content, account = null} = {}) {
   if (!awemeId || !content) throw Error('缺少抖音视频 ID 或回复正文');
   return withPage(async cdp => {
    const videoUrl = `https://www.douyin.com/video/${encodeURIComponent(String(awemeId))}`;
@@ -836,7 +866,7 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
    } finally {
     offRecv();
    }
-  }, {visible: true});
+  }, {visible: true, account});
  }
 
  // 读取评论线程用于发布后核验与回复回收：

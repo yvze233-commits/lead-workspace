@@ -2,7 +2,8 @@ import {bootstrapConfig} from './bootstrap-config.mjs';
 import {validateLocalRequest} from './http-guard.mjs';
 import {saveAdminConfig} from './admin-config.mjs';
 import {installAutoReview,reviewVersion} from './auto-review.mjs';
-import {commentInstruction,commentVersion,commentProfile,assertCommentStyle,recentComments,detectCommentScenario} from './comment-style.mjs';
+import {commentInstruction,commentVersion,commentProfile,assertCommentStyle,recentComments,detectCommentScenario,buildPersonaGuide} from './comment-style.mjs';
+import {normalizeAccountProfile,probeAccountProxy,parseProxyUrl} from './account-sandbox.mjs';
 import {evidenceVersion} from './contact-policy.mjs';
 import {installCampaigns} from './campaigns.mjs';
 import {installCoordination} from './coordination.mjs';
@@ -433,38 +434,99 @@ if(method==='GET'&&url==='/api/health')return {app:'tikhub-leads',version:packag
 if(method==='GET'&&url==='/api/state'){const s=settings();feedback.sync();return {version:packageInfo.version,...campaigns.state(),health:health(),...feedback.state(),...schedules.state(),...workflow.state(),...automation.state(),...reporting.state(),customers:customers.state(),...executor.state(),...douyin.state(),...logShipper.state(),...notifier.state(),...hotPosts.state(),hub:hubBridge.state(),lan:lanDiscovery.state(),updater:{...updaterState,remoteRelease:getTeamRoster(get).sharedConfig?.updateRelease||null},network:networkDoctor.last(),whitelist:{...getWhitelistConfig(get),syncedAccounts:getTeamRoster(get).accounts,syncedContactedCount:getTeamRoster(get).contactedUserIds.length,sharedConfig:getTeamRoster(get).sharedConfig||{}},...collector.state(),analysisConfig:analysisQueue.configuration(),analysisJobs:analysisQueue.state(),analysisHistory:all('analysis-history'),metrics:metrics({leads:all('lead'),events:all('event'),accounts:all('account'),executions:all('execution')}),leads:all('lead'),accounts:all('account'),tasks:all('task'),events:all('event'),calls:all('calls'),settings:{...s,apiKey:undefined,hasKey:!!s.apiKey}}}
  if(method==='POST'&&url==='/api/settings'){const old=settings();must(typeof b.baseUrl==='string'&&typeof b.model==='string','缺少模型配置');const u=new URL(b.baseUrl);must(['http:','https:'].includes(u.protocol),'接口地址无效');put('settings',{id:'settings',baseUrl:b.baseUrl,model:b.model,business:String(b.business||''),apiKey:b.clearKey?'':b.apiKey||old.apiKey});return {ok:true}}
  if(method==='POST'&&url==='/api/leads'){const rows=Array.isArray(b)?b:[b];must(rows.length<=500,'每批最多 500 条');for(const x of rows)must(x.userId&&x.content&&x.sourceId,'每条线索需要用户ID、来源ID和原文');let added=0;for(const x of rows){if(all('lead').some(l=>l.sourceId===String(x.sourceId)))continue;put('lead',{id:randomUUID(),userId:String(x.userId),name:String(x.name||x.userId),sourceId:String(x.sourceId),content:String(x.content),context:String(x.context||''),url:String(x.url||''),createdAt:now(),status:'待处理',analysis:null});added++}return {added}}
- if(method==='POST'&&url==='/api/accounts'){must(b.operator&&b.platformId,'请填写运营和平台账号ID');must(!all('account').some(x=>x.platformId===b.platformId),'该账号已登记');return put('account',{id:randomUUID(),operator:b.operator,platformId:b.platformId,name:b.name||b.platformId,status:'已登记 · 登录待验证'})}
+ if(method==='POST'&&url==='/api/accounts'){must(b.operator&&b.platformId,'请填写运营和平台账号ID');must(!all('account').some(x=>x.platformId===b.platformId),'该账号已登记');return put('account',normalizeAccountProfile({id:randomUUID(),operator:b.operator,platform:b.platform==='douyin'?'douyin':'xiaohongshu',platformId:b.platformId,name:b.name||b.platformId,slot:b.slot||'default',language:b.language||'all',persona:b.persona||'student',personaBio:b.personaBio||'',proxyUrl:b.proxyUrl||'',region:b.region||'auto',strictProxy:b.strictProxy,status:'已登记 · 登录待验证'}))}
+ if(method==='POST'&&url==='/api/accounts/save'){
+  const old=b.id?get(b.id):null;
+  const rawProxy=String(b.proxyUrl!==undefined?b.proxyUrl:(old?.proxyUrl||'')).trim();
+  if(rawProxy)parseProxyUrl(rawProxy);
+  const plat=(b.platform||old?.platform)==='douyin'?'douyin':'xiaohongshu';
+  const pid=String(b.platformId!==undefined?b.platformId:(old?.platformId||'')).trim()||`${plat==='douyin'?'dy':'xhs'}:pending-${randomUUID().slice(0,8)}`;
+  const row=normalizeAccountProfile({
+   ...(old||{}),
+   id:old?.id||randomUUID(),
+   platform:plat,
+   operator:String(b.operator||old?.operator||'本机运营').trim(),
+   name:String(b.name||old?.name||'待扫码账号').trim(),
+   platformId:pid,
+   slot:b.slot||old?.slot||'default',
+   language:b.language||old?.language||'all',
+   persona:b.persona||old?.persona||'student',
+   personaBio:b.personaBio!==undefined?b.personaBio:(old?.personaBio||''),
+   proxyUrl:rawProxy,
+   region:b.region||old?.region||'auto',
+   strictProxy:b.strictProxy!==undefined?b.strictProxy===true:(old?.strictProxy??Boolean(rawProxy)),
+   enabled:b.enabled!==undefined?b.enabled!==false:(old?.enabled!==false),
+   status:old?.status||'待扫码绑定',
+   updatedAt:now()
+  });
+  return put('account',row);
+ }
+ if(method==='POST'&&url==='/api/accounts/delete'){
+  must(b.id,'缺少账号ID');
+  db.prepare("DELETE FROM records WHERE kind='account' AND id=?").run(String(b.id));
+  return {ok:true};
+ }
+ if(method==='POST'&&url==='/api/accounts/probe-proxy'){
+  const acc=b.id?get(b.id):null;
+  const target=normalizeAccountProfile({...acc,...(b.proxyUrl!==undefined?{proxyUrl:b.proxyUrl}:{}),...(b.region?{region:b.region}:{}),...(b.language?{language:b.language}:{})});
+  const check=await probeAccountProxy(target);
+  if(acc?.id)put('account',{...acc,lastProxyCheck:check,updatedAt:now()});
+  return check;
+ }
+ if(method==='POST'&&url==='/api/accounts/open-sandbox'){
+  const acc=b.id?get(b.id):null;
+  must(acc,'请先保存账号配置');
+  if(acc.proxyUrl&&acc.strictProxy!==false){
+   const check=await probeAccountProxy(acc);
+   put('account',{...acc,lastProxyCheck:check,updatedAt:now()});
+   if(!check.ok)throw Error(`专属家宽代理不可达（${check.error||'连接失败'}），已阻止启动浏览器以防暴露国内 IP`);
+  }
+  const isDy=acc.platform==='douyin'||String(acc.platformId||'').startsWith('dy:');
+  if(isDy){
+   const r=await douyin.openLoginWindow({account:acc});
+   return {ok:true,platform:'douyin',...r,account:get(acc.id)};
+  }
+  const r=await xhsExec.getLoginQrcode({account:acc});
+  return {ok:true,platform:'xiaohongshu',...r,account:get(acc.id)};
+ }
  if(method==='POST'&&url==='/api/tasks'){const lead=get(b.leadId),account=get(b.accountId);must(lead?.userId&&account?.platformId,'线索或账号不存在');must(!isBlocked(lead.userId),'该用户已停止触达');must(!all('task').some(t=>t.userId===lead.userId&&t.status!=='已取消'&&t.status!=='已完成'),'该用户已有进行中的任务');return put('task',{id:randomUUID(),leadId:lead.id,userId:lead.userId,accountId:account.id,status:'待处理',createdAt:now()})}
  if(method==='POST'&&url==='/api/event'){must(b.eventId&&b.taskId,'缺少事件ID或任务ID');if(get(b.eventId))return {ok:true,duplicate:true};const t=get(b.taskId);must(t?.leadId,'任务不存在');must(['评论成功','私信成功','发送失败','结果未知','收到回复','有效咨询','预约试听','已成交','已拒绝'].includes(b.action),'动作无效');const l=get(t.leadId);must(!(isBlocked(l.userId)&&['评论成功','私信成功'].includes(b.action)),'该用户已停止触达');const related=b.relatedEventId?get(b.relatedEventId):null;if(b.relatedEventId)must(related?.taskId===t.id&&['评论成功','私信成功'].includes(related.action),'请选择同一任务的成功触达记录');const e={id:b.eventId,relatedEventId:related?.id||'',channel:related?(related.action==='私信成功'?'dm':'comment'):(b.action==='私信成功'?'dm':b.action==='评论成功'?'comment':''),taskId:t.id,accountId:t.accountId,leadId:t.leadId,action:b.action,note:String(b.note||''),at:now(),source:'人工回填'};db.exec('BEGIN');try{put('event',e);if(['已拒绝','已成交'].includes(b.action)){for(const other of all('lead').filter(x=>x.userId===l.userId))put('lead',{...other,status:b.action});for(const task of all('task').filter(x=>x.userId===l.userId))put('task',{...task,status:'已完成'})}else{put('lead',{...l,status:b.action});put('task',{...t,status:'跟进中'})}db.exec('COMMIT')}catch(e){db.exec('ROLLBACK');throw e}return e}
  if(method==='POST'&&url==='/api/ai'){const l=get(b.leadId);must(l?.userId,'线索不存在');must(b.fromQueue||!all('analysis-job').some(x=>x.leadId===l.id&&x.status==='分析中'),'该线索正在队列中分析');if(b.scene==='classify'&&!b.fromQueue)return {queued:analysisQueue.enqueue(l.id,{force:true})?1:0};if(b.scene==='comment')executor.checkLead(l);
   const profile=automaticComment&&b.scene==='comment'?commentProfile(get('workflow-config'),commentAccountId):null;
+  const activeCommentAccId=profile?commentAccountId:(b.scene==='comment'?all('task').find(t=>t.leadId===l.id&&!['已取消','已完成'].includes(t.status))?.accountId||get('workflow-config')?.accountId:'');
+  const activeCommentAcc=activeCommentAccId?get(activeCommentAccId):null;
+  const profileWithAcc=automaticComment&&b.scene==='comment'?commentProfile(get('workflow-config'),commentAccountId,activeCommentAcc):null;
   const scenarioGuide=b.scene==='comment'?detectCommentScenario(l.content,l.context):null;
-  const experience=['寻找机构','比较课程'].includes(l.analysis?.demandType)?profile?.experience:'';const manualAccountId=!profile&&b.scene==='comment'?all('task').find(t=>t.leadId===l.id&&!['已取消','已完成'].includes(t.status))?.accountId||get('workflow-config')?.accountId:'';const voice=b.scene!=='comment'?{}:{commentExperience:profile?experience||'':commentProfile(get('workflow-config'),manualAccountId).experience,recentComments:recentComments(all('execution'),profile?commentAccountId:manualAccountId,{limit:8}),scenarioGuide,replyTargetReminder:'注意：你回复的对象是 lead.content（评论者本人），不是原帖博主（lead.context 仅作背景参考）。'};
-  const context=profile?{lead:{content:l.content,context:l.context,analysis:l.analysis},...voice}:{lead:{...l,xsecToken:undefined},...voice,history:all('event').filter(x=>all('lead').some(other=>other.id===x.leadId&&other.userId===l.userId)),customer:((c)=>c&&({...c,signals:c.signals.map(({id,content,context,analysis,sourcePublishedAt})=>({id,content,context,analysis,sourcePublishedAt}))}))(customers.state().find(c=>c.userId===l.userId))};
+  const personaGuide=b.scene==='comment'?buildPersonaGuide(activeCommentAcc?.persona,activeCommentAcc):null;
+  const experience=(['寻找机构','比较课程'].includes(l.analysis?.demandType)||activeCommentAcc?.personaBio)?profileWithAcc?.experience:'';
+  const manualProfile=!profileWithAcc&&b.scene==='comment'?commentProfile(get('workflow-config'),activeCommentAccId,activeCommentAcc):null;
+  const voice=b.scene!=='comment'?{}:{commentExperience:profileWithAcc?experience||'':(manualProfile?.experience||''),recentComments:recentComments(all('execution'),activeCommentAccId,{limit:8}),scenarioGuide,personaGuide,replyTargetReminder:'注意：你回复的对象是 lead.content（评论者本人），不是原帖博主（lead.context 仅作背景参考）。请严格按照 personaGuide 中的账号人设口吻回复。'};
+  const context=profileWithAcc?{lead:{content:l.content,context:l.context,analysis:l.analysis},...voice}:{lead:{...l,xsecToken:undefined},...voice,history:all('event').filter(x=>all('lead').some(other=>other.id===x.leadId&&other.userId===l.userId)),customer:((c)=>c&&({...c,signals:c.signals.map(({id,content,context,analysis,sourcePublishedAt})=>({id,content,context,analysis,sourcePublishedAt}))}))(customers.state().find(c=>c.userId===l.userId))};
   const recentForStyle=automaticComment?recentComments(all('execution'),commentAccountId):[];
-  if(profile){const previous=all('comment-rejection').filter(r=>r.leadId===l.id&&r.profileVersion===profile.version).at(-1);if(previous)context.previousRejection={content:previous.content,reason:previous.reason,correction:'重新生成，不重复被拒绝的表达。个人经历只能原样使用 commentExperience，不得增加任何第一人称经历。'};}
+  if(profileWithAcc){const previous=all('comment-rejection').filter(r=>r.leadId===l.id&&r.profileVersion===profileWithAcc.version).at(-1);if(previous)context.previousRejection={content:previous.content,reason:previous.reason,correction:'重新生成，不重复被拒绝的表达。个人经历只能原样使用 commentExperience，不得增加任何第一人称经历。'};}
   let result=await ai(b.scene,context);
   if(b.scene==='comment'){
    const cleanComment=s=>String(s||'').trim().replace(/^["“「『]+|["”」』]+$/g,'').trim();
    result={...result,content:cleanComment(result.content)};
+   const activePersona=profileWithAcc?.persona||activeCommentAcc?.persona||'student';
    try{
-    assertCommentStyle(result.content,{automatic:automaticComment,experience,leadContent:l.content,leadContext:l.context,recent:recentForStyle});
+    assertCommentStyle(result.content,{automatic:automaticComment,experience,persona:activePersona,leadContent:l.content,leadContext:l.context,recent:recentForStyle});
    }catch(firstError){
-    put('comment-rejection',{id:randomUUID(),leadId:l.id,accountId:commentAccountId||'',profileVersion:profile?.version||commentVersion,content:result.content,reason:firstError.message,at:now()});
+    put('comment-rejection',{id:randomUUID(),leadId:l.id,accountId:commentAccountId||'',profileVersion:profileWithAcc?.version||commentVersion,content:result.content,reason:firstError.message,at:now()});
     // 首次草稿触发话术/开头/相似度拦截时，立即附带失败原因让模型当场自纠重写一次，大幅提升一次合格率
     const retryContext={...context,previousRejection:{content:result.content,reason:firstError.message,correction:'上一条草稿未通过合规校验（原因：'+firstError.message+'）。请立即修正，换全新的开头和句式，不带问号、不出现推销词，只输出一条合规正文。'}};
     result=await ai(b.scene,retryContext);
     result={...result,content:cleanComment(result.content)};
     try{
-     assertCommentStyle(result.content,{automatic:automaticComment,experience,leadContent:l.content,leadContext:l.context,recent:recentForStyle});
+     assertCommentStyle(result.content,{automatic:automaticComment,experience,persona:activePersona,leadContent:l.content,leadContext:l.context,recent:recentForStyle});
     }catch(secondError){
-     put('comment-rejection',{id:randomUUID(),leadId:l.id,accountId:commentAccountId||'',profileVersion:profile?.version||commentVersion,content:result.content,reason:secondError.message,at:now()});
+     put('comment-rejection',{id:randomUUID(),leadId:l.id,accountId:commentAccountId||'',profileVersion:profileWithAcc?.version||commentVersion,content:result.content,reason:secondError.message,at:now()});
      throw secondError;
     }
    }
   }
-  if(profile)must(profile.version===commentProfile(get('workflow-config'),commentAccountId).version,'生成期间账号亲历已更新，请重新生成');
-  if(b.scene==='comment')must(evidenceVersion(get(l.id))===evidenceVersion(l),'生成期间客户意向变化，请重新生成');must(get(l.id)?.content===l.content&&get(l.id)?.context===l.context,'客户原文已更新，请重新分析或生成');if(b.scene==='classify'){let a;try{a=JSON.parse(result.content.replace(/^```(?:json)?\s*|\s*```$/g,''))}catch{throw Error('模型返回格式无效，请重试')};must(['高','中','低','无','未知'].includes(a.intent)&&['可跟进','潜在','洞察','无效','待复核'].includes(a.value)&&typeof a.reason==='string'&&typeof a.evidence==='string','模型分类字段无效');if(l.analysis)put('analysis-history',{id:randomUUID(),leadId:l.id,analysis:l.analysis,analyzedAt:l.analyzedAt,model:l.model,replacedAt:now()});put('lead',{...get(l.id),reviewed:false,analysis:groundIntent(l,a),analyzedAt:result.at,model:result.model})}else put('lead',{...get(l.id),[b.scene]:result.content,...(b.scene==='comment'?{commentVersion:profile?.version||commentVersion,commentEvidenceVersion:evidenceVersion(l)}:{})});return {...result,evidenceVersion:evidenceVersion(l)}}
+  if(profileWithAcc)must(profileWithAcc.version===commentProfile(get('workflow-config'),commentAccountId,get(commentAccountId)).version,'生成期间账号亲历已更新，请重新生成');
+  if(b.scene==='comment')must(evidenceVersion(get(l.id))===evidenceVersion(l),'生成期间客户意向变化，请重新生成');must(get(l.id)?.content===l.content&&get(l.id)?.context===l.context,'客户原文已更新，请重新分析或生成');if(b.scene==='classify'){let a;try{a=JSON.parse(result.content.replace(/^```(?:json)?\s*|\s*```$/g,''))}catch{throw Error('模型返回格式无效，请重试')};must(['高','中','低','无','未知'].includes(a.intent)&&['可跟进','潜在','洞察','无效','待复核'].includes(a.value)&&typeof a.reason==='string'&&typeof a.evidence==='string','模型分类字段无效');if(l.analysis)put('analysis-history',{id:randomUUID(),leadId:l.id,analysis:l.analysis,analyzedAt:l.analyzedAt,model:l.model,replacedAt:now()});put('lead',{...get(l.id),reviewed:false,analysis:groundIntent(l,a),analyzedAt:result.at,model:result.model})}else put('lead',{...get(l.id),[b.scene]:result.content,...(b.scene==='comment'?{commentVersion:profileWithAcc?.version||commentVersion,commentEvidenceVersion:evidenceVersion(l)}:{})});return {...result,evidenceVersion:evidenceVersion(l)}}
  if(method==='POST'&&url==='/api/review'){const l=get(b.leadId);must(l?.userId,'线索不存在');must(['高','中','低','无','未知'].includes(b.intent),'意向无效');put('review',{id:randomUUID(),leadId:l.id,before:l.analysis,after:b.intent,reason:String(b.reason||''),at:now()});const value=['高','中'].includes(b.intent)?'可跟进':b.intent==='低'?'潜在':b.intent==='无'?'无效':(l.analysis?.value||'待复核');return put('lead',{...l,analyzedAt:l.analyzedAt||now(),analysis:{...l.analysis,intent:b.intent,value,reason:b.reason||'人工修正'},reviewed:true})}
  throw Error('接口不存在');
 }

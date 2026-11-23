@@ -18,10 +18,10 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
   if(x.commentVersion!==profile.version)throw Error('评论风格或账号亲历已更新，请重新生成评论');
  }
  function checkDraft(x){
-  const lead=get(x.leadId);
-  const profile=commentProfile(get('workflow-config'),x.accountId);
+  const lead=get(x.leadId),acc=get(x.accountId);
+  const profile=commentProfile(get('workflow-config'),x.accountId,acc);
   if(x.autoPublish)checkAutomaticReply(x,lead,profile);
-  assertCommentStyle(x.content,{automatic:x.autoPublish,experience:profile.experience,leadContent:lead.content,recent:recentComments(all('execution'),x.accountId,{excludeId:x.id,excludeTaskId:x.taskId})});
+  assertCommentStyle(x.content,{automatic:x.autoPublish,experience:profile.experience,persona:profile.persona,leadContent:lead.content,leadContext:lead.context,recent:recentComments(all('execution'),x.accountId,{excludeId:x.id,excludeTaskId:x.taskId})});
   checkLead(lead);
   if(x.evidenceVersion!==evidenceVersion(lead))throw Error('客户信息或意向已变化，请重新生成评论');
   const hit=collisionReason({all,get},{userId:lead?.userId,name:lead?.name,commentId:x.commentId,excludeTaskId:x.taskId,excludeExecutionId:x.id});
@@ -248,8 +248,9 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
    for(const rx of all('execution').filter(x=>x.taskId===task.id&&x.releasePending))await release(rx);
    if(all('execution').some(x=>x.taskId===task.id&&x.releasePending))throw Error('总部占用正在释放，请稍后重新准备');
    const content=String(b.content||'').trim();if(!content||content.length>1000)throw Error('评论需为1至1000字');
-   const profile=commentProfile(get('workflow-config'),task.accountId);
-   assertCommentStyle(content,{automatic,experience:profile.experience,leadContent:lead.content,recent:recentComments(all('execution'),task.accountId,{excludeTaskId:task.id})});
+   const acc=get(task.accountId);
+   const profile=commentProfile(get('workflow-config'),task.accountId,acc);
+   assertCommentStyle(content,{automatic,experience:profile.experience,persona:profile.persona,leadContent:lead.content,leadContext:lead.context,recent:recentComments(all('execution'),task.accountId,{excludeTaskId:task.id})});
    const isDouyin=lead.platform==='douyin';
    const feedId=String(b.feedId||lead.feedId||'').trim(),xsecToken=String(b.xsecToken||lead.xsecToken||'').trim();if(!feedId||(!isDouyin&&!xsecToken))throw Error(isDouyin?'缺少抖音视频 ID':'缺少笔记ID或xsec_token，请从有效笔记链接补充');
    const kind=b.kind==='reply'?'reply':'comment';const commentId=String(b.commentId||lead.commentId||'');if(kind==='reply'&&!commentId)throw Error('回复评论需要目标评论ID');
@@ -284,9 +285,10 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
    if(isDouyin){
     try{
      if(!douyinExec)throw Error('未启用抖音本机 Edge 执行器');
-     const login=await douyinExec.checkLogin({launch:true});
+     const account=get(x.accountId);
+     const login=await douyinExec.checkLogin({launch:true,account});
      if(!login?.loggedIn)throw Object.assign(Error('抖音未登录，请到「账号与扫码」页点击「获取抖音登录二维码」扫码登录'),{code:'LOGIN_REQUIRED'});
-     const account=get(x.accountId),actual=String(login.platformId||'');
+     const actual=String(login.platformId||'');
      if(account?.platformId&&actual&&actual!==account.platformId)throw Object.assign(Error('当前抖音登录账号与任务账号不一致，已阻止发送'),{code:'ACCOUNT_MISMATCH'});
      if(isBlocked(get(x.leadId).userId))throw Error('该用户已停止触达');
      checkDraft(get(x.id));assertSend(get(x.id));
@@ -299,7 +301,7 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
      await coordinator.begin(get(x.leadId),x.taskId,x.accountId);
      put('execution',{...get(x.id),sendPhase:'submitting',submittedAt:now(),nextSendAt:null,error:''});
      sent=true;
-     const result=await douyinExec.replyComment({awemeId:x.feedId,replyId:x.kind==='reply'?x.commentId:'',content:x.content});
+     const result=await douyinExec.replyComment({awemeId:x.feedId,replyId:x.kind==='reply'?x.commentId:'',content:x.content,account});
      const verifiedAt=result?.cid?now():'';
      updated=put('execution',{...get(x.id),platform:'douyin',platformId:actual||account?.platformId||'',status:verifiedAt?'已核验成功':'执行器报告成功',sendPhase:'submitted',finishedAt:now(),verifiedAt,verifiedCommentId:result?.cid||'',...(verifiedAt?{verificationOutcome:'已确认成功',verificationReason:'抖音发布接口返回官方评论 ID 回执',lastCommentVisible:true,lastVisibilityAt:verifiedAt,visibilityStatus:'当前账号可见',nextMonitorAt:new Date(Date.parse(now())+(get('automation-config')?.intervalMinutes||10)*60000).toISOString()}:{}),receipt:result});
      put('event',{id:randomUUID(),taskId:x.taskId,leadId:x.leadId,accountId:x.accountId,action:'抖音评论提交回执',note:x.content,source:'抖音本机 Edge 执行器',at:now()});
@@ -324,9 +326,10 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
    }
    if(xhsExec?.replyComment){
     try{
-     const login=await xhsExec.checkLogin({launch:true});
+     const account=get(x.accountId);
+     const login=await xhsExec.checkLogin({launch:true,account});
      if(!login?.loggedIn)throw Object.assign(Error('小红书未登录，请到「账号与扫码」页点击「获取小红书二维码」扫码登录'),{code:'LOGIN_REQUIRED'});
-     const account=get(x.accountId),actual=String(login.platformId||'');
+     const actual=String(login.platformId||'');
      if(!actual)throw Error('小红书未返回平台账号 ID，无法安全校验账号');
      if(account?.platformId&&actual!==account.platformId)throw Object.assign(Error('当前登录账号与任务账号不一致，已阻止发送'),{code:'ACCOUNT_MISMATCH'});
      put('account',{...account,status:'已验证登录',verifiedAt:now()});
@@ -340,7 +343,7 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
      await coordinator.begin(get(x.leadId),x.taskId,x.accountId);
      put('execution',{...get(x.id),sendPhase:'submitting',submittedAt:now(),nextSendAt:null,error:''});
      sent=true;
-     const result=await xhsExec.replyComment({feedId:x.feedId,xsecToken:x.xsecToken,commentId:x.kind==='reply'?x.commentId:'',content:x.content});
+     const result=await xhsExec.replyComment({feedId:x.feedId,xsecToken:x.xsecToken,commentId:x.kind==='reply'?x.commentId:'',content:x.content,account});
      const verifiedAt=result?.cid?now():'';
      updated=put('execution',{...get(x.id),platform:'xhs',platformId:actual,status:verifiedAt?'已核验成功':'执行器报告成功',sendPhase:'submitted',finishedAt:now(),verifiedAt,verifiedCommentId:result?.cid||'',...(verifiedAt?{verificationOutcome:'已确认成功',verificationReason:'小红书发布接口返回官方评论 ID 回执',lastCommentVisible:true,lastVisibilityAt:verifiedAt,visibilityStatus:'当前账号可见',nextMonitorAt:new Date(Date.parse(now())+(get('automation-config')?.intervalMinutes||10)*60000).toISOString()}:{}),receipt:result});
      put('event',{id:randomUUID(),taskId:x.taskId,leadId:x.leadId,accountId:x.accountId,action:'评论提交回执',note:x.content,source:'小红书本机 Edge 执行器',at:now()});

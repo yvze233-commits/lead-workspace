@@ -820,9 +820,17 @@ function publicationDetail(id){
  if(!$('#detail').open)$('#detail').showModal();
 }
 
+let editingAccountId='';
+
 function policyWorkspace(){
- const tabs=[['publish','核心策略'],['monitor','回复巡检'],['budget','AI 预算'],['schedule','定时采集'],['rules','当前执行规则']];
- return title('系统设置','常用策略一键配置，高级参数按需展开。')+'<div class="subtab-bar" role="tablist" aria-label="自动化设置">'+tabs.map(([id,label])=>'<button data-settings-tab="'+id+'" class="'+(settingsTab===id?'active':'')+'">'+label+'</button>').join('')+'</div><div class="settings-main">'+({rules:rulesPanel,publish:workflowPanel,budget:analysisSettingsPanel,monitor:automationPanel,schedule:schedulesPanel}[settingsTab]||workflowPanel)()+'</div>';
+ const tabs=[['publish','核心策略'],['accounts','多账号沙箱与日韩IP/人设'],['monitor','回复巡检'],['budget','AI 预算'],['schedule','定时采集'],['rules','当前执行规则']];
+ return title('系统设置','常用策略一键配置，高级参数按需展开。')+'<div class="subtab-bar" role="tablist" aria-label="自动化设置">'+tabs.map(([id,label])=>'<button data-settings-tab="'+id+'" class="'+(settingsTab===id?'active':'')+'">'+label+'</button>').join('')+'</div><div class="settings-main">'+({rules:rulesPanel,publish:workflowPanel,accounts:accountWorkspace,budget:analysisSettingsPanel,monitor:automationPanel,schedule:schedulesPanel}[settingsTab]||workflowPanel)()+'</div>';
+}
+
+function maskProxyDisplay(url){
+ const s=String(url||'').trim();
+ if(!s)return '本机国内直连';
+ return s.replace(/(\/\/[^:/@]+:)([^@]+)(@)/,'$1***$3');
 }
 
 function accountWorkspace(){
@@ -835,8 +843,86 @@ function accountWorkspace(){
  const netHtml=renderNetworkStatus(net);
  const wl=state.whitelist||{teamAccounts:[],ignoredUsers:[],syncedAccounts:[],syncedContactedCount:0};
  const syncedTags=(wl.syncedAccounts||[]).map(a=>esc(a.name||a.platformId)).filter(Boolean);
+ const editAcc=(state.accounts||[]).find(a=>a.id===editingAccountId)||null;
+ const slotLabel=s=>s==='slot-1'?'独立沙箱 1 号':s==='slot-2'?'独立沙箱 2 号':s==='slot-3'?'独立沙箱 3 号':'主槽位（默认）';
+ const langLabel=l=>l==='ja'?'🇯🇵 日语专属':l==='ko'?'🇰🇷 韩语专属':'🌐 智能通用';
+ const personaLabel=p=>p==='overseas_senior'?'✈️ 留学前辈 (日韩IP)':p==='teacher'?'👩‍🏫 专业老师/教研':'🎓 普通在读学员';
+
+ const sandboxForm=`<section class="panel spot" style="margin-top:14px">
+  <div class="panel-head"><div><h2>${editAcc?`正在编辑账号：${esc(editAcc.name)}`:'新增 / 配置独立沙箱账号（日韩家宽 IP + 专属人设）'}</h2><p>每个沙箱槽位拥有独立的浏览器目录、Cookie、端口、WebRTC 防泄露与东京/首尔时区指纹；发评时按线索语种自动匹配账号并轮流发言</p></div>${editAcc?'<button type="button" data-account-edit-cancel>取消编辑</button>':badge('多号物理隔离')}</div>
+  <form id="account-sandbox-form">
+   <input type="hidden" name="id" value="${esc(editAcc?.id||'')}">
+   <div class="form-grid">
+    <label>所属平台<select name="platform">
+     <option value="xiaohongshu" ${editAcc?.platform!=='douyin'?'selected':''}>小红书</option>
+     <option value="douyin" ${editAcc?.platform==='douyin'?'selected':''}>抖音</option>
+    </select></label>
+    <label>独立沙箱槽位（物理隔离环境）<select name="slot">
+     <option value="default" ${(!editAcc?.slot||editAcc?.slot==='default')?'selected':''}>主槽位（默认环境）</option>
+     <option value="slot-1" ${editAcc?.slot==='slot-1'?'selected':''}>独立沙箱 1 号（端口 19230/31 · 1536×864）</option>
+     <option value="slot-2" ${editAcc?.slot==='slot-2'?'selected':''}>独立沙箱 2 号（端口 19232/33 · 1366×768）</option>
+     <option value="slot-3" ${editAcc?.slot==='slot-3'?'selected':''}>独立沙箱 3 号（端口 19234/35 · 1600×900）</option>
+    </select></label>
+    <label>账号备注名称<input name="name" required value="${esc(editAcc?.name||'')}" placeholder="如：首尔学姐韩语号-1 / 东京日语号-2"></label>
+    <label>负责语种自动路由<select name="language">
+     <option value="all" ${(!editAcc?.language||editAcc?.language==='all')?'selected':''}>🌐 智能通用（日语/韩语均接）</option>
+     <option value="ko" ${editAcc?.language==='ko'?'selected':''}>🇰🇷 韩语线索专属（配合韩国 IP）</option>
+     <option value="ja" ${editAcc?.language==='ja'?'selected':''}>🇯🇵 日语线索专属（配合日本 IP）</option>
+    </select></label>
+    <label>专属评论人设<select name="persona">
+     <option value="student" ${(!editAcc?.persona||editAcc?.persona==='student')?'selected':''}>🎓 普通在读学员（分享选课避坑，暗指老师靠谱）</option>
+     <option value="overseas_senior" ${editAcc?.persona==='overseas_senior'?'selected':''}>✈️ 在日/在韩留学前辈（顶着日韩 IP 回看国内打基础经历）</option>
+     <option value="teacher" ${editAcc?.persona==='teacher'?'selected':''}>👩‍🏫 专业老师 / 教研顾问（不装学生，一针见血专业诊断引流）</option>
+    </select></label>
+    <label>目标时区与语言指纹<select name="region">
+     <option value="auto" ${(!editAcc?.region||editAcc?.region==='auto')?'selected':''}>自动按代理与语种对齐</option>
+     <option value="JP" ${editAcc?.region==='JP'?'selected':''}>🇯🇵 日本东京 (Asia/Tokyo · ja-JP)</option>
+     <option value="KR" ${editAcc?.region==='KR'?'selected':''}>🇰🇷 韩国首尔 (Asia/Seoul · ko-KR)</option>
+     <option value="CN" ${editAcc?.region==='CN'?'selected':''}>🇨🇳 中国大陆 (Asia/Shanghai · zh-CN)</option>
+    </select></label>
+   </div>
+   <div class="form-grid">
+    <label>日本/韩国家宽代理地址（支持 SOCKS5 / HTTP 带账号密码，留空则为本机直连）
+     <input name="proxyUrl" value="${esc(editAcc?.proxyUrl||'')}" placeholder="如：socks5://user:pass@日本或韩国家宽IP:1080 或 http://user:pass@ip:8080">
+    </label>
+    <label>运营人 / 平台用户 ID（扫码后自动回填，可留空）
+     <div class="row"><input name="operator" value="${esc(editAcc?.operator||'本机运营')}" placeholder="运营人" style="width:120px"><input name="platformId" value="${esc(editAcc?.platformId||'')}" placeholder="扫码后自动识别平台 ID"></div>
+    </label>
+   </div>
+   <label class="check-line"><input type="checkbox" name="strictProxy" ${(editAcc?editAcc.strictProxy!==false:true)?'checked':''}>启用家宽断连防泄露熔断（配置了代理但代理不通时，严禁裸连发评，防止暴露国内真实 IP）</label>
+   <label>该账号专属人设背景 / 亲历细节（分号隔开；留空则使用全局默认亲历）
+    <textarea name="personaBio" rows="2" maxlength="300" placeholder="如：在首尔延世语学院读4级；出国前跟国内一位专门带发音和TOPIK的老师把收音连音打得很牢，省了半年语学院学费">${esc(editAcc?.personaBio||'')}</textarea>
+   </label>
+   <div class="form-actions">
+    <button class="primary">${editAcc?'保存修改':'保存并创建沙箱账号'}</button>
+    <button type="button" data-test-form-proxy>检测上方填写的代理出口 IP 属地</button>
+   </div>
+  </form>
+ </section>`;
+
  const wlSection=`<section class="panel spot" style="margin-top:14px"><div class="panel-head"><div><h2>团队防撞车与白名单</h2><p>防止团队账号 1 评完后账号 2 又扫到重复评论，或误评团队自己人的号</p></div>${badge('四重防撞已开启')}</div><p class="field-hint">已自动纳入本机绑定账号 ${state.accounts?.length||0} 个、总控台同步团队账号 ${syncedTags.length} 个（${syncedTags.slice(0,6).join('、')||'连接总控台后自动同步'}）、跨电脑已触达客户锁 ${wl.syncedContactedCount||0} 人。只要目标评论下已出现团队任一账号回复，或总部已锁该客户，系统会自动跳过不重复评论。</p><form id="whitelist-form"><div class="form-grid"><label>团队自有账号白名单（每行或逗号分隔填写昵称或平台 ID，含手机上手动用的小号）<textarea name="teamAccounts" rows="3" placeholder="如：雨泽的日语日常&#10;小葵学日语">${esc((wl.teamAccounts||[]).join('\n'))}</textarea></label><label>免打扰客户白名单（已加微老学员、合作博主等的昵称或 ID，永不触达）<textarea name="ignoredUsers" rows="3" placeholder="如：已报名学员昵称&#10;合作博主ID">${esc((wl.ignoredUsers||[]).join('\n'))}</textarea></label></div><div class="form-actions"><button class="primary">保存防撞车白名单</button></div></form></section>`;
- return title('账号与登录','小红书与抖音账号均在登录后自动识别绑定，通常无需手动登记。')+'<div class="admin-layout"><div>'+productTable(['账号名称','平台','运营人','平台用户 ID','状态'],(state.accounts||[]).map(a=>'<tr><td><b>'+esc(a.name)+'</b></td><td>'+badge(a.platform==='douyin'?'抖音':'小红书')+'</td><td>'+esc(a.operator)+'</td><td><code>'+esc(a.platformId)+'</code></td><td>'+badge(a.status)+'</td></tr>'))+'<details class="advanced-fold"><summary>备用：手动登记账号（扫码后会自动识别，通常无需填）</summary><form id="account-form"><div class="form-grid"><label>运营人<input name="operator" required placeholder="如：雨泽"></label><label>平台用户 ID<input name="platformId" required placeholder="小红书 / 抖音 ID"></label><label>显示名称<input name="name" placeholder="如：雨泽的日语日常"></label></div><div class="form-actions"><button class="primary">登记账号</button></div></form></details>'+wlSection+'</div><div style="display:grid;gap:14px"><aside class="panel admin-aside spot" style="margin:0"><div class="panel-head"><h2>小红书扫码登录</h2>'+badge(loginState)+'</div><div class="form-actions"><button data-exec-action="qrcode" class="primary">获取小红书二维码</button><button data-exec-action="status">检查登录</button></div><div id="login-qr" role="status"></div>'+(check?.error?'<div class="record-error">'+esc(check.error)+'</div>':'')+'<small class="field-hint">最近检查：'+(check?.at?time(check.at):'未记录')+'</small></aside><aside class="panel admin-aside spot" style="margin:0"><div class="panel-head"><div><h2>抖音扫码登录</h2><p>点击「获取抖音登录二维码」直接网页内扫码，或双击目录「启动抖音浏览器.cmd」扫码</p></div>'+badge(dyState)+'</div><div class="form-actions"><button data-douyin-action="open" class="primary">获取抖音登录二维码</button><button data-douyin-action="status">检查登录</button></div><div id="douyin-status" role="status"></div>'+(dy?.error?'<div class="record-error">'+esc(dy.error)+'</div>':'')+'<small class="field-hint">账号：'+esc(dy?.username||'未登录')+' · 最近检查：'+(dy?.at?time(dy.at):'未记录')+'</small></aside><aside class="panel admin-aside spot" style="margin:0"><div class="panel-head"><div><h2>扫码网络体检与修复</h2><p>专治开过 Clash/代理后 DNS 污染、二维码加载 500 或空白</p></div>'+badge(netState)+'</div><div class="form-actions"><button type="button" data-network-action="repair" class="primary">一键修复代理与 DNS</button><button type="button" data-network-action="diagnose">重新体检</button></div><div id="network-status">'+netHtml+'</div></aside></div></div>';
+
+ const accRows=(state.accounts||[]).map(a=>{
+  const pc=a.lastProxyCheck;
+  const proxyInfo=a.proxyUrl
+   ?`<div><code>${esc(maskProxyDisplay(a.proxyUrl))}</code></div>`+(pc?(pc.ok?`<small style="color:var(--mint-ink,#0d9488)">✓ ${esc(pc.countryCode||pc.country)} · ${esc(pc.ip)} (${pc.latencyMs||0}ms)</small>`:`<small class="text-danger">✗ ${esc(pc.error||'代理不通')}</small>`):'<small class="muted">尚未测速</small>')
+   :'<small class="muted">本机国内直连</small>';
+  return `<tr>
+   <td><b>${esc(a.name)}</b> <div>${badge(a.platform==='douyin'?'抖音':'小红书')} <small class="muted">${esc(a.operator||'本机运营')} · <code>${esc(String(a.platformId||'').slice(0,18))}</code></small></div></td>
+   <td><div><b>${esc(slotLabel(a.slot))}</b></div><small>${esc(langLabel(a.language))}</small></td>
+   <td><div><b>${esc(personaLabel(a.persona))}</b></div><p class="text-preview">${esc(a.personaBio||'使用默认亲历模板')}</p></td>
+   <td>${proxyInfo}</td>
+   <td>${badge(a.status||'已登记')}</td>
+   <td><div class="form-actions">
+    <button type="button" class="primary" data-account-sandbox="${esc(a.id)}">打开沙箱扫码</button>
+    ${a.proxyUrl?`<button type="button" data-account-probe="${esc(a.id)}">测 IP 属地</button>`:''}
+    <button type="button" data-account-edit="${esc(a.id)}">配置人设/IP</button>
+    <button type="button" data-account-delete="${esc(a.id)}">删除</button>
+   </div></td>
+  </tr>`;
+ });
+
+ return title('多账号沙箱 · 日韩家宽 IP 与专属人设矩阵','支持单机挂载 2–3 个小红书/抖音账号，按槽位物理隔离 Cookie 与浏览器指纹，独立绑定日本/韩国家宽代理、东京/首尔时区及专属人设（学员/留学前辈/专业老师）。')+'<div class="admin-layout"><div>'+productTable(['账号 / 平台','沙箱槽位 / 语种','人设定位','日韩家宽代理 / 出口属地','状态','操作'],accRows)+sandboxForm+'<details class="advanced-fold"><summary>备用：快速手动登记账号 ID</summary><form id="account-form"><div class="form-grid"><label>运营人<input name="operator" required placeholder="如：雨泽"></label><label>平台用户 ID<input name="platformId" required placeholder="小红书 / 抖音 ID"></label><label>显示名称<input name="name" placeholder="如：雨泽的日语日常"></label></div><div class="form-actions"><button class="primary">登记账号</button></div></form></details>'+wlSection+'</div><div style="display:grid;gap:14px"><aside class="panel admin-aside spot" style="margin:0"><div class="panel-head"><h2>小红书主槽位扫码</h2>'+badge(loginState)+'</div><div class="form-actions"><button data-exec-action="qrcode" class="primary">获取小红书二维码</button><button data-exec-action="status">检查登录</button></div><div id="login-qr" role="status"></div>'+(check?.error?'<div class="record-error">'+esc(check.error)+'</div>':'')+'<small class="field-hint">最近检查：'+(check?.at?time(check.at):'未记录')+'</small></aside><aside class="panel admin-aside spot" style="margin:0"><div class="panel-head"><div><h2>抖音主槽位扫码</h2><p>主槽位或各独立沙箱槽位点击「打开沙箱扫码」均可直接网页内扫码</p></div>'+badge(dyState)+'</div><div class="form-actions"><button data-douyin-action="open" class="primary">获取抖音登录二维码</button><button data-douyin-action="status">检查登录</button></div><div id="douyin-status" role="status"></div>'+(dy?.error?'<div class="record-error">'+esc(dy.error)+'</div>':'')+'<small class="field-hint">账号：'+esc(dy?.username||'未登录')+' · 最近检查：'+(dy?.at?time(dy.at):'未记录')+'</small></aside><aside class="panel admin-aside spot" style="margin:0"><div class="panel-head"><div><h2>扫码网络体检与修复</h2><p>专治开过 Clash/代理后 DNS 污染、二维码加载 500 或空白</p></div>'+badge(netState)+'</div><div class="form-actions"><button type="button" data-network-action="repair" class="primary">一键修复代理与 DNS</button><button type="button" data-network-action="diagnose">重新体检</button></div><div id="network-status">'+netHtml+'</div></aside></div></div>';
 }
 
 function runtimeWorkspace(){
@@ -1371,6 +1457,58 @@ document.addEventListener('click',async e=>{
   if(b.dataset.campaignResume){b.disabled=true;const r=await api('campaigns/toggle',{id:b.dataset.campaignResume,paused:false,resume:true});await refresh();toast(r.queued?'当前平台正忙，已加入排队等待继续采集':'已从断点继续采集');return;}
   if(b.hasAttribute('data-analysis-auto')){b.disabled=true;await api('analysis/config',{...state.analysisConfig,autoBacklog:!state.analysisConfig.autoBacklog});await refresh();return;}
   if(b.dataset.reprepare){b.disabled=true;await api('executor/reprepare',{id:b.dataset.reprepare});await refresh();toast('已重新生成');return;}
+  if(b.dataset.accountEdit){
+   editingAccountId=b.dataset.accountEdit;
+   render();
+   document.getElementById('account-sandbox-form')?.scrollIntoView({behavior:'smooth',block:'center'});
+   return;
+  }
+  if(b.hasAttribute('data-account-edit-cancel')){
+   editingAccountId='';
+   render();
+   return;
+  }
+  if(b.dataset.accountDelete){
+   b.disabled=true;
+   await api('accounts/delete',{id:b.dataset.accountDelete});
+   if(editingAccountId===b.dataset.accountDelete)editingAccountId='';
+   await refresh();
+   toast('已删除该账号配置');
+   return;
+  }
+  if(b.dataset.accountProbe||b.hasAttribute('data-test-form-proxy')){
+   b.disabled=true;const orig=b.textContent;b.textContent='检测出口 IP 中…';
+   try{
+    const formEl=document.getElementById('account-sandbox-form');
+    const payload=b.dataset.accountProbe
+     ?{id:b.dataset.accountProbe}
+     :{proxyUrl:formEl?.querySelector('[name="proxyUrl"]')?.value||'',region:formEl?.querySelector('[name="region"]')?.value||'auto',language:formEl?.querySelector('[name="language"]')?.value||'all'};
+    const res=await api('accounts/probe-proxy',payload);
+    await refresh();
+    if(res.ok){
+     toast(`出口检测通过：${res.countryCode||res.country} · ${res.ip}（延迟 ${res.latencyMs||0}ms · 时区 ${res.timezone||'Asia/Shanghai'}）`);
+    }else{
+     toast('代理出口检测失败：'+(res.error||'连接超时'));
+    }
+   }finally{b.disabled=false;b.textContent=orig;}
+   return;
+  }
+  if(b.dataset.accountSandbox){
+   b.disabled=true;const orig=b.textContent;b.textContent='启动沙箱中…';
+   try{
+    const res=await api('accounts/open-sandbox',{id:b.dataset.accountSandbox});
+    await refresh();
+    if(res.is_logged_in||res.loggedIn){
+     toast(`沙箱浏览器已就绪，账号「${res.username||res.account?.name||'已登录'}」已自动识别绑定`);
+    }else{
+     const qrBox=res.platform==='douyin'?$('#douyin-status'):$('#login-qr');
+     const img=res.img||res.qrImage||'';
+     if(qrBox&&img)qrBox.innerHTML=`<div class="qr-card"><img src="${img}" alt="沙箱扫码二维码"><p>请用${res.platform==='douyin'?'抖音':'小红书'} App 扫码（也在弹出的独立沙箱 Edge 窗口中同步显示）</p></div>`;
+     toast('已拉起该账号专属独立沙箱 Edge 窗口（已应用专属代理与时区），请扫码登录');
+    }
+   }finally{b.disabled=false;b.textContent=orig;}
+   return;
+  }
  }catch(err){toast(err.message);b.disabled=false;}
 });
 
@@ -1393,6 +1531,13 @@ document.addEventListener('submit',async e=>{
    return;
   }
   if(f.id==='account-form')await api('accounts',b);
+  else if(f.id==='account-sandbox-form'){
+   await api('accounts/save',{...b,strictProxy:b.strictProxy==='on'});
+   editingAccountId='';
+   await refresh();
+   toast('账号沙箱、日韩家宽代理与专属人设已保存');
+   return;
+  }
   else if(f.id==='whitelist-form'){await api('whitelist/save',b);toast('防撞车白名单已保存');}
   else if(f.id==='hub-shared-form'){
    await api('hub/shared-config',b);

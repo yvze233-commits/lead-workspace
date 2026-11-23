@@ -1,5 +1,5 @@
 import {evidenceVersion,hasCourseIntent,isCommentReplyTarget,leadPriorityScore} from './contact-policy.mjs';
-import {commentProfile,experienceMaxLength} from './comment-style.mjs';
+import {commentProfile,experienceMaxLength,detectCommentScenario} from './comment-style.mjs';
 import {getTeamRoster} from './whitelist.mjs';
 import {randomUUID} from 'node:crypto';
 export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,publish,canPrepare=()=>true,eligible=()=>true,selectCampaign=()=>undefined}) {
@@ -37,15 +37,42 @@ export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,publish
   const delaySec=max>0?Math.round(min+Math.random()*(max-min)):0;
   put('config',{id:'workflow-pace',lastPublishedAt:t,nextPublishAt:delaySec>0?new Date(Date.parse(t)+delaySec*1000).toISOString():''});
  };
+ function lastAccountActivityAt(accountId){
+  let last='';
+  for(const x of all('execution')){
+   if(x.accountId===accountId&&x.status!=='已取消'){
+    const t=String(x.finishedAt||x.createdAt||'');
+    if(t>last)last=t;
+   }
+  }
+  return last;
+ }
  function resolveAccountId(lead){
   const isDy=lead.platform==='douyin';
   const isDyAcc=a=>a?.platform==='douyin'||String(a?.platformId||'').startsWith('dy:');
   const ownerId=get('customer:'+lead.userId)?.ownerAccountId;
   if(ownerId&&get(ownerId)?.platformId&&isDy===isDyAcc(get(ownerId)))return ownerId;
+  const pool=all('account').filter(a=>a.platformId&&isDy===isDyAcc(a)&&a.enabled!==false);
+  if(!pool.length)return '';
+  const hasRoutingConfig=pool.length>1||pool.some(a=>(a.language&&a.language!=='all')||(a.slot&&a.slot!=='default')||a.proxyUrl||a.persona);
+  if(hasRoutingConfig){
+   const sc=detectCommentScenario(lead.content,lead.context);
+   const lang=sc.language;
+   const langMatched=(lang==='ko'||lang==='ja')?pool.filter(a=>a.language===lang):[];
+   const fallbackPool=pool.filter(a=>!a.language||a.language==='all');
+   const candidates=langMatched.length?langMatched:(fallbackPool.length?fallbackPool:pool);
+   const perFeed=config().maxCommentsPerFeed||0;
+   const sorted=[...candidates].sort((a,b)=>{
+    const fa=perFeed>0&&lead.feedId?feedTouchCount(a.id,lead.feedId):0;
+    const fb=perFeed>0&&lead.feedId?feedTouchCount(b.id,lead.feedId):0;
+    if(fa!==fb)return fa-fb;
+    return lastAccountActivityAt(a.id).localeCompare(lastAccountActivityAt(b.id));
+   });
+   return sorted[0]?.id||'';
+  }
   const defaultId=config().accountId,defaultAcc=get(defaultId);
   if(defaultAcc?.platformId&&isDy===isDyAcc(defaultAcc))return defaultId;
-  const matched=all('account').find(a=>a.platformId&&isDy===isDyAcc(a));
-  return matched?matched.id:'';
+  return pool[0]?.id||'';
  }
  function latestExecution(taskId){
   const xs=all('execution').filter(x=>x.taskId===taskId);
@@ -146,7 +173,7 @@ export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,publish
      if(!isCommentReplyTarget(target)||!hasCourseIntent(target)){save({status:'等待资料',taskId:task.id,error:'跟进任务需要关联评论区有明确选课意向的留言'});continue;}
      if(!target.feedId||(target.platform!=='douyin'&&!target.xsecToken)){save({status:'等待资料',taskId:task.id,error:'缺少笔记ID或有效 Token，请在线索详情补充后手动准备'});continue;}
      const version=evidenceVersion(target);
-     const profile=commentProfile(config(),task.accountId);
+     const profile=commentProfile(config(),task.accountId,get(task.accountId));
      let content=target.commentEvidenceVersion===version&&target.commentVersion===profile.version?target.comment:null;
      if(!content){
       if(config().dailyDraftLimit>0&&all('workflow-attempt').filter(a=>day(a.at)===day(now())).length>=config().dailyDraftLimit){save({status:'预算暂停',error:'今日自动草稿调用已达上限，次日继续'});continue;}

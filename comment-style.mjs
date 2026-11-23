@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 
 // 版本号参与草稿指纹；规则或示例变化后，旧的自动草稿会要求重新生成。
-export const commentVersion='senior-voice-12';
+export const commentVersion='senior-voice-13';
 export const commentMaxLength=160;
 export const experienceMaxLength=300;
 
@@ -165,9 +165,47 @@ export const commentInstruction=`只写一条评论区回复，只输出正文�
 【多场景高质量示范】
 ${examples}`;
 
-export function commentProfile(config,accountId){
- const experience=config?.accountId===accountId?config?.commentExperience||'':'';
- return {experience,version:commentVersion+':'+createHash('sha256').update(JSON.stringify([accountId,experience])).digest('hex')};
+export function buildPersonaGuide(persona='student',account={}){
+ const p=['student','overseas_senior','teacher'].includes(persona)?persona:(account?.persona&&['student','overseas_senior','teacher'].includes(account.persona)?account.persona:'student');
+ const bio=String(account?.personaBio||'').trim();
+ if(p==='overseas_senior'){
+  return {
+   persona:'overseas_senior',
+   label:'在日/在韩留学前辈（配合日本/韩国 IP 属地）',
+   instruction:'你当前的账号人设是【已经肉身在日本（东京/大阪）或韩国（首尔）读书/读语学院/读研的留学学长学姐】（账号天然顶着日本/韩国 IP 属地）。请站在“人已经在日本/韩国当地上学生活”的过来人视角回看国内备考与选课：强调出国前或考级前在国内找对老师把发音纠音、口语和考级底子打牢有多省心省学费，自然提及当年国内带自己打基础的老师很负责（若对方强调不要广，则纯分享在日/在韩视角下的选课避坑硬标准），语气真诚自然，绝不推销。',
+   examples:[
+    '（韩语·韩国IP人设）在首尔读语学院回看，出国前真别在纯录播上耗时间，韩语收音连音和口语没人一对一纠，落地开口全露怯，我出国前跟国内老师把TOPIK和口语底子打牢才省了半年语学院学费。',
+    '（日语·日本IP人设）人在东京读研回看，国内备考N2/EJU最怕大班只讲语法不练听说，落地日本听课全懵，还好出国前跟的老师把发音和听说抠得极细，过来后适应快很多。'
+   ],
+   bio
+  };
+ }
+ if(p==='teacher'){
+  return {
+   persona:'teacher',
+   label:'专业老师 / 教研顾问（专业诊断立人设）',
+   instruction:'你当前的账号人设是【一线带过很多学生的日语/韩语专业老师或教研主理人】。严禁假装成学生说“我后来跟了个老师/我报课前”！请直接用温和、内行、一针见血的专业老师视角，两句话精准点破对方目前阶段的核心卡点（如韩语收音连音与紧音化、TOPIK大小作文批改结构、日语促音长音节拍、N2授受敬语逻辑、试听课怎么识别真水平），给出半套干货解法立住专业度，不留任何微信号/私信导流词，靠专业感吸引对方主动点头像进主页。',
+   examples:[
+    '（韩语老师人设）学完四十音最容易卡在收音连音化和紧音变音上，光背单词不练句子拼读后面听力必掉队，前期每节课做15分钟跟读纠音比盲目刷题管用得多。',
+    '（日语老师人设）备考N2如果做阅读总靠猜汉字，基本是助词接续和长难句主干没拆顺，先把近五年真题错题按语法点归类复盘，提分比单纯刷题量快一倍。'
+   ],
+   bio
+  };
+ }
+ return {
+  persona:'student',
+  label:'普通在读学员（过来人同路人）',
+  instruction:'你当前的账号人设是【正在系统学日语或韩语、踩过选课对比阶段、目前跟对老师学得很顺的普通在读学员】。顺着对方关心的问题分享真实选课/上课细节，制造自然留白等对方主动追问；若对方强调不要广，则只给纯干货试听/合同避坑判断标准。',
+  examples:[],
+  bio
+ };
+}
+
+export function commentProfile(config,accountId,account=null){
+ const persona=account?.persona||'student';
+ const accountBio=String(account?.personaBio||'').trim();
+ const experience=accountBio||(config?.accountId===accountId?config?.commentExperience||'':'');
+ return {persona,experience,version:commentVersion+':'+createHash('sha256').update(JSON.stringify([accountId,persona,experience])).digest('hex')};
 }
 
 // 同账号最近已准备或已发出的评论，用于提示模型换说法以及拦截近似重复。
@@ -193,7 +231,9 @@ const bystanderMisplacedEmpathy=/太懂这种(?:憋屈|委屈|崩溃|无语|糟�
 const softAdCliche=/后来(?:跟|换|找)(?:的|了)(?:一位|个)?老师|没(?:那些)?(?:推销)?套路|学得挺踏实|学起来踏实|学得还挺顺/;
 const zeroBasicPhrase=/专门带零基础|纯零基础入门/;
 
-export function assertCommentStyle(content,{automatic=false,experience='',leadContent='',leadContext='',recent=[]}={}){
+const teacherFakeStudentRe=/我(?:之前|当初|后来)?(?:跟|换|找)(?:的|了)(?:一位|个)?老师|我现在跟的老师|我报课前/;
+
+export function assertCommentStyle(content,{automatic=false,experience='',leadContent='',leadContext='',recent=[],persona='student'}={}){
  const text=compact(content);
  const keywords=plainChars(text).toLowerCase();
  if(promotion.test(keywords))throw Error('评论含主动推销或引导联系话术，请重新生成评论');
@@ -206,6 +246,10 @@ export function assertCommentStyle(content,{automatic=false,experience='',leadCo
  if(!asksFound&&/^(?:(?:宝|姐妹)[，,！!]?)?(?:找到了|找到啦|定啦)/.test(text))throw Error('对方没有问是否找到，不要用“找到了/定啦”开头');
  if(/^(?:(?:宝|姐妹)[，,！!]?)?(?:我也(?:在|还|想)(?:蹲|挑|问)|同问|蹲一个)|帖子里.{0,8}(?:没写|没提|没见着).{0,6}(?:价格|多少)/.test(text))throw Error('不要装作也在蹲课或只说帖子里没写价格，请以过来人真实经验自然回应');
 
+ if(persona==='teacher'&&teacherFakeStudentRe.test(text)){
+  throw Error('当前账号为「专业老师/教研」人设，不要假装成学生说“我跟了个老师”，请直接以专业内行视角给出学习诊断或选课干货');
+ }
+
  const sc=detectCommentScenario(leadContent,leadContext);
  if(sc.isShortBystander&&bystanderMisplacedEmpathy.test(text)){
   throw Error('对方只是路人问“哪家/求避雷”，不要把博主的委屈情绪安在评论者头上，请改用围观避坑视角回复');
@@ -213,7 +257,7 @@ export function assertCommentStyle(content,{automatic=false,experience='',leadCo
  if(sc.antiAd&&softAdCliche.test(text)){
   throw Error('对方明确强调“不要广/怕水军”，请去掉“后来跟的老师/没套路/学得挺踏实”等软广套话，改为纯干货选课避坑建议');
  }
- if(sc.hasBasicFoundation&&zeroBasicPhrase.test(text)){
+ if(persona!=='teacher'&&sc.hasBasicFoundation&&zeroBasicPhrase.test(text)){
   throw Error('对方已有一定基础或在准备考级，不要机械套用“专门带零基础”，请紧扣当前阶段和考级痛点回复');
  }
 
