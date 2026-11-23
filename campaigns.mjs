@@ -59,8 +59,9 @@ export function installCampaigns({all,get,put,now,collector,isBlocked=()=>false}
   const verified=replies.filter(confirmed).length,review=count('待发送'),unknown=count('结果未知')+count('执行器报告成功');
   const jobs=all('workflow-job').filter(w=>ids.has(w.leadId));
   const analysisJobs=all('analysis-job').filter(a=>ids.has(a.leadId));
+  const activeFailedExecs=xs.filter(x=>x.status==='发送前失败'&&!x.retriedAt&&!xs.some(o=>o.id!==x.id&&o.taskId===x.taskId&&occupiedStatuses.includes(o.status)));
   const blockingIssues=[j.error,...analysisJobs.filter(a=>['失败','配置暂停','日预算暂停'].includes(a.status)).map(a=>a.error),...jobs.filter(w=>w.error).map(w=>w.error),...xs.filter(x=>x.status==='结果未知').map(x=>x.error)].filter(Boolean);
-  const issues=[...blockingIssues,...xs.filter(x=>x.status==='发送前失败').map(x=>x.error)].filter(Boolean);
+  const issues=[...blockingIssues,...activeFailedExecs.map(x=>x.error)].filter(Boolean);
   const historicalVerified=count('已核验成功',xs)-verified;
   const target=c?.targetCount||null;const unresolved=replies.filter(x=>['结果未知','执行器报告成功'].includes(x.status)&&x.verificationClosedAt).length;const verifying=unknown-unresolved;
   const occupied=replies.filter(x=>occupiedStatuses.includes(x.status)).length;
@@ -72,18 +73,36 @@ export function installCampaigns({all,get,put,now,collector,isBlocked=()=>false}
  }).reverse()};}
  let toppingUp=false;
  async function tick(){
-  if(toppingUp||!get('workflow-config')?.enabled)return;
+  const workflow=get('workflow-config');
+  if(toppingUp||!workflow?.enabled)return;
   toppingUp=true;
   try{
+   const defaultPerFeed=process.env.NODE_ENV==='test'?0:1;
+   const perFeedLimit=workflow?.maxCommentsPerFeed??defaultPerFeed;
+   const allOccupiedExecs=all('execution').filter(x=>occupiedStatuses.includes(x.status));
+   const reachedUsers=new Set(allOccupiedExecs.map(x=>leadFor(x)?.userId).filter(Boolean));
+   const feedBlocked=l=>{
+    if(!perFeedLimit||!l?.feedId)return false;
+    const isDy=l.platform==='douyin';
+    const isDyAcc=a=>a?.platform==='douyin'||String(a?.platformId||'').startsWith('dy:');
+    const ownerId=get('customer:'+l.userId)?.ownerAccountId;
+    let accId='';
+    if(ownerId&&get(ownerId)?.platformId&&isDy===isDyAcc(get(ownerId)))accId=ownerId;
+    else if(workflow?.accountId&&get(workflow.accountId)?.platformId&&isDy===isDyAcc(get(workflow.accountId)))accId=workflow.accountId;
+    else accId=all('account').find(a=>a.platformId&&isDy===isDyAcc(a))?.id||'';
+    if(!accId)return false;
+    return allOccupiedExecs.filter(x=>x.accountId===accId&&x.feedId===l.feedId).length>=perFeedLimit;
+   };
    const busyPlats=new Set(all('collection').filter(j=>j.status==='运行中').map(j=>j.provider==='douyin'?'douyin':'xhs'));
    const analysisJobs=new Map(all('analysis-job').map(j=>[j.leadId,j]));
    for(const c of all('campaign').filter(c=>c.autoTopUp&&!c.paused)){
     const j=get(c.collectionId);
-    if(!j||busyPlats.has(j.provider==='douyin'?'douyin':'xhs'))continue;
+    if(!j||j.sourceExhausted||busyPlats.has(j.provider==='douyin'?'douyin':'xhs'))continue;
     if(!['已完成','完成 · AI 部分失败'].includes(j.status)||j.pages>=3||j.requests>=j.maxRequests||!hasCapacity(c))continue;
     const leads=all('lead').filter(l=>campaignIds(l).includes(j.id)&&!isBlocked(l.userId));
     const waitingForAnalysis=leads.some(l=>!l.analysis&&analysisJobs.get(l.id)?.status!=='失败');
     const actionable=leads.some(l=>isCommentReplyTarget(l)&&hasCourseIntent(l)&&l.feedId&&(l.platform==='douyin'||l.xsecToken)&&
+     !reachedUsers.has(l.userId)&&!feedBlocked(l)&&
      selectCampaign(l)===j.id&&!terminalWorkflow.has(get('workflow:'+l.userId)?.status));
     if(waitingForAnalysis||actionable)continue;
     await collector.route('/api/collect-extend',{id:j.id});

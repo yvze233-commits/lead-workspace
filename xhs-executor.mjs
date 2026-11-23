@@ -548,7 +548,7 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
   }, {visible: true});
  }
 
- async function searchFeeds({keyword, sort = 'general', maxNotes = 10} = {}) {
+ async function searchFeeds({keyword, sort = 'general', maxNotes = 25, page = 1} = {}) {
   return withPage(async cdp => {
    const captured = [];
    const seenIds = new Set();
@@ -582,6 +582,15 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
       })()`
      }).catch(() => {});
      await new Promise(r => setTimeout(r, 2200));
+    }
+
+    // 支持多页补采与较大笔记上限：向下滚动页面触发后续搜索分页 XHR
+    const scrollRounds = Math.min(5, Math.max(Number(page) > 1 ? Number(page) : 0, Math.ceil((Number(maxNotes) || 20) / 15) - 1));
+    for (let s = 0; s < scrollRounds; s++) {
+     await cdp.send('Runtime.evaluate', {
+      expression: 'window.scrollBy({top: 1500, behavior: "smooth"})'
+     }).catch(() => {});
+     await new Promise(r => setTimeout(r, 1600));
     }
 
     for (const rid of reqIds) {
@@ -623,7 +632,7 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
    }
 
    if (!captured.length) throw Error('小红书搜索未获取到笔记列表（可能登录态失效或触发了验证，请检查小红书浏览器窗口）');
-   return {items: captured.slice(0, Math.max(1, Number(maxNotes) || 10)), has_more: hasMore};
+   return {items: captured.slice(0, Math.max(15, Number(maxNotes) || 25)), has_more: hasMore || captured.length >= 8};
   }, {visible: true, minimized: true});
  }
 

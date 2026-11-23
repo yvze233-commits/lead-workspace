@@ -1313,6 +1313,26 @@ document.addEventListener('click',async e=>{
    return;
   }
   if(b.dataset.campaignUnlimited){b.disabled=true;await api('campaigns/target',{id:b.dataset.campaignUnlimited,targetCount:0});await refresh();toast('已解除本轮评论名额上限');return;}
+  if(b.dataset.campaignRetryFailed){
+   b.disabled=true;
+   try{
+    const r=await api('workflow/retry-failed',{campaignId:b.dataset.campaignRetryFailed});
+    await refresh();
+    toast(`已清除失败告警并重新排队 ${r.retried||1} 条评论任务`);
+   }catch(err){toast('重试失败：'+err.message);}
+   finally{b.disabled=false;}
+   return;
+  }
+  if(b.dataset.campaignExtend){
+   b.disabled=true;
+   try{
+    await api('collect-extend',{id:b.dataset.campaignExtend});
+    await refresh();
+    toast('已启动扩采，正在继续读取更多笔记与评论');
+   }catch(err){toast('扩采失败：'+err.message);}
+   finally{b.disabled=false;}
+   return;
+  }
   if(b.hasAttribute('data-workflow-run')||b.dataset.workflowRetry){
    b.disabled=true;await api(b.dataset.workflowRetry?'workflow/retry':'workflow/run',b.dataset.workflowRetry?{id:b.dataset.workflowRetry}:{});await refresh();return;
   }

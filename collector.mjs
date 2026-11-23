@@ -93,7 +93,7 @@ export function installCollector({all,get,put,aiRoute,enqueueAnalysis,now,fetche
    if(useExecutor){
     if(!executorSource)throw Error('未启用本机执行器采集');
     const data=endpoint==='search_notes'
-     ?await executorSource.searchFeeds({keyword:params.keyword,sort:params.sort_type,timeFilter:params.time_filter,noteType:params.note_type})
+     ?await executorSource.searchFeeds({keyword:params.keyword,sort:params.sort_type,timeFilter:params.time_filter,noteType:params.note_type,maxNotes:Math.max(20,job.maxNotes||20),page:params.page||1})
      :await executorSource.feedDetail({feedId:params.note_id,xsecToken:extra.xsecToken||''});
     put('raw',{id:randomUUID(),jobId:job.id,endpoint,params,at:now(),response:{code:0,data,executorData:data}});
     return data;
@@ -167,7 +167,7 @@ export function installCollector({all,get,put,aiRoute,enqueueAnalysis,now,fetche
      }
     }
     save();if(job.notes>=job.maxNotes||!list.length||d.has_more===false){if(d.has_more===false||!list.length)job.sourceExhausted=true;break;}
-    if(!useDouyin&&page<job.pages&&(!searchId||!sessionId))throw Error('缺少搜索分页标识，已停止翻页避免重复计费');
+    if(!useExecutor&&page<job.pages&&(!searchId||!sessionId))throw Error('缺少搜索分页标识，已停止翻页避免重复计费');
    }
    job.status = get(job.id)?.cancelRequested ? '已停止' : job.aiErrors ? '完成 · AI 部分失败' : '已完成';
    job.nextResumeAt=null;

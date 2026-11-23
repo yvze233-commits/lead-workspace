@@ -600,63 +600,129 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
  async function replyComment({awemeId, replyId = '', content} = {}) {
   if (!awemeId || !content) throw Error('缺少抖音视频 ID 或回复正文');
   return withPage(async cdp => {
-   // 确保当前页面在 douyin.com 域下，复用页面内字节官方 bdms 运行时自动签名 fetch
-   const hostRes = await cdp.send('Runtime.evaluate', {expression: 'location.hostname', returnByValue: true}).catch(() => null);
-   if (!/douyin\.com$/i.test(hostRes?.result?.value || '')) {
-    await cdp.send('Page.navigate', {url: 'https://www.douyin.com/'});
-    await new Promise(r => setTimeout(r, 3800));
+   // 1. 导航至真实视频详情页并预热评论输入框，使字节官方 bdms / secsdk 采集到真实页面上下文与焦点交互轨迹，大幅降低触发二次验证概率
+   const videoUrl = `https://www.douyin.com/video/${encodeURIComponent(String(awemeId))}`;
+   const curUrlRes = await cdp.send('Runtime.evaluate', {expression: 'location.href', returnByValue: true}).catch(() => null);
+   const curUrl = String(curUrlRes?.result?.value || '');
+   if (!curUrl.includes(`/video/${awemeId}`)) {
+    await cdp.send('Page.navigate', {url: videoUrl});
+    await new Promise(r => setTimeout(r, 3600));
    }
+   // 静音暂停视频播放并聚焦真实评论输入框，产生真实用户交互信号
+   await cdp.send('Runtime.evaluate', {
+    expression: `(() => {
+     try {
+      document.querySelectorAll('video').forEach(v => { v.muted = true; v.pause(); });
+      const box = document.querySelector('.public-DraftEditor-content, [contenteditable="true"], textarea');
+      if (box) { box.scrollIntoView({block: 'center'}); box.focus(); box.click(); }
+     } catch {}
+    })()`
+   }).catch(() => {});
+   await new Promise(r => setTimeout(r, 600));
+
    const payload = JSON.stringify({
     awemeId: String(awemeId),
     replyId: String(replyId || ''),
     text: String(content)
    });
-   const evalRes = await cdp.send('Runtime.evaluate', {
-    expression: `(async () => {
-     const p = ${payload};
-     try { history.replaceState(null, '', '/video/' + encodeURIComponent(p.awemeId)); } catch {}
-     // 先获取字节官方 secsdk CSRF Token（第二段为有效 token）
-     let csrfToken = '';
-     try {
-      const hr = await fetch('/aweme/v1/web/comment/publish', {
-       method: 'HEAD',
-       credentials: 'include',
-       headers: { 'x-secsdk-csrf-request': '1', 'x-secsdk-csrf-version': '1.2.22' }
+
+   const attemptPublish = async () => {
+    const evalRes = await cdp.send('Runtime.evaluate', {
+     expression: `(async () => {
+      const p = ${payload};
+      try {
+       const box = document.querySelector('.public-DraftEditor-content, [contenteditable="true"], textarea');
+       if (box) { box.focus(); box.dispatchEvent(new MouseEvent('mousedown', {bubbles: true})); box.dispatchEvent(new MouseEvent('mouseup', {bubbles: true})); }
+      } catch {}
+      let csrfToken = '';
+      try {
+       const hr = await fetch('/aweme/v1/web/comment/publish', {
+        method: 'HEAD',
+        credentials: 'include',
+        headers: { 'x-secsdk-csrf-request': '1', 'x-secsdk-csrf-version': '1.2.22' }
+       });
+       const rawCsrf = hr.headers.get('x-ware-csrf-token') || '';
+       csrfToken = rawCsrf.split(',')[1] || '';
+      } catch {}
+      const body = new URLSearchParams();
+      body.set('aweme_id', p.awemeId);
+      body.set('text', p.text);
+      body.set('comment_send_celltime', String(2800 + Math.floor(Math.random() * 2500)));
+      body.set('comment_video_follow', 'false');
+      body.set('one_level_comment_rank', '-1');
+      body.set('paste_edit_method', 'non_paste');
+      if (p.replyId) body.set('reply_id', p.replyId);
+      const res = await new Promise(resolve => {
+       const xhr = new XMLHttpRequest();
+       xhr.open('POST', '/aweme/v1/web/comment/publish?device_platform=webapp&aid=6383&channel=channel_pc_web', true);
+       xhr.withCredentials = true;
+       xhr.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded; charset=UTF-8');
+       if (csrfToken) xhr.setRequestHeader('x-secsdk-csrf-token', csrfToken);
+       xhr.onload = () => resolve({
+        status: xhr.status,
+        txt: xhr.responseText || '',
+        verifyHeader: xhr.getResponseHeader('x-tt-verify-passport-decision') || ''
+       });
+       xhr.onerror = () => resolve({ status: 0, txt: '', verifyHeader: '' });
+       xhr.send(body.toString());
       });
-      const rawCsrf = hr.headers.get('x-ware-csrf-token') || '';
-      csrfToken = rawCsrf.split(',')[1] || '';
-     } catch {}
-     const body = new URLSearchParams();
-     body.set('aweme_id', p.awemeId);
-     body.set('text', p.text);
-     body.set('comment_send_celltime', String(2800 + Math.floor(Math.random() * 2500)));
-     body.set('comment_video_follow', 'false');
-     body.set('one_level_comment_rank', '-1');
-     body.set('paste_edit_method', 'non_paste');
-     if (p.replyId) body.set('reply_id', p.replyId);
-     // 使用 XMLHttpRequest 发送 POST，确保字节官方 bdms 运行时自动附加 a_bogus 与 msToken 签名
-     const res = await new Promise(resolve => {
-      const xhr = new XMLHttpRequest();
-      xhr.open('POST', '/aweme/v1/web/comment/publish?device_platform=webapp&aid=6383&channel=channel_pc_web', true);
-      xhr.withCredentials = true;
-      xhr.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded; charset=UTF-8');
-      if (csrfToken) xhr.setRequestHeader('x-secsdk-csrf-token', csrfToken);
-      xhr.onload = () => resolve({
-       status: xhr.status,
-       txt: xhr.responseText || '',
-       verifyHeader: xhr.getResponseHeader('x-tt-verify-passport-decision') || ''
-      });
-      xhr.onerror = () => resolve({ status: 0, txt: '', verifyHeader: '' });
-      xhr.send(body.toString());
-     });
-     return res;
-    })()`,
-    awaitPromise: true,
-    returnByValue: true
-   }, 20000);
-   const res = evalRes?.result?.value || {};
+      return res;
+     })()`,
+     awaitPromise: true,
+     returnByValue: true
+    }, 20000);
+    return evalRes?.result?.value || {};
+   };
+
+   let res = await attemptPublish();
+
+   // 2. 若触发二次身份验证：自动将 Edge 窗口置顶并触发真实评论框唤起官方验证弹窗，原地等待最多 45 秒，用户验证完立即自动重发成功
    if (res.verifyHeader) {
-    throw Object.assign(Error('抖音触发评论二次身份验证（账号保护）：请确保 douyin.com 走国内直连网络，并在双击「启动抖音浏览器.cmd」打开的窗口中手动发一条评论完成扫码/短信验证后，即可正常自动回复'), {definitelyUnsent: true});
+    log('warn', 'douyin', '抖音触发评论二次身份验证，已自动唤起置顶验证窗口并等待验证完成…', {awemeId, replyId});
+    await cdp.send('Page.bringToFront').catch(() => {});
+    // 尝试通过真实 DOM 评论框触发一次点击以唤起抖音原生验证弹窗
+    await cdp.send('Runtime.evaluate', {
+     expression: `(() => {
+      try {
+       const box = document.querySelector('.public-DraftEditor-content, [contenteditable="true"]');
+       if (box) { box.focus(); box.click(); }
+      } catch {}
+     })()`
+    }).catch(() => {});
+
+    const deadline = Date.now() + 45000;
+    let sawModal = false;
+    while (Date.now() < deadline) {
+     await new Promise(r => setTimeout(r, 3000));
+     const modalRes = await cdp.send('Runtime.evaluate', {
+      expression: `(() => {
+       const sel = 'iframe[src*="verify"], .secsdk-captcha-wrapper, #captcha_container, [class*="verify-bar"], [class*="captcha"]';
+       const el = document.querySelector(sel);
+       if (!el) return false;
+       const r = el.getBoundingClientRect();
+       return r.width > 20 && r.height > 20;
+      })()`,
+      returnByValue: true
+     }).catch(() => null);
+     const hasModal = !!modalRes?.result?.value;
+     if (hasModal) {
+      sawModal = true;
+      continue;
+     }
+     // 若弹窗曾经出现并已关闭，或每轮定时探测一次验证是否已解除
+     if (sawModal || (deadline - Date.now()) % 9000 < 3500) {
+      res = await attemptPublish();
+      if (!res.verifyHeader && res.status === 200) {
+       log('info', 'douyin', '检测到抖音二次身份验证已通过，评论自动重发成功', {awemeId, replyId});
+       break;
+      }
+      if (sawModal) sawModal = false;
+     }
+    }
+   }
+
+   if (res.verifyHeader) {
+    throw Object.assign(Error('抖音触发评论二次身份验证（账号保护）：请在弹出的抖音窗口中手动发一条评论完成验证，完成后系统会自动重试，或点击「已完成验证 · 立即重试」'), {definitelyUnsent: true, verificationRequired: true});
    }
    let parsed = {};
    try { parsed = JSON.parse(res.txt || '{}'); } catch {}
