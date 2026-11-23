@@ -1306,7 +1306,7 @@ document.addEventListener('click',async e=>{
    b.disabled=true;await api('customers/remind',{userId:b.dataset.customerNext,days:Number(b.dataset.days)});await refresh();customerDetail(b.dataset.customerNext);return;
   }
   if(b.hasAttribute('data-campaign-once')&&campaignPreview){
-   b.disabled=true;await api('campaigns/start',{plan:campaignPreview,provider:$('#campaign-provider')?.value||'auto',targetCount:Number($('#campaign-target').value)});campaignPreview=null;await refresh();toast('已启动查找任务');return;
+   b.disabled=true;const r=await api('campaigns/start',{plan:campaignPreview,provider:$('#campaign-provider')?.value||'auto',targetCount:Number($('#campaign-target').value)});campaignPreview=null;await refresh();toast(r.queued?'当前平台正忙，任务已加入自动排队，前序完成后立即开跑':'已启动查找任务');return;
   }
   if(b.hasAttribute('data-campaign-start')&&campaignPreview){
    b.disabled=true;await api('schedules/save',{plan:{...campaignPreview,provider:$('#campaign-provider')?.value||'auto',targetCount:Number($('#campaign-target').value),autoAI:true,incremental:true,refreshHours:6},intervalMinutes:1440,enabled:true});campaignPreview=null;await refresh();toast('已启用每日自动查找');return;

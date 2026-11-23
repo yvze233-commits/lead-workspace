@@ -52,7 +52,7 @@ export function installCampaigns({all,get,put,now,collector,isBlocked=()=>false}
   const occupiedUnconfirmed=unresolved+visibilityReview;
   if(occupiedUnconfirmed)issues.push(occupiedUnconfirmed+' 条已占用名额，需查看发布记录并重新核验');
   const workflow=get('workflow-config');
-  const status=c?.paused?'已暂停':verifying?'系统自动确认中':target&&verified>=target?'目标已完成':occupiedUnconfirmed&&target&&occupied>=target?'名额已满 · 有发布待复核':count('发送中')?'正在发布评论':review?(replies.some(x=>x.status==='待发送'&&x.autoPublish)?'等待自动发布':replies.some(x=>x.status==='待发送'&&(!x.aiReview?.approved||x.aiReview.version!==reviewVersion(x)))?'AI 正在审核评论':'待发送评论'):j.status==='运行中'?'正在找客户':j.status==='已停止'?'采集已停止':j.status==='失败'?'采集失败':pending?(analysisJobs.some(a=>['配置暂停','日预算暂停','失败'].includes(a.status))?'分析等待恢复':'正在分析客户'):blockingIssues.length?'需要处理异常':actionableValuable?(workflow?.enabled?'等待准备评论':workflow?.accountId?'自动发布已暂停':'等待扫码登录'):valuable?'本轮客户均已跟进':'本轮无合适客户';
+  const status=c?.paused?'已暂停':verifying?'系统自动确认中':target&&verified>=target?'目标已完成':occupiedUnconfirmed&&target&&occupied>=target?'名额已满 · 有发布待复核':count('发送中')?'正在发布评论':review?(replies.some(x=>x.status==='待发送'&&x.autoPublish)?'等待自动发布':replies.some(x=>x.status==='待发送'&&(!x.aiReview?.approved||x.aiReview.version!==reviewVersion(x)))?'AI 正在审核评论':'待发送评论'):j.status==='运行中'?'正在找客户':j.status==='排队中'?'排队等待采集':j.status==='已停止'?'采集已停止':j.status==='失败'?'采集失败':pending?(analysisJobs.some(a=>['配置暂停','日预算暂停','失败'].includes(a.status))?'分析等待恢复':'正在分析客户'):blockingIssues.length?'需要处理异常':actionableValuable?(workflow?.enabled?'等待准备评论':workflow?.accountId?'自动发布已暂停':'等待扫码登录'):valuable?'本轮客户均已跟进':'本轮无合适客户';
   return {id:j.id,provider:j.provider||'tikhub',goal:j.goal||j.keyword,keyword:j.keyword,createdAt:j.createdAt,targetCount:target,paused:!!c?.paused,status,collectionStatus:j.status,notes:j.notes??null,readComments,excluded:leads.filter(l=>l.analysis&&['无效','洞察'].includes(l.analysis.value)).length,exclusionReasons:leads.filter(l=>l.analysis&&['无效','洞察'].includes(l.analysis.value)).slice(0,8).map(l=>({leadId:l.id,userId:l.userId,name:l.name,reason:l.analysis.reason})),requests:j.requests||0,occupied,visibilityReview,nextResumeAt:j.nextResumeAt,sourceCount:leads.length,newSourceCount:leads.filter(l=>l.collectionId===j.id).length,repeatedSourceCount:leads.filter(l=>l.collectionId!==j.id).length,customerCount:new Set(leads.map(l=>l.userId)).size,analyzed:leads.length-pending,pending,valuable,review,verified,historicalVerified,unknown,verifying,unresolved,failed:count('发送前失败',xs),replied:new Set(events.filter(e=>e.action==='收到回复').map(e=>e.responderUserId||get(e.leadId)?.userId)).size,consulting:new Set(events.filter(e=>e.action==='有效咨询').map(e=>get(e.leadId)?.userId)).size,issues:[...new Set(issues)],executionIds:xs.map(x=>x.id),leadIds:[...ids],shortfall:target?Math.max(0,target-verified):0};
  }).reverse()};}
  let toppingUp=false;
@@ -60,11 +60,12 @@ export function installCampaigns({all,get,put,now,collector,isBlocked=()=>false}
   if(toppingUp||!get('workflow-config')?.enabled)return;
   toppingUp=true;
   try{
-   if(all('collection').some(j=>j.status==='运行中'))return;
+   const busyPlats=new Set(all('collection').filter(j=>j.status==='运行中').map(j=>j.provider==='douyin'?'douyin':'xhs'));
    const analysisJobs=new Map(all('analysis-job').map(j=>[j.leadId,j]));
    for(const c of all('campaign').filter(c=>c.autoTopUp&&!c.paused)){
     const j=get(c.collectionId);
-    if(!j||!['已完成','完成 · AI 部分失败'].includes(j.status)||j.pages>=3||j.requests>=j.maxRequests||!hasCapacity(c))continue;
+    if(!j||busyPlats.has(j.provider==='douyin'?'douyin':'xhs'))continue;
+    if(!['已完成','完成 · AI 部分失败'].includes(j.status)||j.pages>=3||j.requests>=j.maxRequests||!hasCapacity(c))continue;
     const leads=all('lead').filter(l=>campaignIds(l).includes(j.id)&&!isBlocked(l.userId));
     const waitingForAnalysis=leads.some(l=>!l.analysis&&analysisJobs.get(l.id)?.status!=='失败');
     const actionable=leads.some(l=>isCommentReplyTarget(l)&&hasCourseIntent(l)&&l.feedId&&(l.platform==='douyin'||l.xsecToken)&&
@@ -93,8 +94,8 @@ export function installCampaigns({all,get,put,now,collector,isBlocked=()=>false}
  },async toggle(b){const j=get(b.id);if(!j||!all('collection').some(j=>j.id===b.id))throw Error('任务不存在');
   const old=config(b.id)||{id:'campaign:'+b.id,collectionId:b.id,targetCount:null,createdAt:now()};
   const row=put('campaign',{...old,paused:b.paused===true,updatedAt:now()});
-  if(row.paused&&j.status==='运行中')await collector.route('/api/collect-stop',{id:j.id});
-  if(!row.paused&&['已停止','已中断','部分完成'].includes(j.status)&&j.requests<j.maxRequests&&!all('collection').some(x=>x.status==='运行中')){
+  if(row.paused&&['运行中','排队中'].includes(j.status))await collector.route('/api/collect-stop',{id:j.id});
+  if(!row.paused&&['已停止','已中断','部分完成'].includes(j.status)&&j.requests<j.maxRequests){
    await collector.route('/api/collect-resume',{id:j.id}).catch(()=>{});
   }
   return row;
