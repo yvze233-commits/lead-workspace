@@ -324,6 +324,10 @@ export async function startProxyRelayServer({upstreamUrl, listenHost = '0.0.0.0'
 export async function ensureLocalProxyBridge(rawProxyUrl) {
  const proxy = parseProxyUrl(rawProxyUrl);
  if (!proxy) return '';
+ // 若上游本身就是无账密的 HTTP 代理（例如主控局域网中转 http://192.167.108.121:19443），直接返回免二次桥接，避免重启后随机端口失效
+ if ((proxy.protocol === 'http' || proxy.protocol === 'https') && !proxy.username && !proxy.password) {
+  return `http://${proxy.host}:${proxy.port}`;
+ }
  const key = `${proxy.protocol}://${proxy.username}:${proxy.password}@${proxy.host}:${proxy.port}`;
  if (bridges.has(key)) return bridges.get(key);
 
