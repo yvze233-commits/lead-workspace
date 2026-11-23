@@ -88,7 +88,13 @@ export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,publish
  }
  function isPlatformVerifyBlocked(plat){
   const verifyRe=/二次身份验证|账号保护|触发安全验证|滑块|验证码/;
-  const failed=all('execution').filter(x=>x.status==='发送前失败'&&!x.retriedAt&&verifyRe.test(String(x.error||''))&&(x.platform||platOfLead(get(x.leadId)))===plat);
+  const failed=all('execution').filter(x=>{
+   if(x.status!=='发送前失败'||x.retriedAt||!verifyRe.test(String(x.error||'')))return false;
+   if((x.platform||platOfLead(get(x.leadId)))!==plat)return false;
+   // 已停用或已删除的旧账号遗留的验证失败，不连坐锁死当前新启用的独立沙箱账号
+   if(x.accountId){const acc=get(x.accountId);if(!acc||acc.enabled===false)return false;}
+   return true;
+  });
   if(!failed.length)return false;
   const latestFailAt=failed.map(x=>String(x.finishedAt||x.createdAt||'')).sort().at(-1)||'';
   const hasNewerSuccess=all('execution').some(x=>(x.platform||platOfLead(get(x.leadId)))===plat&&['已核验成功','执行器报告成功'].includes(x.status)&&String(x.finishedAt||x.createdAt||'')>latestFailAt);
