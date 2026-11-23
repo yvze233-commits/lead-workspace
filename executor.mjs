@@ -289,7 +289,10 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
      const login=await douyinExec.checkLogin({launch:true,account});
      if(!login?.loggedIn)throw Object.assign(Error('抖音未登录，请到「账号与扫码」页点击「获取抖音登录二维码」扫码登录'),{code:'LOGIN_REQUIRED'});
      const actual=String(login.platformId||'');
-     if(account?.platformId&&actual&&actual!==account.platformId)throw Object.assign(Error('当前抖音登录账号与任务账号不一致，已阻止发送'),{code:'ACCOUNT_MISMATCH'});
+     const normPid=v=>String(v||'').replace(/^(?:xhs|dy):/i,'').trim();
+     const isPendingPid=v=>/^(?:xhs|dy):pending-/i.test(String(v||''));
+     if(account?.platformId&&!isPendingPid(account.platformId)&&actual&&normPid(actual)!==normPid(account.platformId))throw Object.assign(Error('当前抖音登录账号与任务账号不一致，已阻止发送'),{code:'ACCOUNT_MISMATCH'});
+     if(account&&actual&&(isPendingPid(account.platformId)||!account.platformId))put('account',{...account,platformId:actual,status:'已验证登录',verifiedAt:now()});
      if(isBlocked(get(x.leadId).userId))throw Error('该用户已停止触达');
      checkDraft(get(x.id));assertSend(get(x.id));
      const before=[];
@@ -331,8 +334,10 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
      if(!login?.loggedIn)throw Object.assign(Error('小红书未登录，请到「账号与扫码」页点击「获取小红书二维码」扫码登录'),{code:'LOGIN_REQUIRED'});
      const actual=String(login.platformId||'');
      if(!actual)throw Error('小红书未返回平台账号 ID，无法安全校验账号');
-     if(account?.platformId&&actual!==account.platformId)throw Object.assign(Error('当前登录账号与任务账号不一致，已阻止发送'),{code:'ACCOUNT_MISMATCH'});
-     put('account',{...account,status:'已验证登录',verifiedAt:now()});
+     const normPid=v=>String(v||'').replace(/^(?:xhs|dy):/i,'').trim();
+     const isPendingPid=v=>/^(?:xhs|dy):pending-/i.test(String(v||''));
+     if(account?.platformId&&!isPendingPid(account.platformId)&&normPid(actual)!==normPid(account.platformId))throw Object.assign(Error('当前登录账号与任务账号不一致，已阻止发送'),{code:'ACCOUNT_MISMATCH'});
+     put('account',{...account,...(isPendingPid(account?.platformId)||!account?.platformId?{platformId:actual}:{}),status:'已验证登录',verifiedAt:now()});
      put('execution',{...get(x.id),platformId:actual,beforeIds:[]});
      if(isBlocked(get(x.leadId).userId))throw Error('该用户已停止触达');
      checkDraft(get(x.id));assertSend(get(x.id));
