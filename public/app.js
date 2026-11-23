@@ -39,6 +39,7 @@ const labels={
  overview:'一体化总控台',
  collect:'获客任务',
  hotposts:'热帖持续蹲守池',
+ seeding:'自营帖双簧控评',
  sources:'采集原文',
  customers:'客户工作台',
  deliveries:'发布记录',
@@ -112,7 +113,7 @@ function sheetTabsFor(currentPage){
  const master=isMasterConsole();
  if(currentPage==='overview')return '';
  const groups=[
-  [['collect','AI 找客任务'],['hotposts','热帖持续蹲守池'],['sources','采集原文库']],
+  [['collect','AI 找客任务'],['hotposts','热帖持续蹲守池'],['seeding','自营帖双簧控评'],['sources','采集原文库']],
   [['customers','客户工作台'],['feedback','互动收件箱'],['deliveries','发布记录'],['executor','待发队列'],['tasks','线下转化']],
   master?[['team','团队与日志中心'],['sync','本机上报配置'],['reports','本机调用明细']]:[['sync','本机上报配置'],['reports','本机调用明细']],
   [['automation','自动化策略'],['accounts','账号与扫码'],['ai','AI 模型配置'],['health','运行诊断']]
@@ -165,6 +166,7 @@ function render(){
   overview:masterConsolePage,
   collect:campaignPage,
   hotposts:hotPostsWorkspace,
+  seeding:seedingWorkspace,
   sources:()=>productDataPage('sources'),
   leads:()=>productDataPage('sources'),
   customers:()=>productDataPage('customers'),
@@ -210,7 +212,7 @@ function renderNavigation(){
  if(brandTag)brandTag.textContent=master?'一体化总控':'客户运营';
  const navItems=[
   ['overview',master?'一体化总控台':'运营工作台',master?'全局 · 扫码 · 热帖 · 团队':'扫码 · 找客 · 热帖 · 追问',['overview'],pendingFollowups],
-  ['collect','找客与热帖','AI 搜客与爆帖蹲守',['collect','hotposts','sources','leads'],(state.campaigns||[]).length+(state.hotPosts||[]).length],
+  ['collect','找客与热帖','AI 搜客 · 爆帖 · 双簧',['collect','hotposts','seeding','sources','leads'],(state.campaigns||[]).length+(state.hotPosts||[]).length+(state.seedingPlans||[]).filter(p=>p.status==='进行中').length],
   ['customers','客户与追问','买方台账与互动收件箱',['customers','feedback','deliveries','executor','tasks'],pendingFollowups||(state.customers||[]).length],
   ...(master?[['team','团队与日志','多机汇总 · 防撞 · 报错流',['team','sync','reports'],onlineDevs]]:[]),
   ['automation','底座与设置','账号 · 网络修复 · AI',master?['automation','accounts','ai','health']:['automation','accounts','ai','health','sync','reports'],0]
@@ -477,6 +479,53 @@ function renderLogRows(logs,max=30,compact=false){
 
 function hotPostsWorkspace(){
  return title('热帖持续蹲守池','自动把产出买方或收到追问的爆款选课帖纳入蹲守池，定时只刷最新评论抢首评。')+hotPostsCardHtml();
+}
+
+function seedingWorkspace(){
+ const plans=state.seedingPlans||[];
+ const tpls=state.seedingTemplates||[];
+ const accs=state.accounts||[];
+ return title('自营帖多账号双簧控评','粘贴自营小红书或抖音帖子链接，系统自动分配不同独立沙箱账号，按 4 步双簧漏斗随机错峰 3–15 分钟接力盖楼。')+`
+  <section class="panel spot" style="margin-bottom:14px">
+   <div class="panel-head"><div><h2>发起新的自营帖双簧控评</h2><p>自动避开同分钟扎堆，Step 1 发出后自动拿到评论 ID，后续步骤精准接力到 1 楼楼中楼（内置冲鸭合规红线校验）。</p></div></div>
+   <form id="seeding-create-form" class="form-grid" style="margin-top:10px">
+    <label style="grid-column:1/-1"><span>自营帖子链接（小红书笔记或抖音视频链接）</span><input name="url" required placeholder="https://www.xiaohongshu.com/explore/... 或 https://www.douyin.com/video/..."></label>
+    <label><span>双簧剧本模板</span><select name="templateId">${tpls.map(t=>`<option value="${esc(t.id)}">${esc(t.name)}</option>`).join('')}</select></label>
+    <label><span>备注标题（可选）</span><input name="title" placeholder="例如：东京留子零基础过N2分享帖"></label>
+    <div class="form-actions" style="grid-column:1/-1"><button class="primary" type="submit">启动错峰双簧控评</button><span class="muted">当前已登记可用账号：小红书 ${accs.filter(a=>a.platform!=='douyin'&&a.enabled!==false).length} 个 · 抖音 ${accs.filter(a=>a.platform==='douyin'&&a.enabled!==false).length} 个</span></div>
+   </form>
+  </section>
+  <section class="panel">
+   <div class="panel-head"><div><h2>双簧控评执行队列（${plans.length}）</h2><p>后台每 20 秒自动检查到期步骤串行发送，也可手动点「立即发送」跳过等待。</p></div></div>
+   ${plans.length?plans.map(p=>`
+    <div class="card" style="margin-top:12px;padding:14px;border:1px solid var(--line);border-radius:12px">
+     <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+      <div><b>${esc(p.title)}</b> <span class="badge">${p.platform==='douyin'?'抖音':'小红书'}</span> <span class="badge">${esc(p.templateName)}</span> <span class="badge">${esc(p.paused?'已暂停':p.status)}</span></div>
+      <div class="form-actions">
+       ${p.status==='进行中'?`<button type="button" data-seeding-pause="${esc(p.id)}" data-paused="${p.paused?'false':'true'}">${p.paused?'继续执行':'暂停'}</button><button type="button" data-seeding-cancel="${esc(p.id)}">取消计划</button>`:''}
+      </div>
+     </div>
+     <div class="muted" style="font-size:12px;margin:4px 0 10px;word-break:break-all">${esc(p.url)}</div>
+     <div style="display:grid;gap:8px">
+      ${(p.steps||[]).map(st=>`
+       <div style="padding:10px;border-radius:8px;background:var(--surface-2,rgba(0,0,0,.03));display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap">
+        <div style="flex:1;min-width:240px">
+         <div style="font-size:12.5px"><b>第 ${st.index} 步 · ${esc(st.roleLabel)}</b> · 执行账号：<b>${esc(st.accountName)}</b>（${esc(st.accountSlot||'default')}）· ${st.replyToStep>0?`回复第 ${st.replyToStep} 步楼中楼`:'发主帖 1 楼'} · 计划时间：${esc(time(st.scheduledAt))}</div>
+         <div style="margin-top:4px">${esc(st.content)}</div>
+         ${st.error?`<div style="color:var(--danger,#d93025);font-size:12px;margin-top:4px">失败原因：${esc(st.error)}</div>`:''}
+         ${st.commentId?`<div class="muted" style="font-size:11.5px;margin-top:2px">回执评论 ID：${esc(st.commentId)}</div>`:''}
+        </div>
+        <div style="display:flex;align-items:center;gap:8px">
+         <span class="badge">${esc(st.status)}</span>
+         ${['待执行','失败'].includes(st.status)&&p.status==='进行中'?`<button type="button" data-seeding-run="${esc(p.id)}" data-step="${st.index}">立即发送</button>`:''}
+        </div>
+       </div>
+      `).join('')}
+     </div>
+    </div>
+   `).join(''):'<p class="muted" style="margin-top:10px">暂无双簧控评计划。在上方粘贴一篇自营帖链接即可自动排班错峰盖楼。</p>'}
+  </section>
+ `;
 }
 
 function masterConsolePage(){
@@ -1409,6 +1458,26 @@ document.addEventListener('click',async e=>{
    await refresh();
    return;
   }
+  if(b.dataset.seedingRun){
+   b.disabled=true;const orig=b.textContent;b.textContent='发送中…';
+   try{await api('seeding/run-step',{planId:b.dataset.seedingRun,stepIndex:Number(b.dataset.step)});await refresh();toast('双簧控评步骤已发送');}
+   catch(err){toast(err.message);}
+   finally{b.disabled=false;b.textContent=orig;}
+   return;
+  }
+  if(b.dataset.seedingPause){
+   b.disabled=true;
+   await api('seeding/toggle-pause',{id:b.dataset.seedingPause,paused:b.dataset.paused==='true'});
+   await refresh();
+   return;
+  }
+  if(b.dataset.seedingCancel){
+   b.disabled=true;
+   await api('seeding/cancel',{id:b.dataset.seedingCancel});
+   await refresh();
+   toast('已取消该双簧控评计划');
+   return;
+  }
   if(b.dataset.execCancel){b.disabled=true;await api('executor/cancel',{id:b.dataset.execCancel});await refresh();return;}
   if(b.hasAttribute('data-run-monitor')){
    b.disabled=true;const orig=b.textContent;b.textContent='读取中…';
@@ -1621,6 +1690,7 @@ document.addEventListener('submit',async e=>{
   else if(f.id==='notification-form'){await api('notifications/config',{...b,enabled:b.enabled==='on',desktopNotify:b.desktopNotify==='on'});toast('客户追问提醒设置已保存');}
   else if(f.id==='hot-post-pin-form'){await api('hot-posts/pin',b);f.reset();toast('已加入高转化热帖蹲守池');}
   else if(f.id==='hot-posts-config-form'){await api('hot-posts/config',{...b,enabled:b.enabled==='on'});toast('热帖蹲守策略已保存');}
+  else if(f.id==='seeding-create-form'){await api('seeding/create',b);f.reset();toast('已创建自营帖双簧控评计划，系统将按错峰时间表自动盖楼');}
   else if(f.id==='workflow-form')await api('workflow/config',{...b,enabled:b.enabled==='on',activeHoursEnabled:b.activeHoursEnabled==='on'});
   else if(f.id==='collector-config-form')await api('collector/config',b);
   else if(f.id==='ai-settings-form')await api('settings',b);
@@ -1643,7 +1713,7 @@ document.addEventListener('submit',async e=>{
 });
 
 setInterval(async()=>{
- if(!['collect','customers','sources','deliveries','overview','team','hotposts','executor','feedback','ai','health'].includes(page)||document.hidden||document.querySelector('dialog[open]')||document.activeElement?.matches('input,textarea,select')||document.querySelector('#content button:disabled')||document.querySelector('form[data-dirty]'))return;
+ if(!['collect','customers','sources','deliveries','overview','team','hotposts','seeding','executor','feedback','ai','health'].includes(page)||document.hidden||document.querySelector('dialog[open]')||document.activeElement?.matches('input,textarea,select')||document.querySelector('#content button:disabled')||document.querySelector('form[data-dirty]'))return;
  if((page==='collect'||page==='overview')&&campaignPreview)return;
  if(document.querySelector('#content form[data-dirty], #content details[open]:not([data-keep])'))return;
  const active=(state.collections||[]).some(x=>x.status==='运行中')||(state.executions||[]).some(x=>['发送中','待发送','结果未知','执行器报告成功'].includes(x.status)&&!x.verificationClosedAt)||(state.analysisJobs||[]).some(x=>['排队中','分析中'].includes(x.status));

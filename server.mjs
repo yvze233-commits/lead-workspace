@@ -24,6 +24,7 @@ import {capabilities,validatePlan} from './collection-plan.mjs';
 import {installCollector} from './collector.mjs';
 import {installNotifier} from './notifier.mjs';
 import {installHotPosts} from './hot-posts.mjs';
+import {installMatrixSeeding} from './matrix-seeding.mjs';
 import {getWhitelistConfig,getTeamRoster,parseWhitelistInput,isWhitelistedUser,mergeTeamRoster} from './whitelist.mjs';
 import {createHubBridge,detectLanIps} from './hub-bridge.mjs';
 import {createLanDiscovery} from './lan-discovery.mjs';
@@ -196,9 +197,11 @@ async function shareHotPostToHub(post){
  }catch(e){logger.warn('hot-posts','热帖同步至团队共享池失败：'+e.message);}
 }
 const hotPosts=installHotPosts({all,get,put,now,enqueueAnalysis:(id,options)=>analysisQueue.enqueue(id,{...options,automatic:true}),executorSource:{feedDetail:executor.feedDetail},douyinSource:{videoComments:douyin.videoComments},onShare:shareHotPostToHub,log:logger.log});
+const matrixSeeding=installMatrixSeeding({all,get,put,now,xhsExec:xhsEdge,douyinExec:douyin,log:logger.log});
 if(process.env.NODE_ENV!=='test'){
  setInterval(()=>{feedback.sync();notifier.tick().catch(()=>{});},10000).unref();
  setInterval(()=>hotPosts.poll().catch(e=>logger.warn('hot-posts','热帖定时巡检失败：'+e.message)),60000).unref();
+ matrixSeeding.start();
 }
 // 局域网热更新（LAN OTA）：分机检测到主控机发布新代码指纹后自动增量拉取并在空闲时 1 秒热重启生效
 const localManifestInit=(()=>{try{return buildCodeManifest(root);}catch{return {bundleHash:'',fileCount:0,version:packageInfo.version};}})();
@@ -247,12 +250,16 @@ async function checkAndApplyLanUpdate({manual=false}={}){
 async function executeRemoteAction(action,payload={}){
  if(action==='xhs-qrcode')return route('POST','/api/executor/qrcode',payload);
  if(action==='xhs-status')return route('POST','/api/executor/status',payload);
- if(action==='douyin-qrcode')return route('POST','/api/douyin/open-login',payload);
- if(action==='douyin-status')return route('POST','/api/douyin/check-login',payload);
+ if(action==='douyin-qrcode')return route('POST','/api/douyin/open',payload);
+ if(action==='douyin-status')return route('POST','/api/douyin/status',payload);
+ if(action==='list-accounts')return {accounts:all('account')};
  if(action==='save-account')return route('POST','/api/accounts/save',payload);
  if(action==='delete-account')return route('POST','/api/accounts/delete',payload);
  if(action==='probe-proxy')return route('POST','/api/accounts/probe-proxy',payload);
  if(action==='open-sandbox')return route('POST','/api/accounts/open-sandbox',payload);
+ if(action==='seeding-create')return route('POST','/api/seeding/create',payload);
+ if(action==='seeding-cancel')return route('POST','/api/seeding/cancel',payload);
+ if(action==='seeding-run-step')return route('POST','/api/seeding/run-step',payload);
  throw Error('未知的远程控制指令：'+action);
 }
 let pollingRemoteCmd=false;
@@ -467,6 +474,10 @@ async function route(method,url,b,{automatic:automaticComment=false,commentAccou
  if(method==='POST'&&url==='/api/hot-posts/pin')return hotPosts.pin(b);
  if(method==='POST'&&url==='/api/hot-posts/toggle')return hotPosts.toggle(b);
  if(method==='POST'&&url==='/api/hot-posts/poll')return hotPosts.poll({feedId:String(b.feedId||''),force:true});
+ if(method==='POST'&&url==='/api/seeding/create')return matrixSeeding.create(b);
+ if(method==='POST'&&url==='/api/seeding/toggle-pause')return matrixSeeding.togglePause(b);
+ if(method==='POST'&&url==='/api/seeding/cancel')return matrixSeeding.cancel(b);
+ if(method==='POST'&&url==='/api/seeding/run-step')return matrixSeeding.executeStep(b.planId||b.id,b.stepIndex);
  if(method==='POST'&&url==='/api/reporting/config')return reporting.configure(b);
  if(method==='POST'&&url==='/api/reporting/send')return reporting.flush({force:b.force===true,retryNow:true});
  if(method==='POST'&&url==='/api/customers/analyze'){
@@ -491,7 +502,7 @@ async function route(method,url,b,{automatic:automaticComment=false,commentAccou
  if(method==='POST'&&url==='/api/collection-plan'){must(typeof b.goal==='string'&&b.goal.trim()&&b.goal.length<=2000,'请输入不超过2000字的目标');const result=await ai('plan',{goal:b.goal,capabilities});let parsed;try{parsed=JSON.parse(result.content.replace(/^```(?:json)?\s*|\s*```$/g,''))}catch{throw Error('AI计划格式错误，请重试')}const plan={...validatePlan(parsed),includeAuthors:false};put('plan',{id:randomUUID(),...plan,model:result.model,at:result.at});return {plan,capabilities}}
  if(method==='POST'&&(url==='/api/collect'||url==='/api/collect-stop'||url==='/api/collect-resume'||url==='/api/collect-extend'||url==='/api/tikhub/config'||url==='/api/collector/config'))return collector.route(url,b);
 if(method==='GET'&&url==='/api/health')return {app:'tikhub-leads',version:packageInfo.version,workspace:root};
-if(method==='GET'&&url==='/api/state'){const s=settings();feedback.sync();return {version:packageInfo.version,...campaigns.state(),health:health(),...feedback.state(),...schedules.state(),...workflow.state(),...automation.state(),...reporting.state(),customers:customers.state(),...executor.state(),...douyin.state(),...logShipper.state(),...notifier.state(),...hotPosts.state(),hub:hubBridge.state(),lan:lanDiscovery.state(),updater:{...updaterState,remoteRelease:getTeamRoster(get).sharedConfig?.updateRelease||null},network:networkDoctor.last(),whitelist:{...getWhitelistConfig(get),syncedAccounts:getTeamRoster(get).accounts,syncedContactedCount:getTeamRoster(get).contactedUserIds.length,sharedConfig:getTeamRoster(get).sharedConfig||{}},...collector.state(),analysisConfig:analysisQueue.configuration(),analysisJobs:analysisQueue.state(),analysisHistory:all('analysis-history'),metrics:metrics({leads:all('lead'),events:all('event'),accounts:all('account'),executions:all('execution')}),leads:all('lead'),accounts:all('account'),tasks:all('task'),events:all('event'),calls:all('calls'),settings:{...s,apiKey:undefined,hasKey:!!s.apiKey}}}
+if(method==='GET'&&url==='/api/state'){const s=settings();feedback.sync();return {version:packageInfo.version,...campaigns.state(),health:health(),...feedback.state(),...schedules.state(),...workflow.state(),...automation.state(),...reporting.state(),customers:customers.state(),...executor.state(),...douyin.state(),...logShipper.state(),...notifier.state(),...hotPosts.state(),...matrixSeeding.state(),hub:hubBridge.state(),lan:lanDiscovery.state(),updater:{...updaterState,remoteRelease:getTeamRoster(get).sharedConfig?.updateRelease||null},network:networkDoctor.last(),whitelist:{...getWhitelistConfig(get),syncedAccounts:getTeamRoster(get).accounts,syncedContactedCount:getTeamRoster(get).contactedUserIds.length,sharedConfig:getTeamRoster(get).sharedConfig||{}},...collector.state(),analysisConfig:analysisQueue.configuration(),analysisJobs:analysisQueue.state(),analysisHistory:all('analysis-history'),metrics:metrics({leads:all('lead'),events:all('event'),accounts:all('account'),executions:all('execution')}),leads:all('lead'),accounts:all('account'),tasks:all('task'),events:all('event'),calls:all('calls'),settings:{...s,apiKey:undefined,hasKey:!!s.apiKey}}}
  if(method==='POST'&&url==='/api/settings'){const old=settings();must(typeof b.baseUrl==='string'&&typeof b.model==='string','缺少模型配置');const u=new URL(b.baseUrl);must(['http:','https:'].includes(u.protocol),'接口地址无效');put('settings',{id:'settings',baseUrl:b.baseUrl,model:b.model,business:String(b.business||''),apiKey:b.clearKey?'':b.apiKey||old.apiKey});return {ok:true}}
  if(method==='POST'&&url==='/api/leads'){const rows=Array.isArray(b)?b:[b];must(rows.length<=500,'每批最多 500 条');for(const x of rows)must(x.userId&&x.content&&x.sourceId,'每条线索需要用户ID、来源ID和原文');let added=0;for(const x of rows){if(all('lead').some(l=>l.sourceId===String(x.sourceId)))continue;put('lead',{id:randomUUID(),userId:String(x.userId),name:String(x.name||x.userId),sourceId:String(x.sourceId),content:String(x.content),context:String(x.context||''),url:String(x.url||''),createdAt:now(),status:'待处理',analysis:null});added++}return {added}}
  if(method==='POST'&&url==='/api/accounts'){must(b.operator&&b.platformId,'请填写运营和平台账号ID');must(!all('account').some(x=>x.platformId===b.platformId),'该账号已登记');return put('account',normalizeAccountProfile({id:randomUUID(),operator:b.operator,platform:b.platform==='douyin'?'douyin':'xiaohongshu',platformId:b.platformId,name:b.name||b.platformId,slot:b.slot||'default',language:b.language||'all',persona:b.persona||'student',personaBio:b.personaBio||'',proxyUrl:b.proxyUrl||'',region:b.region||'auto',strictProxy:b.strictProxy,status:'已登记 · 登录待验证'}))}

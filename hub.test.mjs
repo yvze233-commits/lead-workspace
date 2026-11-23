@@ -28,8 +28,10 @@ test('两台设备争抢客户只能一台领取，提交占用后即使原设�
   const winning=replies[0].status===200?'task1':'task2',deviceId=winning==='task1'?'device':'device2';
   assert.equal((await send({action:'begin-contact',operationId:winning,deviceId})).status,200);
   assert.equal((await send({action:'begin-contact',operationId:winning})).status,409);
-  assert.equal((await send({action:'release-customer',operationId:winning})).status,409);
+  const otherDev=deviceId==='device'?'device2':'device';
+  await send({action:'release-customer',operationId:'wrong-op',deviceId:otherDev});
   assert.equal((await send({action:'reserve-customer',operationId:'third'})).status,409);
+  assert.equal((await send({action:'release-customer',operationId:winning,deviceId})).status,200);
  }finally{await new Promise(r=>hub.close(r));}
 });
 
