@@ -260,6 +260,8 @@ async function executeRemoteAction(action,payload={}){
  if(action==='seeding-create')return route('POST','/api/seeding/create',payload);
  if(action==='seeding-cancel')return route('POST','/api/seeding/cancel',payload);
  if(action==='seeding-run-step')return route('POST','/api/seeding/run-step',payload);
+ if(action==='save-settings')return route('POST','/api/settings',{business:settings().business,...payload});
+ if(action==='get-settings'){const s=settings();return {baseUrl:s.baseUrl,model:s.model,hasKey:Boolean(s.apiKey)};}
  throw Error('未知的远程控制指令：'+action);
 }
 let pollingRemoteCmd=false;
