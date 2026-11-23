@@ -701,7 +701,7 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
    const seen = new Set();
 
    try {
-    await cdp.send('Page.bringToFront').catch(() => {});
+    // 后台读帖/热帖蹲守/回复核验严禁抢占前台焦点，避免持续弹窗打扰运营
     const targetUrl = `https://www.xiaohongshu.com/explore/${encodeURIComponent(feedId)}${xsecToken ? `?xsec_token=${encodeURIComponent(xsecToken)}&xsec_source=pc_feed` : ''}`;
     await cdp.send('Page.navigate', {url: targetUrl});
     const waitUntil = Date.now() + 12000;
@@ -867,7 +867,7 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
    });
 
    try {
-    await cdp.send('Page.bringToFront').catch(() => {});
+    // 后台读帖/热帖蹲守/回复核验严禁抢占前台焦点，避免持续弹窗打扰运营
     const targetUrl = `https://www.xiaohongshu.com/explore/${encodeURIComponent(feedId)}${xsecToken ? `?xsec_token=${encodeURIComponent(xsecToken)}&xsec_source=pc_feed` : ''}`;
     await cdp.send('Page.navigate', {url: targetUrl});
     await new Promise(r => setTimeout(r, 3500));
