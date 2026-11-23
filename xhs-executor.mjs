@@ -895,12 +895,13 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
      await new Promise(r => setTimeout(r, 600));
     }
 
-    // 聚焦真实输入框并模拟真人键入正文
+    // 聚焦真实输入框并模拟真人键入正文（确保 Vue 编辑器 100% 感知文本变化）
     const focusRes = await cdp.send('Runtime.evaluate', {
      expression: `(() => {
       const el = document.querySelector('#content-textarea')
        || document.querySelector('[contenteditable="true"].content-input, [contenteditable="true"][id*="comment"], [contenteditable="true"]');
       if (!el) return false;
+      el.scrollIntoView({ behavior: 'instant', block: 'center' });
       el.click();
       el.focus();
       return true;
@@ -912,14 +913,39 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
     }
     await new Promise(r => setTimeout(r, 250));
     await cdp.send('Input.insertText', {text: String(content)});
-    await new Promise(r => setTimeout(r, 450));
+    await new Promise(r => setTimeout(r, 350));
 
-    // 点击发送按钮
+    // 二次校验正文是否已写入编辑器（最小化窗口或聚焦偏移时兜底触发 InputEvent）
+    await cdp.send('Runtime.evaluate', {
+     expression: `(() => {
+      const txt = ${JSON.stringify(String(content))};
+      const el = document.querySelector('#content-textarea')
+       || document.querySelector('[contenteditable="true"].content-input, [contenteditable="true"][id*="comment"], [contenteditable="true"]');
+      if (!el) return false;
+      if ((el.innerText || '').trim().length < 2) {
+       el.focus();
+       el.textContent = txt;
+       el.dispatchEvent(new InputEvent('input', { bubbles: true, data: txt, inputType: 'insertText' }));
+      }
+      return true;
+     })()`,
+     returnByValue: true
+    }, 6000).catch(() => {});
+    await new Promise(r => setTimeout(r, 350));
+
+    // 精准定位真正可见的「发送」按钮（过滤 width/height<=10 的隐藏元素，绝不对左上角 (0,0) 点空气）
     const sendBtnRes = await cdp.send('Runtime.evaluate', {
      expression: `(() => {
-      const btn = document.querySelector('button.submit, .submit-btn, [class*="submit"]')
-       || Array.from(document.querySelectorAll('button')).find(b => (b.innerText || '').trim() === '发送');
-      if (!btn || btn.disabled) return null;
+      const visible = el => {
+       if (!el || el.disabled) return false;
+       const r = el.getBoundingClientRect();
+       return r.width > 10 && r.height > 10;
+      };
+      const allBtns = Array.from(document.querySelectorAll('button, [role="button"], .submit, .submit-btn'));
+      const btn = allBtns.find(b => visible(b) && (b.innerText || '').trim() === '发送')
+       || Array.from(document.querySelectorAll('button.submit, .submit-btn')).find(visible);
+      if (!btn) return null;
+      btn.scrollIntoView({ behavior: 'instant', block: 'center' });
       const r = btn.getBoundingClientRect();
       return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
      })()`,
@@ -927,19 +953,38 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
     }, 6000);
     const sb = sendBtnRes?.result?.value;
     if (!sb || !Number.isFinite(sb.x)) {
-     throw Object.assign(Error('无法找到小红书评论发送按钮'), {definitelyUnsent: true});
+     throw Object.assign(Error('无法找到可见的小红书评论发送按钮'), {definitelyUnsent: true});
     }
     await cdp.send('Input.dispatchMouseEvent', {type: 'mouseMoved', x: sb.x, y: sb.y});
     await cdp.send('Input.dispatchMouseEvent', {type: 'mousePressed', x: sb.x, y: sb.y, button: 'left', clickCount: 1});
     await cdp.send('Input.dispatchMouseEvent', {type: 'mouseReleased', x: sb.x, y: sb.y, button: 'left', clickCount: 1});
 
+    // 若 1.5s 后尚未捕获到评论 POST 请求（常见于窗口最小化导致物理坐标点击失效），自动补发 DOM click()
+    await new Promise(r => setTimeout(r, 1500));
+    if (postReqIds.size === 0 && !postResp) {
+     await cdp.send('Runtime.evaluate', {
+      expression: `(() => {
+       const visible = el => { if (!el || el.disabled) return false; const r = el.getBoundingClientRect(); return r.width > 10 && r.height > 10; };
+       const btn = Array.from(document.querySelectorAll('button, [role="button"], .submit, .submit-btn')).find(b => visible(b) && (b.innerText || '').trim() === '发送')
+        || Array.from(document.querySelectorAll('button.submit, .submit-btn')).find(visible);
+       if (btn) { btn.click(); return true; }
+       return false;
+      })()`,
+      returnByValue: true
+     }, 6000).catch(() => {});
+     await new Promise(r => setTimeout(r, 1500));
+    }
+
     // 等待官方 /api/sns/web/v1/comment/post 响应
-    const waitPostUntil = Date.now() + 15000;
+    const waitPostUntil = Date.now() + 12000;
     while (Date.now() < waitPostUntil && !postResp) {
      await new Promise(r => setTimeout(r, 350));
     }
 
     if (!postHttpStatus) {
+     if (postReqIds.size === 0) {
+      throw Object.assign(Error('小红书发送按钮未触发提交请求（请检查小红书 Edge 窗口是否被最小化、掉登录或弹出滑块验证）'), {definitelyUnsent: true});
+     }
      throw Object.assign(Error('小红书未收到评论提交响应（可能已写入平台，需回读核验）'), {uncertain: true});
     }
     if (postHttpStatus >= 500 || postResp?._parseError) {
