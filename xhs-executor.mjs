@@ -643,6 +643,7 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
    const seen = new Set();
 
    try {
+    await cdp.send('Page.bringToFront').catch(() => {});
     const targetUrl = `https://www.xiaohongshu.com/explore/${encodeURIComponent(feedId)}${xsecToken ? `?xsec_token=${encodeURIComponent(xsecToken)}&xsec_source=pc_feed` : ''}`;
     await cdp.send('Page.navigate', {url: targetUrl});
     const waitUntil = Date.now() + 12000;
@@ -808,6 +809,7 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
    });
 
    try {
+    await cdp.send('Page.bringToFront').catch(() => {});
     const targetUrl = `https://www.xiaohongshu.com/explore/${encodeURIComponent(feedId)}${xsecToken ? `?xsec_token=${encodeURIComponent(xsecToken)}&xsec_source=pc_feed` : ''}`;
     await cdp.send('Page.navigate', {url: targetUrl});
     await new Promise(r => setTimeout(r, 3500));
@@ -867,8 +869,24 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
        await cdp.send('Input.dispatchMouseEvent', {type: 'mouseMoved', x: loc.btn.x, y: loc.btn.y});
        await cdp.send('Input.dispatchMouseEvent', {type: 'mousePressed', x: loc.btn.x, y: loc.btn.y, button: 'left', clickCount: 1});
        await cdp.send('Input.dispatchMouseEvent', {type: 'mouseReleased', x: loc.btn.x, y: loc.btn.y, button: 'left', clickCount: 1});
+       await new Promise(r => setTimeout(r, 550));
+       // 校验输入框是否真正进入「回复」态；未进入则补发一次 DOM click() 防止物理坐标在最小化窗口下失效
+       const inReply = await cdp.send('Runtime.evaluate', {
+        expression: `(() => {
+         const cid = ${JSON.stringify(String(commentId))};
+         const ph = document.querySelector('#content-textarea, [contenteditable="true"].content-input')?.getAttribute('placeholder')
+          || document.querySelector('.input-box, .comment-wrapper, .bottom')?.innerText || '';
+         if (/回复/.test(ph)) return true;
+         const item = document.querySelector('#comment-' + cid) || document.querySelector('[id*="' + cid + '"]');
+         const btn = item?.querySelector('.reply.icon-container, .reply, [class*="reply-btn"]')
+          || Array.from(item?.querySelectorAll('span, div, button') || []).find(el => (el.innerText || '').trim() === '回复');
+         if (btn) btn.click();
+         return !!btn;
+        })()`,
+        returnByValue: true
+       }, 6000).catch(() => null);
        clickedReply = true;
-       await new Promise(r => setTimeout(r, 700));
+       await new Promise(r => setTimeout(r, inReply?.result?.value ? 500 : 750));
        break;
       }
       if (loc && !loc.found) {
@@ -975,15 +993,44 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
      await new Promise(r => setTimeout(r, 1500));
     }
 
+    // 兜底 2：若再等 1.2s 仍未捕获到 POST 请求，聚焦输入框补发 Enter 快捷键提交
+    if (postReqIds.size === 0 && !postResp) {
+     await cdp.send('Runtime.evaluate', {
+      expression: `(() => {
+       const el = document.querySelector('#content-textarea') || document.querySelector('[contenteditable="true"].content-input, [contenteditable="true"]');
+       if (el) el.focus();
+      })()`
+     }, 4000).catch(() => {});
+     await cdp.send('Input.dispatchKeyEvent', {type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13}).catch(() => {});
+     await cdp.send('Input.dispatchKeyEvent', {type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13}).catch(() => {});
+     await new Promise(r => setTimeout(r, 1200));
+    }
+
     // 等待官方 /api/sns/web/v1/comment/post 响应
-    const waitPostUntil = Date.now() + 12000;
+    const waitPostUntil = Date.now() + 10000;
     while (Date.now() < waitPostUntil && !postResp) {
      await new Promise(r => setTimeout(r, 350));
     }
 
     if (!postHttpStatus) {
      if (postReqIds.size === 0) {
-      throw Object.assign(Error('小红书发送按钮未触发提交请求（请检查小红书 Edge 窗口是否被最小化、掉登录或弹出滑块验证）'), {definitelyUnsent: true});
+      // 抓取现场黑匣子快照，方便一眼定位原因（输入框是否为空 / 发送按钮是否禁用 / 是否弹登录或滑块）
+      const diagRes = await cdp.send('Runtime.evaluate', {
+       expression: `(() => {
+        const el = document.querySelector('#content-textarea') || document.querySelector('[contenteditable="true"].content-input, [contenteditable="true"]');
+        const txtLen = (el?.innerText || '').trim().length;
+        const btns = Array.from(document.querySelectorAll('button, .submit, .submit-btn')).filter(b => (b.innerText || '').trim() === '发送');
+        const btnInfo = btns.map(b => ({disabled: !!b.disabled, cls: String(b.className || '').slice(0, 40), w: Math.round(b.getBoundingClientRect().width)})).slice(0, 2);
+        const bodyTxt = (document.body?.innerText || '').slice(0, 400);
+        const hasLogin = /登录查看更多|扫码登录|手机号登录/.test(bodyTxt);
+        const hasCaptcha = /安全验证|滑块验证|验证码/.test(bodyTxt);
+        return { txtLen, btnInfo, hasLogin, hasCaptcha };
+       })()`,
+       returnByValue: true
+      }, 4000).catch(() => null);
+      const dg = diagRes?.result?.value || {};
+      const hint = dg.hasCaptcha ? '页面弹出滑块验证' : dg.hasLogin ? '小红书登录已过期，请重新扫码' : `输入框字数=${dg.txtLen ?? '?'}，发送按钮=${JSON.stringify(dg.btnInfo || [])}`;
+      throw Object.assign(Error(`小红书发送按钮未触发提交请求（${hint}）`), {definitelyUnsent: true});
      }
      throw Object.assign(Error('小红书未收到评论提交响应（可能已写入平台，需回读核验）'), {uncertain: true});
     }
