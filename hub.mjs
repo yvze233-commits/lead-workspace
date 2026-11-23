@@ -26,6 +26,16 @@ function rememberContacts(deviceId,data){
  }
 }
 db.exec('CREATE TABLE IF NOT EXISTS shared_config(id TEXT PRIMARY KEY,body TEXT NOT NULL)');
+db.exec('CREATE TABLE IF NOT EXISTS team_accounts(key TEXT PRIMARY KEY,platform TEXT,platformId TEXT,name TEXT,deviceName TEXT,lastSeenAt TEXT NOT NULL)');
+const GENERIC_ACC_NAMES=new Set(['抖音已登录账号','抖音账号','小红书账号','本机运营','同步账号','测试账号','未登录']);
+function rememberTeamAccount({platform='xhs',platformId='',name='',deviceName=''}={}){
+ const pid=String(platformId||'').trim().slice(0,120);
+ const nick=String(name||'').trim().slice(0,120);
+ const cleanNick=GENERIC_ACC_NAMES.has(nick)?'':nick;
+ if(!pid&&!cleanNick)return;
+ const key=(pid||cleanNick).toLowerCase();
+ db.prepare('INSERT INTO team_accounts(key,platform,platformId,name,deviceName,lastSeenAt) VALUES(?,?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET platform=COALESCE(NULLIF(excluded.platform,\'\'),team_accounts.platform),platformId=COALESCE(NULLIF(excluded.platformId,\'\'),team_accounts.platformId),name=COALESCE(NULLIF(excluded.name,\'\'),team_accounts.name),deviceName=COALESCE(NULLIF(excluded.deviceName,\'\'),team_accounts.deviceName),lastSeenAt=excluded.lastSeenAt').run(key,platform==='douyin'?'douyin':'xhs',pid,cleanNick,String(deviceName||'').slice(0,80),new Date().toISOString());
+}
 db.exec('CREATE TABLE IF NOT EXISTS shared_hot_posts(feedId TEXT PRIMARY KEY,platform TEXT NOT NULL,xsecToken TEXT,title TEXT,language TEXT,submittedBy TEXT,maxTeamComments INTEGER,updatedAt TEXT NOT NULL)');
 function detectLang(text){
  const s=String(text||'');
@@ -84,11 +94,19 @@ function saveSharedConfig(b){
 }
 function buildTeamRoster(excludeDeviceId=''){
  const accMap=new Map();
- for(const r of db.prepare('SELECT body FROM devices').all()){
-  try{for(const a of JSON.parse(r.body)?.data?.accounts||[])if(a?.platformId||a?.name)accMap.set((a.platformId||'')+'|'+(a.name||''),{platformId:a.platformId||'',name:a.name||''});}catch{}
+ const putAcc=(platformId,name,platform='xhs',deviceName='')=>{
+  const pid=String(platformId||'').trim(),nick=GENERIC_ACC_NAMES.has(String(name||'').trim())?'':String(name||'').trim();
+  if(!pid&&!nick)return;
+  accMap.set((pid||nick).toLowerCase(),{platformId:pid,name:nick,platform:platform==='douyin'?'douyin':'xhs',deviceName:String(deviceName||'')});
+ };
+ for(const t of db.prepare('SELECT platform,platformId,name,deviceName FROM team_accounts ORDER BY lastSeenAt DESC LIMIT 500').all()){
+  putAcc(t.platformId,t.name,t.platform,t.deviceName);
  }
- for(const h of db.prepare('SELECT body FROM heartbeats').all()){
-  try{const b=JSON.parse(h.body||'{}');for(const p of [b.xhs,b.douyin])if(p?.loggedIn&&(p.platformId||p.username))accMap.set((p.platformId||'')+'|'+(p.username||''),{platformId:p.platformId||'',name:p.username||''});}catch{}
+ for(const r of db.prepare('SELECT body FROM devices').all()){
+  try{const parsed=JSON.parse(r.body);for(const a of parsed?.data?.accounts||[])putAcc(a.platformId,a.name,a.platform||(String(a.platformId||'').startsWith('dy:')?'douyin':'xhs'),parsed.deviceName);}catch{}
+ }
+ for(const h of db.prepare('SELECT deviceName,body FROM heartbeats').all()){
+  try{const b=JSON.parse(h.body||'{}');if(b.xhs?.loggedIn)putAcc(b.xhs.platformId,b.xhs.username,'xhs',h.deviceName);if(b.douyin?.loggedIn)putAcc(b.douyin.platformId,b.douyin.username,'douyin',h.deviceName);}catch{}
  }
  // 只向当前设备下发「其他设备」已领取/已触达的客户与评论，避免本机待发送草稿误把自己的总部锁当成其他电脑撞车
  const owners=db.prepare('SELECT userId FROM customer_owners WHERE deviceId!=? ORDER BY updatedAt DESC LIMIT 5000').all(String(excludeDeviceId||'')).map(r=>r.userId);
@@ -124,7 +142,11 @@ function ingestLogs(body){
  db.exec('BEGIN');
  try{
   for(const e of entries){const at=Number.isFinite(Date.parse(e?.at))?new Date(e.at).toISOString():receivedAt;insert.run(body.deviceId,String(body.deviceName||'').slice(0,100),at,receivedAt,String(e?.level||'info').slice(0,10),String(e?.source||'').slice(0,40),String(e?.msg||'').slice(0,4000),e?.extra===undefined?null:JSON.stringify(e.extra).slice(0,8000));}
-  if(body.heartbeat)db.prepare('INSERT OR REPLACE INTO heartbeats VALUES(?,?,?,?,?,?)').run(body.deviceId,String(body.deviceName||'').slice(0,100),String(body.version||'').slice(0,40),String(body.hostname||'').slice(0,100),receivedAt,JSON.stringify(body.heartbeat).slice(0,50000));
+  if(body.heartbeat){
+   db.prepare('INSERT OR REPLACE INTO heartbeats VALUES(?,?,?,?,?,?)').run(body.deviceId,String(body.deviceName||'').slice(0,100),String(body.version||'').slice(0,40),String(body.hostname||'').slice(0,100),receivedAt,JSON.stringify(body.heartbeat).slice(0,50000));
+   if(body.heartbeat.xhs?.loggedIn)rememberTeamAccount({platform:'xhs',platformId:body.heartbeat.xhs.platformId,name:body.heartbeat.xhs.username,deviceName:body.deviceName});
+   if(body.heartbeat.douyin?.loggedIn)rememberTeamAccount({platform:'douyin',platformId:body.heartbeat.douyin.platformId,name:body.heartbeat.douyin.username,deviceName:body.deviceName});
+  }
   if(body.diagnostics)db.prepare('INSERT INTO diagnostics(deviceId,deviceName,receivedAt,body) VALUES(?,?,?,?)').run(body.deviceId,String(body.deviceName||'').slice(0,100),receivedAt,JSON.stringify(body.diagnostics).slice(0,2000000));
   db.exec('COMMIT');
  }catch(e){db.exec('ROLLBACK');throw e;}
@@ -245,7 +267,11 @@ export const hub=http.createServer(async(req,res)=>{
    const old=db.prepare('SELECT revision,body FROM devices WHERE id=?').get(body.deviceId);
    if(body.protocol===2&&old&&body.revision<=old.revision&&JSON.parse(old.body).id!==body.id){res.writeHead(409);return res.end(JSON.stringify({code:body.revision<old.revision?'revision_regression':'revision_conflict',revision:old.revision,error:'restore reconciliation required'}));}
    if(body.mode==='delta'&&(!old||body.revision>old.revision)){if(!old||old.revision!==body.baseRevision){res.writeHead(409);return res.end(JSON.stringify({error:'base revision mismatch'}));}body.data=applyDelta(JSON.parse(old.body).data,body.patch);delete body.patch;}
-   if(!old||body.revision>old.revision){db.prepare('INSERT OR REPLACE INTO devices VALUES(?,?,?,?)').run(body.deviceId,body.revision,JSON.stringify(body),new Date().toISOString());rememberContacts(body.deviceId,body.data);}
+   if(!old||body.revision>old.revision){
+    db.prepare('INSERT OR REPLACE INTO devices VALUES(?,?,?,?)').run(body.deviceId,body.revision,JSON.stringify(body),new Date().toISOString());
+    rememberContacts(body.deviceId,body.data);
+    for(const a of body.data?.accounts||[])rememberTeamAccount({platform:a.platform||(String(a.platformId||'').startsWith('dy:')?'douyin':'xhs'),platformId:a.platformId,name:a.name,deviceName:body.deviceName});
+   }
    res.setHeader('Content-Type','application/json');return res.end(JSON.stringify({acceptedId:body.id,applied:!old||body.revision>old.revision||JSON.parse(old.body).id===body.id,revision:Math.max(old?.revision||0,body.revision),teamRoster:buildTeamRoster(body.deviceId)}));
   }
   if(req.method==='GET'&&req.url==='/api/dashboard'){

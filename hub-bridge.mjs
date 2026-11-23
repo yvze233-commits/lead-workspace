@@ -373,6 +373,24 @@ export function createHubBridge({root, dataDir, get, put, now}) {
     warns24h: totalWarns24h
    },
    sharedConfig: readSharedConfig(),
+   autoTeamAccounts: (() => {
+    const map = new Map();
+    const putA = (platformId, name, platform = 'xhs', deviceName = '') => {
+     const pid = String(platformId || '').trim(), nick = String(name || '').trim();
+     if (!pid && !nick) return;
+     map.set((pid || nick).toLowerCase(), {platformId: pid, name: nick || pid, platform: platform === 'douyin' ? 'douyin' : 'xhs', deviceName});
+    };
+    try {
+     d.exec('CREATE TABLE IF NOT EXISTS team_accounts(key TEXT PRIMARY KEY,platform TEXT,platformId TEXT,name TEXT,deviceName TEXT,lastSeenAt TEXT NOT NULL)');
+     for (const t of d.prepare('SELECT platform,platformId,name,deviceName FROM team_accounts ORDER BY lastSeenAt DESC LIMIT 200').all()) putA(t.platformId, t.name, t.platform, t.deviceName);
+    } catch {}
+    for (const dev of devices) {
+     if (dev.xhs?.loggedIn) putA(dev.xhs.platformId, dev.xhs.username, 'xhs', dev.deviceName);
+     if (dev.douyin?.loggedIn) putA(dev.douyin.platformId, dev.douyin.username, 'douyin', dev.deviceName);
+     for (const a of dev.accounts || []) putA(a.platformId, a.name, a.platform || (String(a.platformId || '').startsWith('dy:') ? 'douyin' : 'xhs'), dev.deviceName);
+    }
+    return [...map.values()];
+   })(),
    recentLogs: queryLogs({limit: 60}),
    diagnostics
   };

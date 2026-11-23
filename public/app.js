@@ -719,13 +719,18 @@ function teamWorkspace(){
   </tr>`))}</div>
  </section>`;
 
+ const autoTeamAccs=hub.autoTeamAccounts||[];
+ const autoAccHtml=autoTeamAccs.length
+  ?`<div class="auto-whitelist-box"><small>已自动收录全团队已登录验证账号（${autoTeamAccs.length} 个 · 换号或离线仍永久保留在自动防撞白名单中，无需手动填写）：</small><div class="chips" style="margin-top:6px">${autoTeamAccs.slice(0,24).map(a=>`<span class="state-chip state-success">${a.platform==='douyin'?'抖音':'小红书'} · ${esc(a.name||a.platformId)}${a.deviceName?' ('+esc(a.deviceName)+')':''}</span>`).join('')}</div></div>`
+  :`<p class="field-hint">同事在电脑上扫码登录小红书或抖音后，系统会自动将账号收录到全团队白名单并广播下发，下方仅需补填手机小号。</p>`;
  const sharedAndJoin=`<div class="split">
   <section class="panel spot">
    <div class="panel-head"><div><h2>全团队统一下发配置</h2><p>防撞白名单、同行词与追问群机器人，保存后所有分机自动拉取同步</p></div>${badge('全局广播')}</div>
+   ${autoAccHtml}
    <form id="hub-shared-form">
     <div class="form-grid">
-     <label>团队自有账号白名单（昵称或 ID，防误评自己人、楼中楼见到队友已评自动避让）
-      <textarea name="teamAccounts" rows="3" placeholder="每行或逗号分隔，如：&#10;雨泽的日语日常&#10;小葵学日语">${esc((sh.teamAccounts?.length?sh.teamAccounts:wl.teamAccounts||[]).join('\n'))}</textarea>
+     <label>补充手动白名单（仅填未在电脑登录的手机小号昵称或 ID；已登录号均已自动收录）
+      <textarea name="teamAccounts" rows="3" placeholder="每行或逗号分隔，如：&#10;手机小号昵称1&#10;手机小号昵称2">${esc((sh.teamAccounts?.length?sh.teamAccounts:wl.teamAccounts||[]).join('\n'))}</textarea>
      </label>
      <label>免打扰客户白名单（已加微老学员、合作博主昵称或 ID，全团队永不触达）
       <textarea name="ignoredUsers" rows="3" placeholder="每行或逗号分隔，如：&#10;老学员昵称&#10;合作博主ID">${esc((sh.ignoredUsers?.length?sh.ignoredUsers:wl.ignoredUsers||[]).join('\n'))}</textarea>
