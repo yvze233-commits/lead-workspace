@@ -1,6 +1,9 @@
 // 多账号物理级环境沙箱 + 日韩家宽代理（HTTP/SOCKS5 账密本地桥接）+ WebRTC 防泄露 + 时区对齐与出口 IP 属地自检
 import http from 'node:http';
 import net from 'node:net';
+import tls from 'node:tls';
+import crypto from 'node:crypto';
+import {Duplex} from 'node:stream';
 import path from 'node:path';
 import {mkdirSync} from 'node:fs';
 
@@ -112,12 +115,25 @@ export function parseProxyUrl(rawUrl) {
   throw Error('代理地址格式无效，示例：socks5://user:pass@1.2.3.4:1080 或 http://1.2.3.4:8080');
  }
  const proto = u.protocol.replace(/:$/, '').toLowerCase();
- if (!['http', 'https', 'socks5', 'socks5h', 'socks'].includes(proto)) {
-  throw Error(`不支持的代理协议 ${proto}，仅支持 http / socks5`);
+ if (!['http', 'https', 'socks5', 'socks5h', 'socks', 'trojan'].includes(proto)) {
+  throw Error(`不支持的代理协议 ${proto}，仅支持 http / socks5 / trojan`);
  }
- const port = Number(u.port || (proto.startsWith('socks') ? 1080 : 8080));
+ const port = Number(u.port || (proto === 'trojan' ? 443 : proto.startsWith('socks') ? 1080 : 8080));
  if (!u.hostname || !Number.isInteger(port) || port < 1 || port > 65535) {
   throw Error('代理主机或端口无效');
+ }
+ if (proto === 'trojan') {
+  return {
+   protocol: 'trojan',
+   host: u.hostname,
+   port,
+   username: '',
+   password: decodeURIComponent(u.username || ''),
+   sni: u.searchParams.get('sni') || u.searchParams.get('peer') || u.hostname,
+   network: (u.searchParams.get('type') || u.searchParams.get('network') || 'tcp').toLowerCase(),
+   wsPath: u.searchParams.get('path') || '/',
+   wsHost: u.searchParams.get('host') || u.searchParams.get('sni') || u.hostname
+  };
  }
  return {
   protocol: proto.startsWith('socks') ? 'socks5' : 'http',
@@ -128,8 +144,140 @@ export function parseProxyUrl(rawUrl) {
  };
 }
 
-// 通过上游 HTTP 或 SOCKS5 代理建立到 targetHost:targetPort 的 TCP 隧道
+function connectViaTrojanProxy(proxy, targetHost, targetPort, timeoutMs = 12000) {
+ return new Promise((resolve, reject) => {
+  let settled = false;
+  const fail = err => {
+   if (settled) return;
+   settled = true;
+   reject(err instanceof Error ? err : Error(String(err)));
+  };
+  const timer = setTimeout(() => fail(Error(`Trojan 代理连接超时（${proxy.host}:${proxy.port}）`)), timeoutMs);
+  const sni = proxy.sni || proxy.host;
+  const sock = tls.connect({host: proxy.host, port: proxy.port, servername: sni, rejectUnauthorized: false});
+  sock.once('error', err => { clearTimeout(timer); fail(Error(`Trojan 代理连接失败：${err.message}`)); });
+
+  const buildTrojanHeader = () => {
+   const hash = crypto.createHash('sha224').update(proxy.password || '').digest('hex');
+   const hostBuf = Buffer.from(targetHost, 'utf8');
+   const portBuf = Buffer.alloc(2);
+   portBuf.writeUInt16BE(Number(targetPort), 0);
+   return Buffer.concat([
+    Buffer.from(hash + '\r\n', 'utf8'),
+    Buffer.from([0x01, 0x03, hostBuf.length]),
+    hostBuf,
+    portBuf,
+    Buffer.from('\r\n', 'utf8')
+   ]);
+  };
+
+  if (proxy.network !== 'ws') {
+   sock.once('secureConnect', () => {
+    sock.write(buildTrojanHeader());
+    clearTimeout(timer);
+    settled = true;
+    resolve(sock);
+   });
+   return;
+  }
+
+  // Trojan over WebSocket (WSS)
+  sock.once('secureConnect', () => {
+   const key = crypto.randomBytes(16).toString('base64');
+   const req = [
+    `GET ${proxy.wsPath || '/'} HTTP/1.1`,
+    `Host: ${proxy.wsHost || sni}`,
+    'Upgrade: websocket',
+    'Connection: Upgrade',
+    `Sec-WebSocket-Key: ${key}`,
+    'Sec-WebSocket-Version: 13',
+    '', ''
+   ].join('\r\n');
+   sock.write(req);
+  });
+
+  let upgraded = false;
+  let buf = Buffer.alloc(0);
+
+  function encodeWsFrame(payload) {
+   const mask = crypto.randomBytes(4);
+   const len = payload.length;
+   let header;
+   if (len < 126) {
+    header = Buffer.from([0x82, 0x80 | len]);
+   } else if (len < 65536) {
+    header = Buffer.alloc(4);
+    header[0] = 0x82; header[1] = 0x80 | 126; header.writeUInt16BE(len, 2);
+   } else {
+    header = Buffer.alloc(10);
+    header[0] = 0x82; header[1] = 0x80 | 127; header.writeBigUInt64BE(BigInt(len), 2);
+   }
+   const masked = Buffer.allocUnsafe(len);
+   for (let i = 0; i < len; i++) masked[i] = payload[i] ^ mask[i & 3];
+   return Buffer.concat([header, mask, masked]);
+  }
+
+  const duplex = new Duplex({
+   read() {},
+   write(chunk, enc, cb) {
+    const b = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, enc);
+    if (!sock.destroyed) sock.write(encodeWsFrame(b), cb);
+    else cb(Error('Trojan WS socket closed'));
+   },
+   final(cb) { try { sock.end(); } catch {} cb(); }
+  });
+  duplex.on('close', () => { try { sock.destroy(); } catch {} });
+
+  function pumpWsFrames() {
+   while (buf.length >= 2) {
+    const opcode = buf[0] & 0x0f;
+    const masked = (buf[1] & 0x80) !== 0;
+    let len = buf[1] & 0x7f;
+    let offset = 2;
+    if (len === 126) { if (buf.length < 4) return; len = buf.readUInt16BE(2); offset = 4; }
+    else if (len === 127) { if (buf.length < 10) return; len = Number(buf.readBigUInt64BE(2)); offset = 10; }
+    const maskLen = masked ? 4 : 0;
+    if (buf.length < offset + maskLen + len) return;
+    let payload = buf.subarray(offset + maskLen, offset + maskLen + len);
+    if (masked) {
+     const m = buf.subarray(offset, offset + 4);
+     payload = Buffer.from(payload);
+     for (let i = 0; i < payload.length; i++) payload[i] ^= m[i & 3];
+    }
+    buf = buf.subarray(offset + maskLen + len);
+    if (opcode === 0x08) { duplex.push(null); sock.destroy(); return; }
+    if (opcode === 0x09) { sock.write(Buffer.from([0x8a, 0x80, 0, 0, 0, 0])); continue; }
+    if (opcode === 0x01 || opcode === 0x02 || opcode === 0x00) duplex.push(payload);
+   }
+  }
+
+  sock.on('data', chunk => {
+   buf = Buffer.concat([buf, chunk]);
+   if (!upgraded) {
+    const idx = buf.indexOf('\r\n\r\n');
+    if (idx === -1) return;
+    const head = buf.subarray(0, idx).toString('utf8');
+    if (!/^HTTP\/1\.1 101/i.test(head)) {
+     clearTimeout(timer);
+     try { sock.destroy(); } catch {}
+     return fail(Error('Trojan WS 握手失败：' + head.split('\r\n')[0]));
+    }
+    upgraded = true;
+    buf = buf.subarray(idx + 4);
+    sock.write(encodeWsFrame(buildTrojanHeader()));
+    clearTimeout(timer);
+    settled = true;
+    resolve(duplex);
+   }
+   pumpWsFrames();
+  });
+  sock.on('close', () => duplex.push(null));
+ });
+}
+
+// 通过上游 HTTP、SOCKS5 或 Trojan 代理建立到 targetHost:targetPort 的 TCP 隧道
 export function connectViaUpstreamProxy(proxy, targetHost, targetPort, timeoutMs = 10000) {
+ if (proxy.protocol === 'trojan') return connectViaTrojanProxy(proxy, targetHost, targetPort, timeoutMs);
  return new Promise((resolve, reject) => {
   const sock = net.connect({host: proxy.host, port: proxy.port});
   let settled = false;
