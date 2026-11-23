@@ -1319,8 +1319,8 @@ document.addEventListener('click',async e=>{
    toast(r.queued?'已入队 '+r.queued+' 条原文':'暂无新增待分析原文');
    watchCustomerAnalysis();return;
   }
-  if(b.dataset.campaignToggle){b.disabled=true;await api('campaigns/toggle',{id:b.dataset.campaignToggle,paused:b.dataset.paused==='true'});await refresh();return;}
-  if(b.dataset.campaignResume){b.disabled=true;await api('campaigns/toggle',{id:b.dataset.campaignResume,paused:false});await refresh();return;}
+  if(b.dataset.campaignToggle){b.disabled=true;const paused=b.dataset.paused==='true';const r=await api('campaigns/toggle',{id:b.dataset.campaignToggle,paused});await refresh();toast(paused?'任务已暂停':r.queued?'已加入自动排队，前序完成后继续采集':'任务已继续');return;}
+  if(b.dataset.campaignResume){b.disabled=true;const r=await api('campaigns/toggle',{id:b.dataset.campaignResume,paused:false,resume:true});await refresh();toast(r.queued?'当前平台正忙，已加入排队等待继续采集':'已从断点继续采集');return;}
   if(b.hasAttribute('data-analysis-auto')){b.disabled=true;await api('analysis/config',{...state.analysisConfig,autoBacklog:!state.analysisConfig.autoBacklog});await refresh();return;}
   if(b.dataset.reprepare){b.disabled=true;await api('executor/reprepare',{id:b.dataset.reprepare});await refresh();toast('已重新生成');return;}
  }catch(err){toast(err.message);b.disabled=false;}

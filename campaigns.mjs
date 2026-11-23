@@ -95,8 +95,13 @@ export function installCampaigns({all,get,put,now,collector,isBlocked=()=>false}
   const old=config(b.id)||{id:'campaign:'+b.id,collectionId:b.id,targetCount:null,createdAt:now()};
   const row=put('campaign',{...old,paused:b.paused===true,updatedAt:now()});
   if(row.paused&&['运行中','排队中'].includes(j.status))await collector.route('/api/collect-stop',{id:j.id});
-  if(!row.paused&&['已停止','已中断','部分完成'].includes(j.status)&&j.requests<j.maxRequests){
-   await collector.route('/api/collect-resume',{id:j.id}).catch(()=>{});
+  if(!row.paused&&['已停止','已中断','部分完成','失败'].includes(j.status)&&j.requests<j.maxRequests){
+   if(b.resume===true){
+    const r=await collector.route('/api/collect-resume',{id:j.id});
+    return {...row,resumed:true,queued:!!r?.queued};
+   }
+   const r=await collector.route('/api/collect-resume',{id:j.id}).catch(()=>null);
+   if(r)return {...row,resumed:true,queued:!!r?.queued};
   }
   return row;
  },assertSend(x){const id=executionCampaign(x),c=config(id);if(c?.paused)throw Error('本轮任务已暂停，请先继续任务');if(c?.targetCount&&executions(id).filter(y=>y.id!==x.id&&targetReply(y)&&['发送中','结果未知','执行器报告成功','已核验成功'].includes(y.status)).length>=c.targetCount)throw Error('本轮评论目标已满，未核验评论也占用名额，不能重复补发');}};
