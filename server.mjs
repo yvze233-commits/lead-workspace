@@ -557,7 +557,8 @@ if(method==='GET'&&url==='/api/state'){const s=settings();feedback.sync();return
    const r=await douyin.openLoginWindow({account:acc});
    return {ok:true,platform:'douyin',...r,account:get(acc.id)};
   }
-  const r=await xhsExec.getLoginQrcode({account:acc});
+  if(!xhsEdge)throw Error('本机小红书独立沙箱执行器未启用');
+  const r=await xhsEdge.getLoginQrcode({account:acc});
   return {ok:true,platform:'xiaohongshu',...r,account:get(acc.id)};
  }
  if(method==='POST'&&url==='/api/tasks'){const lead=get(b.leadId),account=get(b.accountId);must(lead?.userId&&account?.platformId,'线索或账号不存在');must(!isBlocked(lead.userId),'该用户已停止触达');must(!all('task').some(t=>t.userId===lead.userId&&t.status!=='已取消'&&t.status!=='已完成'),'该用户已有进行中的任务');return put('task',{id:randomUUID(),leadId:lead.id,userId:lead.userId,accountId:account.id,status:'待处理',createdAt:now()})}
