@@ -248,6 +248,78 @@ export function connectViaUpstreamProxy(proxy, targetHost, targetPort, timeoutMs
 
 const bridges = new Map();
 
+export async function startProxyRelayServer({upstreamUrl, listenHost = '0.0.0.0', listenPort = 19443} = {}) {
+ const proxy = parseProxyUrl(upstreamUrl);
+ if (!proxy) throw Error('缺少有效的上游家宽代理地址');
+ const port = Number(listenPort || 0);
+ if (!Number.isInteger(port) || port < 0 || port > 65535) throw Error('中转端口无效');
+
+ const server = http.createServer((req, res) => {
+  let targetUrl;
+  try {
+   targetUrl = new URL(req.url);
+  } catch {
+   res.writeHead(400);
+   return res.end('Bad proxy request');
+  }
+  const targetPort = Number(targetUrl.port || 80);
+  connectViaUpstreamProxy(proxy, targetUrl.hostname, targetPort)
+   .then(upstream => {
+    const pathWithQuery = (targetUrl.pathname || '/') + (targetUrl.search || '');
+    const headers = [`${req.method} ${pathWithQuery} HTTP/1.1`];
+    for (let i = 0; i < req.rawHeaders.length; i += 2) {
+     const k = req.rawHeaders[i], v = req.rawHeaders[i + 1];
+     if (/^proxy-/i.test(k)) continue;
+     headers.push(`${k}: ${v}`);
+    }
+    upstream.write(headers.join('\r\n') + '\r\n\r\n');
+    req.pipe(upstream);
+    upstream.pipe(res.socket || res);
+    upstream.on('error', () => { try { res.destroy(); } catch {} });
+   })
+   .catch(err => {
+    res.writeHead(502, {'Content-Type': 'text/plain; charset=utf-8'});
+    res.end('Proxy relay error: ' + err.message);
+   });
+ });
+
+ server.on('connect', (req, clientSocket, head) => {
+  const [host, portStr] = String(req.url || '').split(':');
+  const targetPort = Number(portStr || 443);
+  connectViaUpstreamProxy(proxy, host, targetPort)
+   .then(upstream => {
+    clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+    if (head && head.length) upstream.write(head);
+    upstream.pipe(clientSocket);
+    clientSocket.pipe(upstream);
+    upstream.on('error', () => { try { clientSocket.destroy(); } catch {} });
+    clientSocket.on('error', () => { try { upstream.destroy(); } catch {} });
+   })
+   .catch(() => {
+    try {
+     clientSocket.write('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+     clientSocket.destroy();
+    } catch {}
+   });
+ });
+
+ const actualPort = await new Promise((resolve, reject) => {
+  server.once('error', reject);
+  server.listen(port, listenHost, () => {
+   const addr = server.address();
+   resolve(addr.port);
+  });
+ });
+ server.unref?.();
+ return {
+  server,
+  listenHost,
+  listenPort: actualPort,
+  upstreamUrl,
+  close: () => new Promise(r => server.close(() => r()))
+ };
+}
+
 // 启动本地无密码 HTTP 代理桥接（使 Edge 原生支持带账号密码的 SOCKS5 / HTTP 家宽代理，绝不弹密码框）
 export async function ensureLocalProxyBridge(rawProxyUrl) {
  const proxy = parseProxyUrl(rawProxyUrl);

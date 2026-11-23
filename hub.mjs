@@ -1,5 +1,6 @@
 import {applyDelta} from './sync-protocol.mjs';
 import {buildCodeManifest,readAllowedUpdateFile} from './lan-updater.mjs';
+import {startProxyRelayServer,parseProxyUrl} from './account-sandbox.mjs';
 import http from 'node:http';
 import {DatabaseSync} from 'node:sqlite';
 import {existsSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';
@@ -28,6 +29,29 @@ function rememberContacts(deviceId,data){
 }
 db.exec('CREATE TABLE IF NOT EXISTS shared_config(id TEXT PRIMARY KEY,body TEXT NOT NULL)');
 db.exec('CREATE TABLE IF NOT EXISTS remote_commands(id TEXT PRIMARY KEY,deviceId TEXT NOT NULL,action TEXT NOT NULL,payload TEXT,status TEXT NOT NULL,result TEXT,createdAt TEXT NOT NULL,updatedAt TEXT NOT NULL)');
+db.exec('CREATE TABLE IF NOT EXISTS proxy_relays(id TEXT PRIMARY KEY,name TEXT NOT NULL,port INTEGER NOT NULL,upstreamUrl TEXT NOT NULL,enabled INTEGER NOT NULL,updatedAt TEXT NOT NULL)');
+const activeRelays=new Map();
+function listProxyRelays(){
+ return db.prepare('SELECT id,name,port,upstreamUrl,enabled,updatedAt FROM proxy_relays ORDER BY port ASC').all().map(r=>({
+  ...r,
+  enabled:Boolean(r.enabled),
+  running:activeRelays.has(r.id),
+  listenPort:activeRelays.get(r.id)?.listenPort||r.port
+ }));
+}
+async function applyProxyRelay(row){
+ const prev=activeRelays.get(row.id);
+ if(prev){try{await prev.close();}catch{}activeRelays.delete(row.id);}
+ if(!row.enabled)return {ok:true,running:false};
+ const srv=await startProxyRelayServer({upstreamUrl:row.upstreamUrl,listenHost:'0.0.0.0',listenPort:Number(row.port)});
+ activeRelays.set(row.id,srv);
+ return {ok:true,running:true,listenPort:srv.listenPort};
+}
+async function restoreProxyRelays(){
+ for(const r of db.prepare('SELECT * FROM proxy_relays WHERE enabled=1').all()){
+  try{await applyProxyRelay(r);}catch(e){console.error(`局域网代理中转 ${r.name}(:${r.port}) 启动失败：`+e.message);}
+ }
+}
 db.exec('CREATE TABLE IF NOT EXISTS team_accounts(key TEXT PRIMARY KEY,platform TEXT,platformId TEXT,name TEXT,deviceName TEXT,lastSeenAt TEXT NOT NULL)');
 const GENERIC_ACC_NAMES=new Set(['抖音已登录账号','抖音账号','小红书账号','本机运营','同步账号','测试账号','未登录']);
 function rememberTeamAccount({platform='xhs',platformId='',name='',deviceName=''}={}){
@@ -320,9 +344,40 @@ export const hub=http.createServer(async(req,res)=>{
     if(!adminAllowed(req,url)){res.writeHead(403);return res.end('forbidden');}
    res.setHeader('Content-Type','application/json');return res.end(JSON.stringify(db.prepare('SELECT body,receivedAt FROM devices').all().map(r=>({...JSON.parse(r.body),receivedAt:r.receivedAt}))));
   }
+  if(url.pathname==='/api/proxy-relays'&&req.method==='GET'){
+   if(!adminAllowed(req,url)){res.writeHead(403);return res.end('forbidden');}
+   res.setHeader('Content-Type','application/json');
+   return res.end(JSON.stringify({relays:listProxyRelays()}));
+  }
+  if(url.pathname==='/api/proxy-relays/save'&&req.method==='POST'){
+   if(!adminAllowed(req,url)){res.writeHead(403);return res.end('forbidden');}
+   const b=await readBody(req,64e3);
+   const id=String(b.id||'').trim()||('relay-'+Number(b.port||19443));
+   const name=String(b.name||id).trim().slice(0,60);
+   const port=Number(b.port||19443);
+   const upstreamUrl=String(b.upstreamUrl||'').trim();
+   parseProxyUrl(upstreamUrl);
+   if(!Number.isInteger(port)||port<1024||port>65535)throw Error('中转端口需在 1024~65535 之间');
+   const enabled=b.enabled===false?0:1;
+   const updatedAt=new Date().toISOString();
+   db.prepare('INSERT OR REPLACE INTO proxy_relays VALUES(?,?,?,?,?,?)').run(id,name,port,upstreamUrl,enabled,updatedAt);
+   const status=await applyProxyRelay({id,name,port,upstreamUrl,enabled:Boolean(enabled)});
+   res.setHeader('Content-Type','application/json');
+   return res.end(JSON.stringify({ok:true,id,name,port,enabled:Boolean(enabled),...status}));
+  }
+  if(url.pathname==='/api/proxy-relays/delete'&&req.method==='POST'){
+   if(!adminAllowed(req,url)){res.writeHead(403);return res.end('forbidden');}
+   const b=await readBody(req,16e3);
+   const id=String(b.id||'').trim();
+   const prev=activeRelays.get(id);
+   if(prev){try{await prev.close();}catch{}activeRelays.delete(id);}
+   db.prepare('DELETE FROM proxy_relays WHERE id=?').run(id);
+   res.setHeader('Content-Type','application/json');
+   return res.end(JSON.stringify({ok:true}));
+  }
   if(req.method==='GET'&&url.pathname==='/'){if(!adminAllowed(req,url)){res.writeHead(403);return res.end('forbidden');}res.setHeader('Content-Type','text/html; charset=utf-8');return res.end(readFileSync(path.join(root,'public','hub.html')));}
   res.writeHead(404);res.end();
  }catch(e){res.writeHead(400,{'Content-Type':'application/json'});res.end(JSON.stringify({error:e.message}));}
 });
 // 默认只监听本机；在管理员电脑上直接接收局域网/内网穿透上报时设置 HUB_HOST=0.0.0.0 并配置 HUB_ADMIN_TOKEN
-if(process.env.NODE_ENV!=='test')hub.listen(Number(process.env.HUB_PORT||8780),process.env.HUB_HOST||'127.0.0.1',()=>console.log('数据总控制台 http://127.0.0.1:'+(process.env.HUB_PORT||8780)+'  ·  日志中心 http://127.0.0.1:'+(process.env.HUB_PORT||8780)+'/logs'));
+if(process.env.NODE_ENV!=='test')hub.listen(Number(process.env.HUB_PORT||8780),process.env.HUB_HOST||'127.0.0.1',()=>{console.log('数据总控制台 http://127.0.0.1:'+(process.env.HUB_PORT||8780)+'  ·  日志中心 http://127.0.0.1:'+(process.env.HUB_PORT||8780)+'/logs');restoreProxyRelays().catch(()=>{});});
