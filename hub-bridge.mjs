@@ -165,6 +165,7 @@ export function createHubBridge({root, dataDir, get, put, now}) {
   db.exec('CREATE INDEX IF NOT EXISTS logs_level_at ON logs(level,at)');
   db.exec('CREATE TABLE IF NOT EXISTS heartbeats(deviceId TEXT PRIMARY KEY,deviceName TEXT,version TEXT,hostname TEXT,receivedAt TEXT NOT NULL,body TEXT)');
   db.exec('CREATE TABLE IF NOT EXISTS diagnostics(id INTEGER PRIMARY KEY AUTOINCREMENT,deviceId TEXT NOT NULL,deviceName TEXT,receivedAt TEXT NOT NULL,body TEXT)');
+  db.exec('CREATE TABLE IF NOT EXISTS remote_commands(id TEXT PRIMARY KEY,deviceId TEXT NOT NULL,action TEXT NOT NULL,payload TEXT,status TEXT NOT NULL,result TEXT,createdAt TEXT NOT NULL,updatedAt TEXT NOT NULL)');
   return db;
  }
 
@@ -508,5 +509,28 @@ export function createHubBridge({root, dataDir, get, put, now}) {
   return {ok: true, removed: offlineIds.length};
  }
 
- return {state, queryLogs, saveSharedConfig, readSharedConfig, publishUpdate, pruneOfflineDevices, ensureHubId, getPairCode, rotatePairCode, closePairCode, isMaster};
+ async function dispatchRemoteCommand({deviceId, action, payload = {}, timeoutMs = 28000} = {}) {
+  assertMaster();
+  const devId = String(deviceId || '').trim();
+  const act = String(action || '').trim();
+  if (!devId || !act) throw Error('缺少目标分机 ID 或远程指令类型');
+  const d = getDb();
+  const id = 'cmd-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
+  const at = now();
+  d.prepare('INSERT INTO remote_commands VALUES(?,?,?,?,?,?,?,?)').run(id, devId, act, JSON.stringify(payload || {}), 'pending', '{}', at, at);
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+   await new Promise(r => setTimeout(r, 450));
+   const row = d.prepare('SELECT * FROM remote_commands WHERE id=?').get(id);
+   if (row && (row.status === 'done' || row.status === 'failed')) {
+    let parsed = {};
+    try { parsed = JSON.parse(row.result || '{}'); } catch {}
+    if (row.status === 'failed') throw Error(parsed?.error || '分机执行远程指令失败');
+    return {ok: true, id, deviceId: devId, action: act, status: row.status, result: parsed};
+   }
+  }
+  throw Error('等待分机响应超时（请确认该运营分机当前在线且已同步至最新热更新版本）');
+ }
+
+ return {state, queryLogs, saveSharedConfig, readSharedConfig, publishUpdate, pruneOfflineDevices, dispatchRemoteCommand, ensureHubId, getPairCode, rotatePairCode, closePairCode, isMaster};
 }

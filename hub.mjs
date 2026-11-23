@@ -27,6 +27,7 @@ function rememberContacts(deviceId,data){
  }
 }
 db.exec('CREATE TABLE IF NOT EXISTS shared_config(id TEXT PRIMARY KEY,body TEXT NOT NULL)');
+db.exec('CREATE TABLE IF NOT EXISTS remote_commands(id TEXT PRIMARY KEY,deviceId TEXT NOT NULL,action TEXT NOT NULL,payload TEXT,status TEXT NOT NULL,result TEXT,createdAt TEXT NOT NULL,updatedAt TEXT NOT NULL)');
 db.exec('CREATE TABLE IF NOT EXISTS team_accounts(key TEXT PRIMARY KEY,platform TEXT,platformId TEXT,name TEXT,deviceName TEXT,lastSeenAt TEXT NOT NULL)');
 const GENERIC_ACC_NAMES=new Set(['抖音已登录账号','抖音账号','小红书账号','本机运营','同步账号','测试账号','未登录']);
 function rememberTeamAccount({platform='xhs',platformId='',name='',deviceName=''}={}){
@@ -227,6 +228,25 @@ export const hub=http.createServer(async(req,res)=>{
     res.writeHead(err.statusCode||400,{'Content-Type':'application/json'});
     return res.end(JSON.stringify({error:err.message}));
    }
+  }
+  if(req.method==='GET'&&url.pathname==='/api/remote-commands'){
+   const devId=String(url.searchParams.get('deviceId')||req.headers['x-device-id']||'').trim();
+   if(!devId||(!authorized(req,devId)&&!adminAllowed(req,url))){res.writeHead(401);return res.end();}
+   const rows=db.prepare("SELECT * FROM remote_commands WHERE deviceId=? AND status='pending' ORDER BY createdAt ASC LIMIT 5").all(devId);
+   const at=new Date().toISOString();
+   const mark=db.prepare("UPDATE remote_commands SET status='running',updatedAt=? WHERE id=?");
+   for(const r of rows)mark.run(at,r.id);
+   res.setHeader('Content-Type','application/json');
+   return res.end(JSON.stringify({commands:rows.map(r=>({id:r.id,deviceId:r.deviceId,action:r.action,payload:JSON.parse(r.payload||'{}'),createdAt:r.createdAt}))}));
+  }
+  if(req.method==='POST'&&url.pathname==='/api/remote-commands/result'){
+   const body=await readBody(req,5e6);
+   const devId=String(body.deviceId||req.headers['x-device-id']||'').trim();
+   if(!devId||(!authorized(req,devId)&&!adminAllowed(req,url))){res.writeHead(401);return res.end();}
+   const st=body.status==='failed'?'failed':'done';
+   db.prepare('UPDATE remote_commands SET status=?,result=?,updatedAt=? WHERE id=?').run(st,JSON.stringify(body.result||{}),new Date().toISOString(),String(body.id||''));
+   res.setHeader('Content-Type','application/json');
+   return res.end(JSON.stringify({ok:true}));
   }
   if(req.method==='POST'&&url.pathname==='/api/hot-posts/share'){
    const body=await readBody(req,512000);

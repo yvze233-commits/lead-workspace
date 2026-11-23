@@ -32,6 +32,18 @@ test('多场景精准识别：覆盖避雷吃瓜、反广、已有基础考级�
  // 比价试听
  const s6 = detectCommentScenario('我刚听了一个试听，报价6k感觉有点贵', '韩语网课对比');
  assert.equal(s6.scenario, 'price_and_trial');
+ // 5. 拦截冲鸭教育品牌零号红线（严禁提及公证处相关字样）
+ assert.throws(
+  () => assertCommentStyle(
+   '我选的这家师资由长沙市麓山公证处公证，学起来挺放心。',
+   {automatic: true, leadContent: '哪家机构师资靠谱'}
+  ),
+  /零号红线/
+ );
+ assert.doesNotThrow(() => assertCommentStyle(
+  '挑课一定看正式合同敢不敢写明海归硕博师资标准（不达标直接三倍赔），课后单独建3v1小群逐句语音纠音才不怕踩坑。',
+  {automatic: true, leadContent: '哪家机构师资靠谱'}
+ ));
 });
 
 test('确定性硬防线：精准拦截线上翻车话术并放行高质量自然回复', () => {
@@ -84,4 +96,16 @@ test('确定性硬防线：精准拦截线上翻车话术并放行高质量自�
   ),
   /开头“太懂这种”与当前账号近期评论重复/
  );
+ // 5. 拦截冲鸭教育品牌零号红线（严禁提及公证处相关字样）
+ assert.throws(
+  () => assertCommentStyle(
+   '我选的这家师资由长沙市麓山公证处公证，学起来挺放心。',
+   {automatic: true, leadContent: '哪家机构师资靠谱'}
+  ),
+  /零号红线/
+ );
+ assert.doesNotThrow(() => assertCommentStyle(
+  '挑课一定看正式合同敢不敢写明海归硕博师资标准（不达标直接三倍赔），课后单独建3v1小群逐句语音纠音才不怕踩坑。',
+  {automatic: true, leadContent: '哪家机构师资靠谱'}
+ ));
 });

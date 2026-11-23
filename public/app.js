@@ -716,11 +716,12 @@ function teamWorkspace(){
   }]).map(d=>`<tr>
    <td><div class="dev-name-line"><span class="online-pulse ${d.online?'is-on':''}"></span><b>${esc(d.deviceName)}</b></div><small>${esc(d.hostname||'—')} · v${esc(d.version||'2.0')} · ${d.receivedAt?time(d.receivedAt):'—'}</small></td>
    <td>${badge((d.logUploadRate??100)+'% 完整')}<br><small>24h ${d.logs24h||0} 条${d.logStats?.lastSeq?` · #${d.logStats.lastSeq}`:''}</small></td>
-   <td><div class="dev-plat-stack"><span class="plat-tag is-xhs">小红书</span> ${badge(d.xhs?.loggedIn?(d.xhs.username||'已登录'):'未登录')}</div><div class="dev-plat-stack"><span class="plat-tag is-dy">抖音</span> ${badge(d.douyin?.loggedIn?(d.douyin.username||'已登录'):'未登录')}</div>${d.xhs?.error||d.douyin?.error?`<div class="record-error">${esc(d.xhs?.error||d.douyin?.error)}</div>`:''}</td>
+   <td><div class="dev-plat-stack"><span class="plat-tag is-xhs">小红书</span> ${badge(d.xhs?.loggedIn?(d.xhs.username||'已登录'):'未登录')} <button type="button" class="link" data-remote-qr="${esc(d.deviceId)}" data-remote-plat="xhs" data-remote-name="${esc(d.deviceName)}">远程扫码</button></div><div class="dev-plat-stack"><span class="plat-tag is-dy">抖音</span> ${badge(d.douyin?.loggedIn?(d.douyin.username||'已登录'):'未登录')} <button type="button" class="link" data-remote-qr="${esc(d.deviceId)}" data-remote-plat="douyin" data-remote-name="${esc(d.deviceName)}">远程扫码</button></div>${d.xhs?.error||d.douyin?.error?`<div class="record-error">${esc(d.xhs?.error||d.douyin?.error)}</div>`:''}</td>
    <td><span title="${esc(cleanNetDetail(d.network?.summary||''))}">${badge(d.network?.ok===false?'发现异常':d.network?.ok===true?'直连正常':'待体检')}</span><br><small class="net-brief" title="${esc(cleanNetDetail(d.network?.summary||''))}">${esc(d.network?.ok===false?'需排查代理':/代理|TUN/i.test(d.network?.summary||'')?'规则模式可达':'网络畅通')}</small></td>
    <td class="cell-mono"><b>${d.stats?.verified??0}</b> 评 / <b>${d.stats?.replies??0}</b> 追问<br><small>高意向 ${d.stats?.valuable??0} 人</small></td>
    <td class="cell-mono">${d.errors24h?`<span class="state-chip state-danger">${d.errors24h} 错误</span>`:badge('0 错误')}<br><small>${d.warns24h||0} 警告</small></td>
   </tr>`))}</div>
+  <div id="remote-qr-box" role="status"></div>
  </section>`;
 
  const autoTeamAccs=hub.autoTeamAccounts||[];
@@ -1303,6 +1304,51 @@ document.addEventListener('click',async e=>{
    await refresh();
   }catch(err){toast(err.message);}
   finally{b.disabled=false;}
+  return;
+ }
+ if(b.dataset.remoteQr){
+  b.disabled=true;const orig=b.textContent;b.textContent='拉取二维码…';
+  const devId=b.dataset.remoteQr,plat=b.dataset.remotePlat,devName=b.dataset.remoteName||'分机';
+  const box=$('#remote-qr-box');
+  if(box)box.innerHTML=`<div class="notice"><span>正在向分机「${esc(devName)}」下发远程拉起${plat==='douyin'?'抖音':'小红书'}登录二维码指令（约需 5–12 秒）…</span></div>`;
+  try{
+   const act=plat==='douyin'?'douyin-qrcode':'xhs-qrcode';
+   const res=await api('hub/remote-command',{deviceId:devId,action:act,timeoutMs:28000});
+   const r=res.result||{};
+   await refresh();
+   const freshBox=$('#remote-qr-box');
+   if(r.is_logged_in||r.loggedIn){
+    if(freshBox)freshBox.innerHTML=`<div class="notice"><span>分机「${esc(devName)}」的${plat==='douyin'?'抖音':'小红书'}已处于登录状态（账号：<b>${esc(r.username||r.platformId||'已登录')}</b>）</span></div>`;
+    toast(`分机「${devName}」已登录：${r.username||'已就绪'}`);
+   }else{
+    const img=r.img||r.qrImage||'';
+    if(freshBox&&img){
+     freshBox.innerHTML=`<div class="qr-card" style="margin-top:12px"><h3>分机「${esc(devName)}」· ${plat==='douyin'?'抖音':'小红书'}远程扫码登录</h3><img src="${img}" alt="分机远程登录二维码" style="max-width:240px;border-radius:12px"><p>请直接用手机 ${plat==='douyin'?'抖音':'小红书'} App 扫描上方二维码，扫完点下方按钮确认登录态</p><div class="form-actions"><button type="button" class="primary" data-remote-check="${esc(devId)}" data-remote-plat="${esc(plat)}" data-remote-name="${esc(devName)}">我已扫码 · 远程确认分机登录状态</button></div></div>`;
+    }
+    toast(`已获取分机「${devName}」的登录二维码，请直接用手机扫码`);
+   }
+  }catch(err){
+   const freshBox=$('#remote-qr-box');
+   if(freshBox)freshBox.innerHTML=`<div class="record-error">远程拉取二维码失败：${esc(err.message)}</div>`;
+   toast('远程扫码失败：'+err.message);
+  }finally{b.disabled=false;b.textContent=orig;}
+  return;
+ }
+ if(b.dataset.remoteCheck){
+  b.disabled=true;const orig=b.textContent;b.textContent='远程核验登录中…';
+  const devId=b.dataset.remoteCheck,plat=b.dataset.remotePlat,devName=b.dataset.remoteName||'分机';
+  try{
+   const act=plat==='douyin'?'douyin-status':'xhs-status';
+   const res=await api('hub/remote-command',{deviceId:devId,action:act,timeoutMs:20000});
+   const r=res.result||{};
+   await refresh();
+   if(r.loggedIn||r.is_logged_in){
+    toast(`分机「${devName}」登录验证成功：${r.username||r.platformId||'已登录'}`);
+   }else{
+    toast(`分机「${devName}」尚未检测到登录，请确认手机上已点击确认登录`);
+   }
+  }catch(err){toast('远程核验失败：'+err.message);}
+  finally{b.disabled=false;b.textContent=orig;}
   return;
  }
  if(b.hasAttribute('data-push-update')){

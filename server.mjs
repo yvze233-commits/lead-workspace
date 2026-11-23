@@ -2,7 +2,7 @@ import {bootstrapConfig} from './bootstrap-config.mjs';
 import {validateLocalRequest} from './http-guard.mjs';
 import {saveAdminConfig} from './admin-config.mjs';
 import {installAutoReview,reviewVersion} from './auto-review.mjs';
-import {commentInstruction,commentVersion,commentProfile,assertCommentStyle,recentComments,detectCommentScenario,buildPersonaGuide} from './comment-style.mjs';
+import {commentInstruction,commentVersion,commentProfile,assertCommentStyle,recentComments,detectCommentScenario,buildPersonaGuide,CHONGYA_BUSINESS_BRIEF} from './comment-style.mjs';
 import {normalizeAccountProfile,probeAccountProxy,parseProxyUrl} from './account-sandbox.mjs';
 import {evidenceVersion} from './contact-policy.mjs';
 import {installCampaigns} from './campaigns.mjs';
@@ -132,8 +132,12 @@ for(const lead of all('lead')){
  for(const x of all('execution').filter(x=>x.leadId===lead.id&&x.status==='待发送'&&get(x.taskId)?.source==='自动分配'))
   put('execution',{...x,status:'已取消',error:'客户本人原话不足以支持原意向判断'});
 }
-const defaultBusiness='【核心业务与课程】专注线上日语与韩语双语培训：日语覆盖零基础五十音与发音纠音、JLPT N5-N1 考级系统课、实用口语、赴日留学 EJU 及考研日语（203）；韩语覆盖零基础四十音与收音/连音变音纠音、TOPIK 1-6 级考级冲刺、追星/日常/职场口语、延世/首尔大体系与赴韩留学备考。班型支持一对一（1v1）定制私教与互动小班直播课，适配大学生与在职党灵活时间，含课后纠音与学习督学。【高价值目标客户】1）零基础想系统学日语或韩语、怕自学走弯路/发音不准/难坚持的大学生、上班族、留学或兴趣成人；2）正在对比多家机构/大班与1v1、咨询口碑避雷、询问学费预算/性价比/试听课的决策期买家；3）此前报过大班或录播课踩坑、听不懂或想退课换靠谱老师的高意向客户；4）为高中生/大学生留学或考级咨询系统课的家长。【重点关注痛点】关注零基础能否跟上、上班族晚班/周末排课、多久能过N3/N2或TOPIK中高级、老师纠音是否细致、担心机构推销套路或分期踩坑等真实选课顾虑。【明确排除】仅限线下实体班、低龄少儿/幼儿启蒙、非日韩语种（英语/法语/德语/雅思等）、纯求免费资料/电子版/APP/B站UP主、纯吐槽反报班且无付费意愿、二手转课、已报完满意或已考过回忆、同行机构及招生自荐。【回复与合规红线】具体学费价格、课时单价、优惠活动、保过承诺及未确认的师资背景均未配置，严禁编造；评论区严禁客服推销腔与主动引流。';
-const settings=()=>get('settings')||{id:'settings',baseUrl:'https://api.openai.com/v1',model:'',apiKey:'',business:defaultBusiness};
+const defaultBusiness='【核心业务与课程】专注线上日语与韩语双语培训：日语覆盖零基础五十音与发音纠音、JLPT N5-N1 考级系统课、实用口语、赴日留学 EJU 及考研日语（203）；韩语覆盖零基础四十音与收音/连音变音纠音、TOPIK 1-6 级考级冲刺、追星/日常/职场口语、延世/首尔大体系与赴韩留学备考。班型支持一对一（1v1）定制私教与互动小班直播课，适配大学生与在职党灵活时间，含课后纠音与学习督学。【高价值目标客户】1）零基础想系统学日语或韩语、怕自学走弯路/发音不准/难坚持的大学生、上班族、留学或兴趣成人；2）正在对比多家机构/大班与1v1、咨询口碑避雷、询问学费预算/性价比/试听课的决策期买家；3）此前报过大班或录播课踩坑、听不懂或想退课换靠谱老师的高意向客户；4）为高中生/大学生留学或考级咨询系统课的家长。【重点关注痛点】关注零基础能否跟上、上班族晚班/周末排课、多久能过N3/N2或TOPIK中高级、老师纠音是否细致、担心机构推销套路或分期踩坑等真实选课顾虑。【明确排除】仅限线下实体班、低龄少儿/幼儿启蒙、非日韩语种（英语/法语/德语/雅思等）、纯求免费资料/电子版/APP/B站UP主、纯吐槽反报班且无付费意愿、二手转课、已报完满意或已考过回忆、同行机构及招生自荐。【回复与合规红线】具体学费价格、课时单价、优惠活动、保过承诺及未确认的师资背景均未配置，严禁编造；评论区严禁客服推销腔与主动引流。\n'+CHONGYA_BUSINESS_BRIEF;
+const settings=()=>{
+ const s=get('settings')||{id:'settings',baseUrl:'https://api.openai.com/v1',model:'',apiKey:'',business:defaultBusiness};
+ if(s.business&&!s.business.includes('冲鸭教育'))s.business=s.business+'\n'+CHONGYA_BUSINESS_BRIEF;
+ return s;
+};
 function must(value,message){if(!value)throw Error(message)}
 let activeAICalls=0;
 async function ai(scene,context){
@@ -240,11 +244,57 @@ async function checkAndApplyLanUpdate({manual=false}={}){
   updaterState.updating=false;
  }
 }
+async function executeRemoteAction(action,payload={}){
+ if(action==='xhs-qrcode')return route('POST','/api/executor/qrcode',payload);
+ if(action==='xhs-status')return route('POST','/api/executor/status',payload);
+ if(action==='douyin-qrcode')return route('POST','/api/douyin/open-login',payload);
+ if(action==='douyin-status')return route('POST','/api/douyin/check-login',payload);
+ if(action==='save-account')return route('POST','/api/accounts/save',payload);
+ if(action==='delete-account')return route('POST','/api/accounts/delete',payload);
+ if(action==='probe-proxy')return route('POST','/api/accounts/probe-proxy',payload);
+ if(action==='open-sandbox')return route('POST','/api/accounts/open-sandbox',payload);
+ throw Error('未知的远程控制指令：'+action);
+}
+let pollingRemoteCmd=false;
+async function pollRemoteHubCommands(){
+ if(pollingRemoteCmd||hubBridge.isMaster())return;
+ const rc=get('reporting-config')||{};
+ if(!rc.url||!rc.deviceId)return;
+ pollingRemoteCmd=true;
+ try{
+  const hubBaseUrl=String(rc.url).replace(/\/api\/ingest\/?$/,'');
+  const headers={'X-Device-Id':rc.deviceId};
+  if(rc.token)headers.Authorization='Bearer '+rc.token;
+  const r=await fetch(`${hubBaseUrl}/api/remote-commands?deviceId=${encodeURIComponent(rc.deviceId)}`,{headers,signal:AbortSignal.timeout(5000)});
+  if(!r.ok)return;
+  const data=await r.json().catch(()=>({}));
+  for(const cmd of data.commands||[]){
+   let status='done',result={};
+   try{
+    result=await executeRemoteAction(cmd.action,cmd.payload||{});
+   }catch(err){
+    status='failed';
+    result={error:err.message};
+   }
+   await fetch(`${hubBaseUrl}/api/remote-commands/result`,{
+    method:'POST',
+    headers:{...headers,'Content-Type':'application/json'},
+    body:JSON.stringify({id:cmd.id,deviceId:rc.deviceId,status,result}),
+    signal:AbortSignal.timeout(10000)
+   }).catch(()=>{});
+   reporting.flush({force:true}).catch(()=>{});
+   logShipper.flush({force:true}).catch(()=>{});
+  }
+ }catch{}finally{pollingRemoteCmd=false;}
+}
 if(process.env.NODE_ENV!=='test'&&!hubBridge.isMaster()){
  setInterval(()=>{
   if(updaterState.pendingRestart){triggerHotRestartIfIdle();return;}
   checkAndApplyLanUpdate({manual:false}).catch(()=>{});
  },25000).unref();
+ setInterval(()=>{
+  pollRemoteHubCommands().catch(()=>{});
+ },4000).unref();
 }
 const customers=installCustomers({all,get,put,now});
 const reporting=installReporting({all,get,put,now,managedDeployment:process.env.NODE_ENV!=='test'&&process.env.LEAD_IGNORE_DEPLOYMENT_CLIENT!=='1'});
@@ -352,6 +402,16 @@ async function route(method,url,b,{automatic:automaticComment=false,commentAccou
   const rel=hubBridge.publishUpdate({note:b.note});
   logger.info('updater',`主控台已向全团队推送代码热更新（指纹 #${rel.bundleHash}，共 ${rel.fileCount} 个文件）`);
   return {ok:true,release:rel};
+ }
+ if(method==='POST'&&url==='/api/hub/remote-command'){
+  if(!hubBridge.isMaster())throw Object.assign(Error('仅主控机可操作'),{statusCode:403});
+  const devId=String(b.deviceId||'').trim();
+  const act=String(b.action||'').trim();
+  if(!devId||devId==='local'||devId===(get('reporting-config')?.deviceId||'')){
+   const res=await executeRemoteAction(act,b.payload||{});
+   return {ok:true,deviceId:'local',action:act,result:res};
+  }
+  return hubBridge.dispatchRemoteCommand({deviceId:devId,action:act,payload:b.payload||{},timeoutMs:Number(b.timeoutMs||28000)});
  }
  if(method==='POST'&&url==='/api/update/check')return checkAndApplyLanUpdate({manual:true});
  if(method==='POST'&&url==='/api/lan/probe'){lanDiscovery.probeHubs();return lanDiscovery.state();}
