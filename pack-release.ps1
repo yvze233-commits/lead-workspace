@@ -12,7 +12,8 @@ function Build-Edition {
   [Parameter(Mandatory=$true)][string]$DirName,
   [Parameter(Mandatory=$true)][string]$ZipName
  )
- $pkgDir = Join-Path $outBase $DirName
+ $stageRoot = Join-Path $outBase '_staging'
+ $pkgDir = Join-Path $stageRoot $DirName
  $zipPath = Join-Path $outBase $ZipName
  Write-Host "`n=== 正在打包【$DirName】($Role) ===" -ForegroundColor Cyan
  if (Test-Path $pkgDir) { Remove-Item $pkgDir -Recurse -Force }
@@ -115,6 +116,7 @@ function Build-Edition {
  $zipHash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash
  Set-Content -LiteralPath ($zipPath + '.sha256') -Value ($zipHash + '  ' + [IO.Path]::GetFileName($zipPath)) -Encoding utf8
  $sizeMB = [math]::Round((Get-Item $zipPath).Length / 1MB, 1)
+ Remove-Item $pkgDir -Recurse -Force -ErrorAction SilentlyContinue
  Write-Host "打包完成：$zipPath ($sizeMB MB)" -ForegroundColor Green
 }
 
