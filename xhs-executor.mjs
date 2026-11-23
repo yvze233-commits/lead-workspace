@@ -193,11 +193,31 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
 
  const checkState = () => get('executor-check') || {id: 'executor-check', connected: false, loggedIn: false, username: '', platformId: '', at: ''};
 
- function readSavedPort(pFile = portFile) {
-  try { return Number(JSON.parse(readFileSync(pFile, 'utf8'))?.port) || 0; } catch { return 0; }
+ function readSavedPortMeta(pFile = portFile) {
+  try {
+   const j = JSON.parse(readFileSync(pFile, 'utf8'));
+   return {port: Number(j?.port) || 0, proxyKey: String(j?.proxyKey || '')};
+  } catch { return {port: 0, proxyKey: ''}; }
  }
- function savePort(port, pFile = portFile) {
-  try { mkdirSync(path.dirname(pFile), {recursive: true}); writeFileSync(pFile, JSON.stringify({port, at: now()})); } catch {}
+ function readSavedPort(pFile = portFile) {
+  return readSavedPortMeta(pFile).port;
+ }
+ function savePort(port, pFile = portFile, proxyKey = '') {
+  try { mkdirSync(path.dirname(pFile), {recursive: true}); writeFileSync(pFile, JSON.stringify({port, proxyKey, at: now()})); } catch {}
+ }
+ async function closeBrowserPort(port) {
+  if (!port) return;
+  try {
+   const r = await fetcher(`http://127.0.0.1:${port}/json/version`, {signal: AbortSignal.timeout(1500)});
+   if (!r.ok) return;
+   const info = await r.json().catch(() => null);
+   if (info?.webSocketDebuggerUrl) {
+    const c = new CDPClient(info.webSocketDebuggerUrl);
+    await c.connect(3000);
+    await c.send('Browser.close').catch(() => {});
+    c.close();
+   }
+  } catch {}
  }
 
  async function isPortAlive(port) {
@@ -218,10 +238,17 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
    return fixedPort;
   }
   if (isDefaultSlot && await isPortAlive(debugPort)) return debugPort;
-  const savedPort = readSavedPort(spec.portFile);
+  const savedMeta = readSavedPortMeta(spec.portFile);
+  const savedPort = savedMeta.port;
+  const expectedProxyKey = spec.account?.proxyUrl ? await ensureLocalProxyBridge(spec.account.proxyUrl).catch(() => '') : '';
   if (await isPortAlive(savedPort)) {
-   if (isDefaultSlot) debugPort = savedPort;
-   return savedPort;
+   if (!spec.account?.proxyUrl || (savedMeta.proxyKey && savedMeta.proxyKey === expectedProxyKey)) {
+    if (isDefaultSlot) debugPort = savedPort;
+    return savedPort;
+   }
+   log('warn', 'xhs', `小红书沙箱 [${spec.slot}] 代理地址已更新（旧：${savedMeta.proxyKey || '随机端口'} → 新：${expectedProxyKey}），正在自动重启沙箱浏览器...`);
+   await closeBrowserPort(savedPort);
+   await sleep(1000);
   }
   const exe = findXhsBrowser();
   if (!exe) throw Error('未在本机找到 Microsoft Edge 或 Chrome 浏览器，无法启动小红书执行器');
@@ -269,7 +296,7 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
    while (Date.now() < deadline) {
     if (await isPortAlive(p)) {
      if (isDefaultSlot) debugPort = p;
-     savePort(p, spec.portFile);
+     savePort(p, spec.portFile, localProxyUrl);
      return p;
     }
     await new Promise(r => setTimeout(r, 300));
