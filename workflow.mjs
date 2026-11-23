@@ -53,25 +53,34 @@ export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,publish
   const rank=s=>({'已核验成功':6,'执行器报告成功':5,'结果未知':4,'发送中':3,'待发送':2,'发送前失败':1,'已取消':0})[s]??0;
   return [...xs].sort((a,b)=>String(b.createdAt||'').localeCompare(String(a.createdAt||''))||(rank(b.status)-rank(a.status)))[0];
  }
+ function platOfLead(lead){
+  return lead?.platform==='douyin'?'douyin':'xhs';
+ }
+ function isPlatformCollecting(plat){
+  return all('collection').some(j=>j.status==='运行中'&&(plat==='douyin'?j.provider==='douyin':j.provider==='executor'));
+ }
+ function isPlatformVerifyBlocked(plat){
+  const verifyRe=/二次身份验证|账号保护|触发安全验证|滑块|验证码/;
+  const failed=all('execution').filter(x=>x.status==='发送前失败'&&!x.retriedAt&&verifyRe.test(String(x.error||''))&&(x.platform||platOfLead(get(x.leadId)))===plat);
+  if(!failed.length)return false;
+  const latestFailAt=failed.map(x=>String(x.finishedAt||x.createdAt||'')).sort().at(-1)||'';
+  const hasNewerSuccess=all('execution').some(x=>(x.platform||platOfLead(get(x.leadId)))===plat&&['已核验成功','执行器报告成功'].includes(x.status)&&String(x.finishedAt||x.createdAt||'')>latestFailAt);
+  return !hasNewerSuccess;
+ }
  function reconcile(){
   for(const job of all('workflow-job')){
    const x=latestExecution(job.taskId);if(!x)continue;
    const status=({'待发送':x.autoPublish?'等待自动发布':'待审核','发送中':'发送中','结果未知':'等待核验','执行器报告成功':'等待核验','已核验成功':'已触达','发送前失败':'发送前失败','已取消':'已取消'})[x.status];
    if(status&&status!==job.status&&!job.retryAllowed){
-    const isVerifyErr=x.status==='发送前失败'&&/二次身份验证|账号保护|验证码|滑块/.test(String(x.error||''));
-    const autoCount=Number(job.verifyAutoRetries||0);
-    if(isVerifyErr&&autoCount<2){
-     put('workflow-job',{...job,status:'等待重试',executionId:x.id,retryAllowed:true,verifyAutoRetries:autoCount+1,nextAttemptAt:new Date(Date.parse(now())+75000).toISOString(),error:x.error||'',updatedAt:now()});
-    }else{
-     put('workflow-job',{...job,status,executionId:x.id,error:['发送前失败','结果未知'].includes(x.status)?x.error||'':status==='已取消'?x.error||'':'',updatedAt:now()});
-    }
+    put('workflow-job',{...job,status,executionId:x.id,error:['发送前失败','结果未知'].includes(x.status)?x.error||'':status==='已取消'?x.error||'':'',updatedAt:now()});
    }
   }
  }
  async function publishPrepared(execution) {
-  const lead=get(execution.leadId),c=config();
+  const lead=get(execution.leadId),c=config(),plat=execution.platform||platOfLead(lead);
   if(!publish||!c.enabled||!isCommentReplyTarget(lead)||!eligible(lead,execution.campaignId))return false;
   if(!inActiveHours(c)||isPaceCooling(c))return false;
+  if(isPlatformCollecting(plat)||isPlatformVerifyBlocked(plat))return false;
   if((c.maxCommentsPerFeed||0)>0&&feedSentCount(execution.accountId,execution.feedId||lead?.feedId,execution.id)>=c.maxCommentsPerFeed)return false;
   if(isTeamFeedFull(execution.feedId||lead?.feedId))return false;
   const job=get('workflow:'+lead.userId);
@@ -102,6 +111,8 @@ export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,publish
    });
    for(const lead of candidates){
     if(!config().enabled)break;
+    const plat=platOfLead(lead);
+    if(isPlatformCollecting(plat)||isPlatformVerifyBlocked(plat))continue;
     const id='workflow:'+lead.userId,old=get(id);
     if(isBlocked(lead.userId)||get('customer:'+lead.userId)?.stage==='已流失'||['待审核','等待自动发布','已准备','已跳过','已触达','等待核验','发送中'].includes(old?.status))continue;
     if(['已取消','发送前失败'].includes(old?.status)&&!old?.retryAllowed)continue;
