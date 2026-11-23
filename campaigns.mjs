@@ -60,7 +60,8 @@ export function installCampaigns({all,get,put,now,collector,isBlocked=()=>false}
   const jobs=all('workflow-job').filter(w=>ids.has(w.leadId));
   const analysisJobs=all('analysis-job').filter(a=>ids.has(a.leadId));
   const activeFailedExecs=xs.filter(x=>x.status==='发送前失败'&&!x.retriedAt&&!xs.some(o=>o.id!==x.id&&o.taskId===x.taskId&&occupiedStatuses.includes(o.status)));
-  const blockingIssues=[j.error,...analysisJobs.filter(a=>['失败','配置暂停','日预算暂停'].includes(a.status)).map(a=>a.error),...jobs.filter(w=>w.error).map(w=>w.error),...xs.filter(x=>x.status==='结果未知').map(x=>x.error)].filter(Boolean);
+  const colErr=j.error==='已达到本次请求上限'?'':j.error;
+  const blockingIssues=[colErr,...analysisJobs.filter(a=>['失败','配置暂停','日预算暂停'].includes(a.status)).map(a=>a.error),...jobs.filter(w=>w.error).map(w=>w.error),...xs.filter(x=>x.status==='结果未知').map(x=>x.error)].filter(Boolean);
   const issues=[...blockingIssues,...activeFailedExecs.map(x=>x.error)].filter(Boolean);
   const historicalVerified=count('已核验成功',xs)-verified;
   const target=c?.targetCount||null;const unresolved=replies.filter(x=>['结果未知','执行器报告成功'].includes(x.status)&&x.verificationClosedAt).length;const verifying=unknown-unresolved;
@@ -129,7 +130,7 @@ export function installCampaigns({all,get,put,now,collector,isBlocked=()=>false}
   const old=config(b.id)||{id:'campaign:'+b.id,collectionId:b.id,targetCount:null,createdAt:now()};
   const row=put('campaign',{...old,paused:b.paused===true,updatedAt:now()});
   if(row.paused&&['运行中','排队中'].includes(j.status))await collector.route('/api/collect-stop',{id:j.id});
-  if(!row.paused&&['已停止','已中断','部分完成','失败'].includes(j.status)&&j.requests<j.maxRequests){
+  if(!row.paused&&['已停止','已中断','部分完成','失败'].includes(j.status)&&(j.requests<j.maxRequests||j.provider==='executor'||j.provider==='douyin')){
    if(b.resume===true){
     const r=await collector.route('/api/collect-resume',{id:j.id});
     return {...row,resumed:true,queued:!!r?.queued};

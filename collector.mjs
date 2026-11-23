@@ -176,6 +176,11 @@ export function installCollector({all,get,put,aiRoute,enqueueAnalysis,now,fetche
    if (get(job.id)?.cancelRequested) {
     job.nextResumeAt=null;
     job.status = '已停止';
+   } else if (error?.message === '已达到本次请求上限' && (job.notes > 0 || job.added > 0)) {
+    job.status = job.aiErrors ? '完成 · AI 部分失败' : '已完成';
+    job.error = '';
+    job.nextResumeAt = null;
+    job.resumeFailures = 0;
    } else {
     job.status = job.added ? '部分完成' : '失败';
     job.error = error.message;
@@ -213,7 +218,18 @@ export function installCollector({all,get,put,aiRoute,enqueueAnalysis,now,fetche
     if(!Number.isFinite(minDelaySec)||minDelaySec<0||minDelaySec>60||!Number.isFinite(maxDelaySec)||maxDelaySec<minDelaySec||maxDelaySec>120)throw Error('采集停顿间隔需为 0–120 秒，且上限不小于下限');
     return put('config',{id:'collector-config',provider,minDelaySec:Math.round(minDelaySec),maxDelaySec:Math.round(maxDelaySec)});
    }
-   if(url==='/api/collect-extend'){const j=get(b.id);if(!j||!['已完成','完成 · AI 部分失败'].includes(j.status))throw Error('采集尚未完成');if(j.sourceExhausted)throw Error('该来源已无更多新结果可补采');if(j.requests>=j.maxRequests||j.pages>=3)throw Error('补采达到预算或页数上限');put('collection',{...j,pages:j.pages+1,maxNotes:Math.min(100,j.maxNotes+10),status:'已中断'});return this.route('/api/collect-resume',{id:j.id});}
+   if(url==='/api/collect-extend'){
+    const j=get(b.id);
+    if(!j||!['已完成','完成 · AI 部分失败','部分完成'].includes(j.status))throw Error('采集尚未完成');
+    if(j.sourceExhausted)throw Error('该来源已无更多新结果可补采');
+    const isFreeLocal=j.provider==='executor'||j.provider==='douyin';
+    if(!isFreeLocal&&(j.requests>=j.maxRequests||j.pages>=3))throw Error('补采达到预算或页数上限');
+    if(isFreeLocal&&j.pages>=6)throw Error('补采已达最大翻页上限');
+    const nextMaxReq=isFreeLocal?Math.min(200,Math.max(j.maxRequests||20,j.requests+20)):j.maxRequests;
+    const nextMaxAi=isFreeLocal?Math.min(200,Math.max(j.maxAI||30,(j.aiQueued||0)+40)):j.maxAI;
+    put('collection',{...j,pages:j.pages+1,maxNotes:Math.min(100,j.maxNotes+10),maxRequests:nextMaxReq,maxAI:nextMaxAi,error:'',status:'已中断'});
+    return this.route('/api/collect-resume',{id:j.id});
+   }
    if(url==='/api/collect-resume'){
     const j=get(b.id),useExec=j?.provider==='executor',useDy=j?.provider==='douyin',key=config().apiKey;
     if(j?.status==='运行中')return {id:j.id,alreadyRunning:true};
@@ -221,15 +237,22 @@ export function installCollector({all,get,put,aiRoute,enqueueAnalysis,now,fetche
     if(useExec&&!executorSource)throw Error('本机执行器采集未启用');
     if(useDy&&!douyinSource)throw Error('抖音本机 Edge 采集未启用');
     if(!j||!['已中断','部分完成','失败','已停止','排队中'].includes(j.status))throw Error('该采集不能恢复');
-    if(j.requests>=j.maxRequests)throw Error('本轮请求预算已耗尽，请建立新计划');
-    const commentersOnly=j.commentersOnly===true||!!get('campaign:'+j.id);
-    if(isPlatformBusy(j.provider)){
-     put('collection',{...j,commentersOnly,includeAuthors:!commentersOnly&&j.includeAuthors,status:'排队中',cancelRequested:false,error:'',finishedAt:null,nextResumeAt:null});
-     return {id:j.id,queued:true};
+    if(j.requests>=j.maxRequests){
+     if(useExec||useDy){
+      put('collection',{...j,maxRequests:Math.min(200,j.requests+20),maxNotes:Math.min(100,Math.max(j.maxNotes||15,(j.notes||0)+10)),maxAI:Math.min(200,Math.max(j.maxAI||30,(j.aiQueued||0)+40)),error:''});
+     }else{
+      throw Error('本轮请求预算已耗尽，请建立新计划');
+     }
     }
-    const resumed=put('collection',{...j,commentersOnly,includeAuthors:!commentersOnly&&j.includeAuthors,status:'运行中',cancelRequested:false,error:'',finishedAt:null,nextResumeAt:null,resumeFailures:b.automatic?(j.resumeFailures||0):0});
+    const fresh=get(b.id);
+    const commentersOnly=fresh.commentersOnly===true||!!get('campaign:'+fresh.id);
+    if(isPlatformBusy(fresh.provider)){
+     put('collection',{...fresh,commentersOnly,includeAuthors:!commentersOnly&&fresh.includeAuthors,status:'排队中',cancelRequested:false,error:'',finishedAt:null,nextResumeAt:null});
+     return {id:fresh.id,queued:true};
+    }
+    const resumed=put('collection',{...fresh,commentersOnly,includeAuthors:!commentersOnly&&fresh.includeAuthors,status:'运行中',cancelRequested:false,error:'',finishedAt:null,nextResumeAt:null,resumeFailures:b.automatic?(fresh.resumeFailures||0):0});
     setImmediate(()=>run(resumed,key));
-    return {id:j.id};
+    return {id:fresh.id};
    }
    if(url==='/api/collect-stop'){
     const j=get(b.id);
