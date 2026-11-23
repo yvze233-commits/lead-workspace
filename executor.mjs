@@ -245,6 +245,7 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
    const task=get(b.taskId),lead=task&&get(task.leadId);if(!lead||!task.accountId)throw Error('任务或线索不存在');if((isBlocked(lead.userId)||['已拒绝','已成交'].includes(lead.status)))throw Error('该线索已停止触达');
    checkLead(lead);
    const version=evidenceVersion(lead);if(b.evidenceVersion&&b.evidenceVersion!==version)throw Error('生成期间客户信息发生变化，请重新生成评论');
+   for(const rx of all('execution').filter(x=>x.taskId===task.id&&x.releasePending))await release(rx);
    if(all('execution').some(x=>x.taskId===task.id&&x.releasePending))throw Error('总部占用正在释放，请稍后重新准备');
    const content=String(b.content||'').trim();if(!content||content.length>1000)throw Error('评论需为1至1000字');
    const profile=commentProfile(get('workflow-config'),task.accountId);

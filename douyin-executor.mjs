@@ -106,8 +106,21 @@ export function parseDouyinJsonChunks(rawText) {
  return list;
 }
 
+// 根据搜索词校验视频相关性，过滤抖音综合搜索混入的热门游戏/娱乐榜单无关视频
+export function isDouyinVideoRelevant(item, keyword = '') {
+ const kw = String(keyword || '').trim();
+ if (!kw) return true;
+ const text = `${item?.note_card?.display_title || ''} ${item?.note_card?.desc || ''} ${item?.note_card?.user?.nickname || ''}`;
+ if (!text.trim()) return false;
+ const isKoKw = /韩语|韩文|四十音|TOPIK|延世|首尔|赴韩|韩国/i.test(kw);
+ const isJaKw = /日语|五十音|JLPT|EJU|\bN[1-5]\b|赴日|日本/i.test(kw);
+ if (isKoKw) return /韩语|韩文|韩国|四十音|收音|TOPIK|延世|首尔|小语种|外语|语言|留学/i.test(text);
+ if (isJaKw) return /日语|日本|五十音|JLPT|EJU|\bN[1-5]\b|假名|小语种|外语|语言|留学/i.test(text);
+ return true;
+}
+
 // 标准化抖音搜索接口响应为 collector 通用笔记结构
-export function normalizeDouyinSearchPayload(payload) {
+export function normalizeDouyinSearchPayload(payload, keyword = '') {
  const raw = payload?.data || payload?.aweme_list || [];
  const items = [];
  const seen = new Set();
@@ -138,11 +151,22 @@ export function normalizeDouyinSearchPayload(payload) {
   });
  };
  if (Array.isArray(raw)) {
+  const directItems = [];
   for (const row of raw) {
-   if (row?.aweme_info) pushAweme(row.aweme_info);
-   else if (row?.aweme_list && Array.isArray(row.aweme_list)) row.aweme_list.forEach(pushAweme);
-   else pushAweme(row);
+   if (row?.aweme_info) directItems.push(row.aweme_info);
+   else if (row?.aweme_id || row?.desc) directItems.push(row);
   }
+  if (directItems.length) {
+   directItems.forEach(pushAweme);
+  } else {
+   for (const row of raw) {
+    if (row?.aweme_list && Array.isArray(row.aweme_list)) row.aweme_list.forEach(pushAweme);
+   }
+  }
+ }
+ if (keyword) {
+  const relevant = items.filter(it => isDouyinVideoRelevant(it, keyword));
+  if (relevant.length) return relevant;
  }
  return items;
 }
@@ -523,7 +547,7 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
    for (const rawText of evalRes?.result?.value || []) {
     for (const parsed of parseDouyinJsonChunks(rawText)) {
      if (parsed?.has_more === 1 || parsed?.has_more === true) hasMore = true;
-     for (const item of normalizeDouyinSearchPayload(parsed)) {
+     for (const item of normalizeDouyinSearchPayload(parsed, keyword)) {
       if (!item?.id || seenIds.has(item.id)) continue;
       seenIds.add(item.id);
       captured.push(item);

@@ -396,8 +396,8 @@ async function route(method,url,b,{automatic:automaticComment=false,commentAccou
  if(method==='POST'&&url==='/api/schedules/save')return schedules.save(b);
  if(method==='POST'&&url==='/api/workflow/config')return workflow.configure(b);
  if(method==='POST'&&url==='/api/workflow/run'){await workflow.tick();return {ok:true};}
- if(method==='POST'&&url==='/api/workflow/retry')return workflow.retry(b.id);
- if(method==='POST'&&url==='/api/workflow/retry-failed'){const r=workflow.retryFailed(b||{});await workflow.tick();return r;}
+ if(method==='POST'&&url==='/api/workflow/retry'){await executor.maintain().catch(()=>{});return workflow.retry(b.id);}
+ if(method==='POST'&&url==='/api/workflow/retry-failed'){await executor.maintain().catch(()=>{});const r=workflow.retryFailed(b||{});await workflow.tick();return r;}
  if(method==='POST'&&url==='/api/automation/config')return automation.configure(b);
  if(method==='POST'&&url==='/api/automation/run'){const r=await automation.tick(true);await notifier.tick().catch(()=>{});return r;}
  if(method==='POST'&&url==='/api/notifications/config')return notifier.configure(b);

@@ -269,20 +269,20 @@ export const hub=http.createServer(async(req,res)=>{
     const commentKey=typeof body.commentId==='string'&&body.commentId.trim()&&body.commentId.length<=200?'comment:'+body.commentId.trim():'';
     const keys=commentKey?[body.userId,commentKey]:[body.userId];
     res.setHeader('Content-Type','application/json');
+    if(body.action==='release-customer'){
+     for(const k of keys){
+      const old=db.prepare('SELECT * FROM customer_owners WHERE userId=?').get(k);
+      if(old&&old.deviceId===body.deviceId&&(old.operationId===body.operationId||old.state!=='attempted'))db.prepare('DELETE FROM customer_owners WHERE userId=?').run(k);
+     }
+     return res.end(JSON.stringify({allowed:true}));
+    }
     for(const k of keys){
      const old=db.prepare('SELECT * FROM customer_owners WHERE userId=?').get(k);
      const own=old&&old.deviceId===body.deviceId&&old.operationId===body.operationId;
      if(old&&(!own||old.state==='attempted')){res.writeHead(409);return res.end(JSON.stringify({allowed:false,error:old.state==='attempted'?'总部已有该客户或该条评论的触达记录，已阻止重复评论':'客户或该条评论已由团队其他任务领取，请勿重复触达'}));}
     }
-    if(body.action==='release-customer'){
-     for(const k of keys){
-      const old=db.prepare('SELECT * FROM customer_owners WHERE userId=?').get(k);
-      if(old&&old.deviceId===body.deviceId&&old.operationId===body.operationId)db.prepare("DELETE FROM customer_owners WHERE userId=? AND state IN ('reserved','coordinating')").run(k);
-     }
-    }else{
-     const at=new Date().toISOString(),st=body.action==='begin-contact'?(body.stage==='coordinating'?'coordinating':'attempted'):'reserved';
-     for(const k of keys)db.prepare('INSERT OR REPLACE INTO customer_owners VALUES(?,?,?,?,?,?)').run(k,body.deviceId,body.operationId,String(body.accountId||''),st,at);
-    }
+    const at=new Date().toISOString(),st=body.action==='begin-contact'?(body.stage==='coordinating'?'coordinating':'attempted'):'reserved';
+    for(const k of keys)db.prepare('INSERT OR REPLACE INTO customer_owners VALUES(?,?,?,?,?,?)').run(k,body.deviceId,body.operationId,String(body.accountId||''),st,at);
     return res.end(JSON.stringify({allowed:true}));
    }
    if(!body.id||!Number.isSafeInteger(body.revision)||body.revision<1||(body.mode!=='delta'&&(!body.data||!['events','accounts','executions','collections','calls','customers'].every(k=>Array.isArray(body.data[k])))))throw Error('上报格式无效');
