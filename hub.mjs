@@ -26,6 +26,49 @@ function rememberContacts(deviceId,data){
  }
 }
 db.exec('CREATE TABLE IF NOT EXISTS shared_config(id TEXT PRIMARY KEY,body TEXT NOT NULL)');
+db.exec('CREATE TABLE IF NOT EXISTS shared_hot_posts(feedId TEXT PRIMARY KEY,platform TEXT NOT NULL,xsecToken TEXT,title TEXT,language TEXT,submittedBy TEXT,maxTeamComments INTEGER,updatedAt TEXT NOT NULL)');
+function detectLang(text){
+ const s=String(text||'');
+ const ko=/韩语|韩文|四十音|收音|TOPIK|延世|首尔大|赴韩/i.test(s);
+ const ja=/日语|五十音|JLPT|EJU|赴日|考研日语|\bN[1-5]\b/i.test(s);
+ if(ko&&!ja)return 'ko';
+ if(ja&&!ko)return 'ja';
+ return 'all';
+}
+function upsertSharedHotPost(p={}){
+ const feedId=String(p.feedId||'').trim().slice(0,120);
+ if(!feedId)return null;
+ const old=db.prepare('SELECT * FROM shared_hot_posts WHERE feedId=?').get(feedId);
+ const platform=p.platform==='douyin'?'douyin':(old?.platform||'xhs');
+ const xsecToken=String(p.xsecToken||'').trim()||old?.xsecToken||'';
+ const title=String(p.title||'').trim().slice(0,120)||old?.title||feedId;
+ const reqLang=['ja','ko','all'].includes(p.language)?p.language:'';
+ const language=reqLang||(old?.language&&old.language!=='all'?old.language:detectLang(title));
+ const submittedBy=old?.submittedBy||String(p.submittedBy||p.deviceName||'团队成员').trim().slice(0,60);
+ const maxRaw=p.maxTeamComments!==undefined&&p.maxTeamComments!==''?Number(p.maxTeamComments):(old?.maxTeamComments??6);
+ const maxTeamComments=Number.isInteger(maxRaw)&&maxRaw>=0&&maxRaw<=50?maxRaw:6;
+ const updatedAt=new Date().toISOString();
+ db.prepare('INSERT OR REPLACE INTO shared_hot_posts VALUES(?,?,?,?,?,?,?,?)').run(feedId,platform,xsecToken,title,language,submittedBy,maxTeamComments,updatedAt);
+ return {feedId,platform,xsecToken,title,language,submittedBy,maxTeamComments,updatedAt};
+}
+function listSharedHotPosts(){
+ const counts=new Map();
+ for(const r of db.prepare('SELECT body FROM devices').all()){
+  try{
+   const execs=JSON.parse(r.body)?.data?.executions||[];
+   for(const x of execs){
+    const fid=String(x?.target?.feedId||x?.feedId||'');
+    if(!fid||x.sendPhase==='preflight'||x.sendPhase==='coordinating')continue;
+    if(!['发送中','结果未知','执行器报告成功','已核验成功'].includes(x.status))continue;
+    counts.set(fid,(counts.get(fid)||0)+1);
+   }
+  }catch{}
+ }
+ return db.prepare('SELECT * FROM shared_hot_posts ORDER BY updatedAt DESC LIMIT 200').all().map(r=>({
+  ...r,
+  teamCommentCount:counts.get(r.feedId)||0
+ }));
+}
 function readSharedConfig(){
  const r=db.prepare("SELECT body FROM shared_config WHERE id='global'").get();
  const c=r?JSON.parse(r.body):{};
@@ -55,7 +98,8 @@ function buildTeamRoster(excludeDeviceId=''){
   accounts:[...accMap.values()],
   contactedUserIds:owners.filter(k=>!k.startsWith('comment:')),
   contactedCommentIds:owners.filter(k=>k.startsWith('comment:')).map(k=>k.slice(8)),
-  sharedConfig:readSharedConfig()
+  sharedConfig:readSharedConfig(),
+  sharedHotPosts:listSharedHotPosts()
  };
 }
 for(const r of db.prepare('SELECT id,body FROM devices').all())rememberContacts(r.id,JSON.parse(r.body).data);
@@ -139,6 +183,18 @@ export const hub=http.createServer(async(req,res)=>{
    if(!token){res.writeHead(500,{'Content-Type':'application/json'});return res.end(JSON.stringify({error:'主控机尚未初始化同步凭证'}));}
    res.writeHead(200,{'Content-Type':'application/json'});
    return res.end(JSON.stringify({ok:true,hubId,token,deviceName:String(body.deviceName||'运营分机')}));
+  }
+  if(req.method==='POST'&&url.pathname==='/api/hot-posts/share'){
+   const body=await readBody(req,512000);
+   const devId=String(body.deviceId||'');
+   if((!devId||!authorized(req,devId))&&!adminAllowed(req,url)){res.writeHead(401);return res.end();}
+   const list=Array.isArray(body.posts)?body.posts:(body.post?[body.post]:[body]);
+   let saved=0;
+   for(const item of list.slice(0,50)){
+    if(upsertSharedHotPost({...item,submittedBy:item.submittedBy||body.deviceName||'团队成员'}))saved++;
+   }
+   res.setHeader('Content-Type','application/json');
+   return res.end(JSON.stringify({ok:true,saved,teamRoster:buildTeamRoster(devId)}));
   }
   if(req.method==='POST'&&url.pathname==='/api/logs'){
    const body=await readBody(req,8e6);

@@ -1,5 +1,6 @@
 import {evidenceVersion,hasCourseIntent,isCommentReplyTarget,leadPriorityScore} from './contact-policy.mjs';
 import {commentProfile,experienceMaxLength} from './comment-style.mjs';
+import {getTeamRoster} from './whitelist.mjs';
 import {randomUUID} from 'node:crypto';
 export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,publish,canPrepare=()=>true,eligible=()=>true,selectCampaign=()=>undefined}) {
  let running=false;
@@ -12,6 +13,11 @@ export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,publish
  const feedSentCount=(accountId,feedId,excludeExecutionId='')=>{
   if(!accountId||!feedId)return 0;
   return all('execution').filter(x=>x.id!==excludeExecutionId&&x.accountId===accountId&&x.feedId===feedId&&['发送中','结果未知','执行器报告成功','已核验成功'].includes(x.status)).length;
+ };
+ const isTeamFeedFull=feedId=>{
+  if(!feedId)return false;
+  const sp=(getTeamRoster(get).sharedHotPosts||[]).find(p=>p.feedId===feedId);
+  return Boolean(sp&&sp.maxTeamComments>0&&Number(sp.teamCommentCount||0)>=sp.maxTeamComments);
  };
  const day=t=>new Date(t).toLocaleDateString('en-CA',{timeZone:'Asia/Shanghai'});
  const bjHour=t=>Number(new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Shanghai',hour:'2-digit',hour12:false}).format(new Date(t)))%24;
@@ -59,6 +65,7 @@ export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,publish
   if(!publish||!c.enabled||!isCommentReplyTarget(lead)||!eligible(lead,execution.campaignId))return false;
   if(!inActiveHours(c)||isPaceCooling(c))return false;
   if((c.maxCommentsPerFeed||0)>0&&feedSentCount(execution.accountId,execution.feedId||lead?.feedId,execution.id)>=c.maxCommentsPerFeed)return false;
+  if(isTeamFeedFull(execution.feedId||lead?.feedId))return false;
   const job=get('workflow:'+lead.userId);
   if(Date.parse(execution.nextSendAt)>Date.parse(now())||Date.parse(job?.nextAttemptAt)>Date.parse(now()))return false;
   try{
@@ -97,6 +104,7 @@ export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,publish
     const perFeedLimit=config().maxCommentsPerFeed||0;
     const resolvedAccId=resolveAccountId(lead);
     if(perFeedLimit>0&&lead.feedId&&resolvedAccId&&feedTouchCount(resolvedAccId,lead.feedId)>=perFeedLimit)continue;
+    if(isTeamFeedFull(lead.feedId))continue;
     const save=fields=>put('workflow-job',{...get(id),id,leadId:lead.id,userId:lead.userId,updatedAt:now(),...fields});
     try{
      let task=all('task').find(t=>t.userId===lead.userId&&!['已取消','已完成'].includes(t.status));

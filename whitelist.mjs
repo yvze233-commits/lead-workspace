@@ -41,6 +41,7 @@ export function getTeamRoster(get) {
   contactedUserIds: Array.isArray(r.contactedUserIds) ? r.contactedUserIds : [],
   contactedCommentIds: Array.isArray(r.contactedCommentIds) ? r.contactedCommentIds : [],
   sharedConfig: r.sharedConfig && typeof r.sharedConfig === 'object' ? r.sharedConfig : {},
+  sharedHotPosts: Array.isArray(r.sharedHotPosts) ? r.sharedHotPosts : [],
   rosterGeneratedAt: r.rosterGeneratedAt || '',
   updatedAt: r.updatedAt || ''
  };
@@ -149,12 +150,14 @@ export function mergeTeamRoster({get, put, now}, remoteRoster) {
   ? [...new Set((remoteRoster.contactedCommentIds || []).map(String).filter(Boolean))].slice(-5000)
   : [...new Set([...old.contactedCommentIds, ...(remoteRoster.contactedCommentIds || [])].map(String).filter(Boolean))].slice(-5000);
  const sharedConfig = remoteRoster.sharedConfig && typeof remoteRoster.sharedConfig === 'object' ? remoteRoster.sharedConfig : old.sharedConfig || {};
+ const sharedHotPosts = Array.isArray(remoteRoster.sharedHotPosts) ? remoteRoster.sharedHotPosts.slice(0, 200) : (old.sharedHotPosts || []);
  put('config', {
   id: 'team-sync-roster',
   accounts: [...accMap.values()].slice(-500),
   contactedUserIds,
   contactedCommentIds,
   sharedConfig,
+  sharedHotPosts,
   rosterGeneratedAt: Number.isFinite(incomingAt) ? new Date(incomingAt).toISOString() : (old.rosterGeneratedAt || now()),
   updatedAt: now()
  });

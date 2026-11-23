@@ -23,7 +23,7 @@ import {capabilities,validatePlan} from './collection-plan.mjs';
 import {installCollector} from './collector.mjs';
 import {installNotifier} from './notifier.mjs';
 import {installHotPosts} from './hot-posts.mjs';
-import {getWhitelistConfig,getTeamRoster,parseWhitelistInput,isWhitelistedUser} from './whitelist.mjs';
+import {getWhitelistConfig,getTeamRoster,parseWhitelistInput,isWhitelistedUser,mergeTeamRoster} from './whitelist.mjs';
 import {createHubBridge,detectLanIps} from './hub-bridge.mjs';
 import {createLanDiscovery} from './lan-discovery.mjs';
 import {createLogger} from './logger.mjs';
@@ -170,7 +170,26 @@ if(process.env.NODE_ENV!=='test'){
 }
 const feedback=installFeedback({all,get,put,now});
 const notifier=installNotifier({all,get,put,now,log:logger.log});
-const hotPosts=installHotPosts({all,get,put,now,enqueueAnalysis:(id,options)=>analysisQueue.enqueue(id,{...options,automatic:true}),executorSource:{feedDetail:executor.feedDetail},douyinSource:{videoComments:douyin.videoComments},log:logger.log});
+async function shareHotPostToHub(post){
+ if(!post?.feedId||process.env.NODE_ENV==='test')return;
+ const rc=get('reporting-config')||{};
+ let shareUrl='',headers={'Content-Type':'application/json'};
+ if(rc.enabled&&rc.url&&rc.token){
+  shareUrl=String(rc.url).replace(/\/api\/ingest\/?$/,'/api/hot-posts/share');
+  headers.Authorization='Bearer '+rc.token;
+ }else if(hubBridge.isMaster()){
+  shareUrl=`http://127.0.0.1:${Number(process.env.HUB_PORT||8780)}/api/hot-posts/share`;
+ }
+ if(!shareUrl)return;
+ try{
+  const r=await fetch(shareUrl,{method:'POST',headers,body:JSON.stringify({deviceId:rc.deviceId||'',deviceName:rc.deviceName||os.hostname(),post}),signal:AbortSignal.timeout(8000)});
+  if(r.ok){
+   const data=await r.json().catch(()=>({}));
+   if(data.teamRoster)mergeTeamRoster({get,put,now},data.teamRoster);
+  }
+ }catch(e){logger.warn('hot-posts','热帖同步至团队共享池失败：'+e.message);}
+}
+const hotPosts=installHotPosts({all,get,put,now,enqueueAnalysis:(id,options)=>analysisQueue.enqueue(id,{...options,automatic:true}),executorSource:{feedDetail:executor.feedDetail},douyinSource:{videoComments:douyin.videoComments},onShare:shareHotPostToHub,log:logger.log});
 if(process.env.NODE_ENV!=='test'){
  setInterval(()=>{feedback.sync();notifier.tick().catch(()=>{});},10000).unref();
  setInterval(()=>hotPosts.poll().catch(e=>logger.warn('hot-posts','热帖定时巡检失败：'+e.message)),60000).unref();

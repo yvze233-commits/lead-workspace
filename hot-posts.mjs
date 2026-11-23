@@ -5,8 +5,17 @@
 //  3. 定时或一键只刷这些高转化热帖的最新评论，发现新买方立即入队分析并抢首评，不浪费搜索请求额度。
 import {randomUUID} from 'node:crypto';
 import {hasCourseIntent, isLowValueComment} from './contact-policy.mjs';
-import {isTeamAccount, findTeamReplyInSubComments, collisionReason} from './whitelist.mjs';
+import {isTeamAccount, findTeamReplyInSubComments, collisionReason, getTeamRoster} from './whitelist.mjs';
 import {sourceTime} from './source-time.mjs';
+
+export function detectPostLanguage(text) {
+ const s = String(text || '');
+ const ko = /韩语|韩文|四十音|收音|TOPIK|延世|首尔大|赴韩/i.test(s);
+ const ja = /日语|五十音|JLPT|EJU|赴日|考研日语|\bN[1-5]\b/i.test(s);
+ if (ko && !ja) return 'ko';
+ if (ja && !ko) return 'ja';
+ return 'all';
+}
 
 export function parsePostInput(rawInput, explicitToken = '') {
  const s = String(rawInput || '').trim();
@@ -32,7 +41,7 @@ export function parsePostInput(rawInput, explicitToken = '') {
  return {platform: 'xhs', feedId: s, xsecToken: String(explicitToken || '').trim()};
 }
 
-export function installHotPosts({all, get, put, now, enqueueAnalysis, executorSource = null, douyinSource = null, log = () => {}}) {
+export function installHotPosts({all, get, put, now, enqueueAnalysis, executorSource = null, douyinSource = null, onShare = null, log = () => {}}) {
  let polling = false;
  const config = () => {
   const c = get('hot-posts-config') || {};
@@ -41,7 +50,8 @@ export function installHotPosts({all, get, put, now, enqueueAnalysis, executorSo
    enabled: c.enabled ?? true,
    intervalMinutes: c.intervalMinutes ?? 30,
    maxPostsPerRun: c.maxPostsPerRun ?? 3,
-   minBuyers: c.minBuyers ?? 1
+   minBuyers: c.minBuyers ?? 1,
+   languageFilter: ['ja', 'ko', 'all'].includes(c.languageFilter) ? c.languageFilter : 'all'
   };
  };
 
@@ -89,6 +99,9 @@ export function installHotPosts({all, get, put, now, enqueueAnalysis, executorSo
    if (feedId) replyCountByFeed.set(feedId, (replyCountByFeed.get(feedId) || 0) + 1);
   }
 
+  const sharedList = getTeamRoster(get).sharedHotPosts || [];
+  const sharedMap = new Map(sharedList.filter(p => p?.feedId).map(p => [String(p.feedId), p]));
+
   for (const [feedId, saved] of savedMap) {
    if (!agg.has(feedId)) {
     agg.set(feedId, {
@@ -106,35 +119,70 @@ export function installHotPosts({all, get, put, now, enqueueAnalysis, executorSo
     });
    }
   }
+  for (const [feedId, sp] of sharedMap) {
+   if (!agg.has(feedId)) {
+    agg.set(feedId, {
+     feedId,
+     platform: sp.platform === 'douyin' ? 'douyin' : 'xhs',
+     xsecToken: sp.xsecToken || '',
+     noteAuthorId: '',
+     title: sp.title || feedId,
+     keyword: '团队共享热帖',
+     goal: '',
+     exclude: '',
+     totalComments: 0,
+     buyers: new Set(),
+     lastLeadAt: sp.updatedAt || ''
+    });
+   }
+  }
 
   const out = [];
   for (const [feedId, row] of agg) {
    const saved = savedMap.get(feedId) || {};
+   const sharedPost = sharedMap.get(feedId) || null;
    const buyerCount = row.buyers.size;
    const replyCount = replyCountByFeed.get(feedId) || 0;
    const verifiedCount = verifiedByFeed.get(feedId) || 0;
    const pinned = saved.pinned === true;
    const muted = saved.muted === true;
-   if (!pinned && buyerCount < cfg.minBuyers && replyCount < 1) continue;
-   const isDy = (saved.platform || row.platform) === 'douyin';
-   const xsecToken = saved.xsecToken || row.xsecToken || '';
+   const shared = Boolean(sharedPost);
+   if (!pinned && !shared && buyerCount < cfg.minBuyers && replyCount < 1) continue;
+   const isDy = (saved.platform || sharedPost?.platform || row.platform) === 'douyin';
+   // 小红书 xsec_token 团队接力保鲜：本机或共享池谁更新鲜优先用谁
+   const xsecToken = (sharedPost?.updatedAt && (!saved.updatedAt || sharedPost.updatedAt > saved.updatedAt) && sharedPost.xsecToken)
+    ? sharedPost.xsecToken
+    : (saved.xsecToken || sharedPost?.xsecToken || row.xsecToken || '');
+   const title = saved.title || sharedPost?.title || row.title || feedId;
+   const language = (['ja', 'ko'].includes(saved.language) && saved.language)
+    || (['ja', 'ko'].includes(sharedPost?.language) && sharedPost.language)
+    || detectPostLanguage(title + ' ' + (row.keyword || ''));
+   const maxTeamComments = sharedPost?.maxTeamComments ?? saved.maxTeamComments ?? 6;
+   const teamCommentCount = Math.max(Number(sharedPost?.teamCommentCount || 0), verifiedCount);
+   const teamFull = maxTeamComments > 0 && teamCommentCount >= maxTeamComments;
    const url = isDy
     ? `https://www.douyin.com/video/${encodeURIComponent(feedId)}`
     : `https://www.xiaohongshu.com/explore/${encodeURIComponent(feedId)}${xsecToken ? '?xsec_token=' + encodeURIComponent(xsecToken) : ''}`;
-   const score = (pinned ? 1000 : 0) + replyCount * 250 + buyerCount * 100 + verifiedCount * 30;
+   const score = (pinned ? 1000 : 0) + (shared ? 400 : 0) + replyCount * 250 + buyerCount * 100 + verifiedCount * 30 - (teamFull ? 800 : 0);
    out.push({
     id: 'hot-post:' + feedId,
     feedId,
     platform: isDy ? 'douyin' : 'xhs',
     xsecToken,
     noteAuthorId: saved.noteAuthorId || row.noteAuthorId || '',
-    title: saved.title || row.title || feedId,
-    keyword: saved.keyword || row.keyword || '热帖蹲守',
+    title,
+    language,
+    keyword: saved.keyword || row.keyword || (shared ? '团队共享热帖' : '热帖蹲守'),
     goal: saved.goal || row.goal || '',
     exclude: saved.exclude || row.exclude || '',
     url,
     pinned,
     muted,
+    shared,
+    submittedBy: sharedPost?.submittedBy || saved.submittedBy || '',
+    maxTeamComments,
+    teamCommentCount,
+    teamFull,
     totalComments: row.totalComments,
     buyerCount,
     verifiedCount,
@@ -232,19 +280,23 @@ export function installHotPosts({all, get, put, now, enqueueAnalysis, executorSo
   }
 
   const saved = get('hot-post:' + post.feedId) || {id: 'hot-post:' + post.feedId, feedId: post.feedId, createdAt: now()};
-  put('hot-post', {
+  const staggerMs = process.env.NODE_ENV === 'test' ? 0 : Math.floor(Math.random() * 180000);
+  const updated = put('hot-post', {
    ...saved,
    platform: isDy ? 'douyin' : 'xhs',
    xsecToken: post.xsecToken || saved.xsecToken || '',
    noteAuthorId: noteAuthorId || saved.noteAuthorId || '',
    title,
+   language: saved.language || post.language || detectPostLanguage(title),
+   maxTeamComments: saved.maxTeamComments ?? post.maxTeamComments ?? 6,
    keyword: post.keyword || saved.keyword || '热帖蹲守',
    lastPolledAt: now(),
-   nextPollAt: new Date(Date.parse(now()) + config().intervalMinutes * 60000).toISOString(),
+   nextPollAt: new Date(Date.parse(now()) + config().intervalMinutes * 60000 + staggerMs).toISOString(),
    lastNewLeads: added,
    totalNewLeads: (saved.totalNewLeads || 0) + added,
    lastError: ''
   });
+  if (added > 0 && onShare) Promise.resolve(onShare(updated)).catch(() => {});
   if (added > 0) log('info', 'hot-posts', `高转化热帖「${title.slice(0, 24)}」刷出 ${added} 条新评论`, {feedId: post.feedId, added});
   return {feedId: post.feedId, added};
  }
@@ -256,10 +308,11 @@ export function installHotPosts({all, get, put, now, enqueueAnalysis, executorSo
   polling = true;
   let checked = 0, added = 0, errors = 0;
   try {
+   const matchesLang = p => cfg.languageFilter === 'all' || p.language === 'all' || p.language === cfg.languageFilter;
    const allPosts = listPosts().filter(p => !p.muted && (p.platform === 'douyin' || p.xsecToken));
    const targets = feedId
     ? allPosts.filter(p => p.feedId === feedId)
-    : allPosts.filter(p => force || !p.nextPollAt || Date.parse(p.nextPollAt) <= Date.parse(now())).slice(0, cfg.maxPostsPerRun);
+    : allPosts.filter(p => !p.teamFull && matchesLang(p) && (force || !p.nextPollAt || Date.parse(p.nextPollAt) <= Date.parse(now()))).slice(0, cfg.maxPostsPerRun);
    for (const post of targets) {
     checked++;
     try {
@@ -289,19 +342,27 @@ export function installHotPosts({all, get, put, now, enqueueAnalysis, executorSo
  function pin(b = {}) {
   const parsed = parsePostInput(b.url || b.feedId, b.xsecToken);
   const old = get('hot-post:' + parsed.feedId) || {};
-  return put('hot-post', {
+  const title = String(b.title || old.title || parsed.feedId).trim().slice(0, 120);
+  const language = ['ja', 'ko', 'all'].includes(b.language) ? b.language : (old.language || detectPostLanguage(title));
+  const rawMax = b.maxTeamComments !== undefined && b.maxTeamComments !== '' ? Number(b.maxTeamComments) : (old.maxTeamComments ?? 6);
+  const maxTeamComments = Number.isInteger(rawMax) && rawMax >= 0 && rawMax <= 50 ? rawMax : 6;
+  const saved = put('hot-post', {
    ...old,
    id: 'hot-post:' + parsed.feedId,
    feedId: parsed.feedId,
    platform: parsed.platform,
    xsecToken: parsed.xsecToken || old.xsecToken || '',
-   title: String(b.title || old.title || parsed.feedId).trim().slice(0, 120),
+   title,
+   language,
+   maxTeamComments,
    keyword: String(b.keyword || old.keyword || '手动蹲守热帖').trim().slice(0, 60),
    pinned: true,
    muted: false,
    createdAt: old.createdAt || now(),
    updatedAt: now()
   });
+  if (onShare) Promise.resolve(onShare(saved)).catch(() => {});
+  return saved;
  }
 
  function toggle(b = {}) {
@@ -320,6 +381,7 @@ export function installHotPosts({all, get, put, now, enqueueAnalysis, executorSo
   const intervalMinutes = Number(b.intervalMinutes ?? config().intervalMinutes);
   const maxPostsPerRun = Number(b.maxPostsPerRun ?? config().maxPostsPerRun);
   const minBuyers = Number(b.minBuyers ?? config().minBuyers);
+  const languageFilter = ['ja', 'ko', 'all'].includes(b.languageFilter) ? b.languageFilter : config().languageFilter;
   if (!Number.isInteger(intervalMinutes) || intervalMinutes < 5 || intervalMinutes > 1440) throw Error('热帖蹲守间隔需为 5–1440 分钟');
   if (!Number.isInteger(maxPostsPerRun) || maxPostsPerRun < 1 || maxPostsPerRun > 20) throw Error('单轮巡检热帖数需为 1–20 篇');
   if (!Number.isInteger(minBuyers) || minBuyers < 1 || minBuyers > 10) throw Error('入池门槛需为 1–10 位高意向客户');
@@ -329,6 +391,7 @@ export function installHotPosts({all, get, put, now, enqueueAnalysis, executorSo
    intervalMinutes,
    maxPostsPerRun,
    minBuyers,
+   languageFilter,
    updatedAt: now()
   });
  }
