@@ -248,7 +248,7 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
    }
    log('warn', 'xhs', `小红书沙箱 [${spec.slot}] 代理地址已更新（旧：${savedMeta.proxyKey || '随机端口'} → 新：${expectedProxyKey}），正在自动重启沙箱浏览器...`);
    await closeBrowserPort(savedPort);
-   await sleep(1000);
+   await new Promise(r => setTimeout(r, 1000));
   }
   const exe = findXhsBrowser();
   if (!exe) throw Error('未在本机找到 Microsoft Edge 或 Chrome 浏览器，无法启动小红书执行器');
