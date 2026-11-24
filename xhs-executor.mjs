@@ -202,8 +202,12 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
  function readSavedPort(pFile = portFile) {
   return readSavedPortMeta(pFile).port;
  }
- function savePort(port, pFile = portFile, proxyKey = '') {
-  try { mkdirSync(path.dirname(pFile), {recursive: true}); writeFileSync(pFile, JSON.stringify({port, proxyKey, at: now()})); } catch {}
+ function savePort(port, pFile = portFile, proxyKey = undefined) {
+  try {
+   mkdirSync(path.dirname(pFile), {recursive: true});
+   const finalProxyKey = proxyKey !== undefined ? proxyKey : readSavedPortMeta(pFile).proxyKey;
+   writeFileSync(pFile, JSON.stringify({port, proxyKey: finalProxyKey, at: now()}));
+  } catch {}
  }
  async function closeBrowserPort(port) {
   if (!port) return;
