@@ -263,6 +263,20 @@ async function executeRemoteAction(action,payload={}){
  if(action==='save-settings')return route('POST','/api/settings',{business:settings().business,...payload});
  if(action==='get-settings'){const s=settings();return {baseUrl:s.baseUrl,model:s.model,hasKey:Boolean(s.apiKey)};}
  if(action==='start-campaign')return route('POST','/api/campaigns/start',payload);
+ if(action==='toggle-campaign')return route('POST','/api/campaigns/toggle',payload);
+ if(action==='diag-douyin'){
+  const acc=payload.accountId?get(payload.accountId):null;
+  return douyin.diagnosePage({url:payload.url||'',scroll:payload.scroll!==false,account:acc});
+ }
+ if(action==='douyin-2fa'){
+  const acc=payload.accountId?get(payload.accountId):null;
+  return douyin.handle2FA({...payload,account:acc});
+ }
+ if(action==='douyin-qrcode-silent'){
+  const acc=payload.accountId?get(payload.accountId):null;
+  const r=await douyin.openLoginWindow({account:acc,silent:true});
+  return {ok:true,platform:'douyin',...r,account:acc?get(acc.id):null};
+ }
  if(action==='workflow-run')return route('POST','/api/workflow/run',payload);
  if(action==='workflow-config')return route('POST','/api/workflow/config',payload);
  if(action==='retry-failed'){const r=workflow.retryFailed(payload||{});setImmediate(()=>workflow.tick().catch(()=>{}));return r;}

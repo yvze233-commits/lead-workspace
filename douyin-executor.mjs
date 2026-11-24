@@ -381,31 +381,54 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
   try {
    const evalRes = await cdp.send('Runtime.evaluate', {
     expression: `(() => {
-     const text = document.body?.innerText || '';
-     const loginBtn = !!document.querySelector('[data-e2e="login-button"], button:not([disabled])[class*="login"]');
-     const avatar = document.querySelector('[data-e2e="user-avatar"] img, img[alt*="头像"]');
-     return { title: document.title, hasLoginBtn: loginBtn && !avatar, avatarAlt: avatar?.alt || '' };
+     const ready = document.readyState === 'complete' && /douyin\\.com$/i.test(location.hostname);
+     const headerLoginBtn = ready && Array.from(document.querySelectorAll('[data-e2e="login-button"], button')).some(b => {
+      const r = b.getBoundingClientRect();
+      const t = (b.innerText || '').trim();
+      return r.width > 30 && r.height > 18 && r.top >= 0 && r.top < 105 && /^(登录|立即登录|Login|Log in)$/i.test(t);
+     });
+     const unloginBar = ready && !!document.querySelector('.comment-input-un-login-container');
+     const avatar = Array.from(document.querySelectorAll('[data-e2e="user-avatar"] img, header img')).find(i => {
+      const r = i.getBoundingClientRect();
+      return r.width >= 20 && r.width <= 68 && r.top >= 0 && r.top < 105 && r.left > 480;
+     });
+     let localNick = '', localUid = '';
+     try {
+      for (let i = 0; i < localStorage.length; i++) {
+       const k = localStorage.key(i) || '';
+       if (/user_info|passport|user_detail/i.test(k)) {
+        const v = JSON.parse(localStorage.getItem(k) || '{}');
+        const u = v?.info || v?.user || v?.data || v;
+        if (u?.uid && !localUid) localUid = String(u.uid);
+        if (u?.nickname && !localNick) localNick = String(u.nickname);
+       }
+      }
+     } catch {}
+     return { title: document.title, ready, hasLoginBtn: Boolean(headerLoginBtn && !avatar), unloginBar, avatarAlt: avatar?.alt || '', localNick, localUid };
     })()`,
     returnByValue: true
    });
    info = evalRes?.result?.value || {};
   } catch {}
-  const loggedIn = hasSession;
-  // 读取真实抖音 uid / 昵称（与评论接口里的 user.uid 一致，核验与防重才能对上）；失败时退回 Cookie 标识
-  let profile = {};
-  if (hasSession) {
+  const loggedIn = Boolean(hasSession && !info.hasLoginBtn && !info.unloginBar);
+  // 读取真实抖音 uid / 昵称（与评论接口里的 user.uid 一致，核验与防重才能对上）；失败时退回本地缓存或 Cookie 标识
+  let profile = {uid: info.localUid || '', nickname: info.localNick || ''};
+  if (loggedIn) {
    try {
     const r = await cdp.send('Runtime.evaluate', {
-     expression: `(async () => { try { if (!/douyin\\.com$/.test(location.hostname)) return {}; const r = await fetch('/aweme/v1/web/user/profile/self/?device_platform=webapp&aid=6383&channel=channel_pc_web', {credentials: 'include'}); const j = await r.json(); const u = j.user || {}; return {uid: String(u.uid || ''), secUid: String(u.sec_uid || ''), nickname: String(u.nickname || '')}; } catch (e) { return {}; } })()`,
+     expression: `(async () => { try { if (!/douyin\\.com$/.test(location.hostname)) return {}; const r = await fetch('/aweme/v1/web/user/profile/self/?device_platform=webapp&aid=6383&channel=channel_pc_web', {credentials: 'include'}); const txt = await r.text(); if (!txt) return {}; const j = JSON.parse(txt); const u = j.user || {}; return {uid: String(u.uid || ''), secUid: String(u.sec_uid || ''), nickname: String(u.nickname || '')}; } catch (e) { return {}; } })()`,
      awaitPromise: true,
      returnByValue: true
     }, 8000);
-    profile = r?.result?.value || {};
+    const fetched = r?.result?.value || {};
+    if (fetched.uid) profile.uid = fetched.uid;
+    if (fetched.nickname) profile.nickname = fetched.nickname;
    } catch {}
   }
   const uidCookie = cookies.find(c => c.name === 'uid_tt' || c.name === 'uid_tt_ss')?.value || '';
-  const platformId = profile.uid ? profile.uid : uidCookie ? 'dy:' + uidCookie.slice(0, 24) : (loggedIn ? 'dy:session' : '');
-  const username = profile.nickname || (info.avatarAlt || '').replace(/的?头像$/, '').trim() || (loggedIn ? '抖音已登录账号' : '');
+  const platformId = !loggedIn ? '' : (profile.uid ? profile.uid : uidCookie ? 'dy:' + uidCookie.slice(0, 24) : 'dy:session');
+  const cleanAvatarNick = (info.avatarAlt || '').replace(/的?头像$|\s*avatar$/i, '').trim();
+  const username = !loggedIn ? '' : (profile.nickname || cleanAvatarNick || targetAccount?.name || '抖音已登录账号');
   const saved = put('check', {
    id: 'douyin-check',
    connected: true,
@@ -427,8 +450,18 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
      status: '已验证登录',
      verifiedAt: now()
     });
-   } else if (account.platformId !== platformId || (username && account.name === '抖音已登录账号')) {
-    account = put('account', {...account, platform: 'douyin', platformId, name: username || account.name, status: '已验证登录', verifiedAt: now()});
+   } else {
+    const keepNumericPid = /^\d+$/.test(String(account.platformId || '')) && String(platformId).startsWith('dy:');
+    const nextPid = keepNumericPid ? account.platformId : platformId;
+    const shouldUpdateName = Boolean(profile.nickname || cleanAvatarNick) && (!account.name || /^(抖音已登录账号|待扫码账号|抖音账号)$/.test(account.name));
+    account = put('account', {
+     ...account,
+     platform: 'douyin',
+     platformId: nextPid,
+     name: shouldUpdateName ? (profile.nickname || cleanAvatarNick) : account.name,
+     status: '已验证登录',
+     verifiedAt: now()
+    });
    }
    const wf = get('workflow-config');
    if (!wf?.accountId) put('config', {id: 'workflow-config', enabled: wf?.enabled ?? true, accountId: account.id, dailyDraftLimit: wf?.dailyDraftLimit ?? 30, commentExperience: wf?.commentExperience || '', minIntervalSeconds: wf?.minIntervalSeconds ?? 0, maxIntervalSeconds: wf?.maxIntervalSeconds ?? 0, activeHoursEnabled: !!wf?.activeHoursEnabled, activeStartHour: wf?.activeStartHour ?? 9, activeEndHour: wf?.activeEndHour ?? 22});
@@ -436,11 +469,11 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
   return saved;
  }
 
- async function openLoginWindow({account = null} = {}) {
+ async function openLoginWindow({account = null, silent = false} = {}) {
   // 扫码前网络体检：自动修复残留的系统代理 / DNS 缓存（Clash 退出后最常见的“二维码出不来”原因）
   let network = null;
   if (doctor && !account?.proxyUrl) network = await doctor.preflight('douyin').catch(() => null);
-  const result = await openLoginWindowInner(account);
+  const result = await openLoginWindowInner(account, {silent});
   if (!result.loggedIn && result.qrFallback) {
    const fresh = doctor && !account?.proxyUrl ? await doctor.diagnose({force: true, platforms: ['douyin']}).catch(() => network) : network;
    log('error', 'douyin', '抖音登录二维码未能识别，已返回整页截图', {network: fresh && {issues: fresh.issues, proxy: fresh.proxy, dns: fresh.dns, reachability: fresh.reachability}});
@@ -448,9 +481,9 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
   }
   return result;
  }
- async function openLoginWindowInner(account = null) {
+ async function openLoginWindowInner(account = null, {silent = false} = {}) {
   return withPage(async cdp => {
-   await cdp.send('Page.bringToFront').catch(() => {});
+   if (!silent) await cdp.send('Page.bringToFront').catch(() => {});
    await cdp.send('Page.navigate', {url: 'https://www.douyin.com/user/self'});
    const clickLogin = async () => {
     const res = await cdp.send('Runtime.evaluate', {
@@ -725,16 +758,17 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
 
    try {
     let prep = {found: false};
+    let unloginHits = 0;
     const boxDeadline = Date.now() + 20000;
     while (Date.now() < boxDeadline && !prep.found) {
      const boxPrep = await cdp.send('Runtime.evaluate', {
       expression: `(() => {
        try {
         document.querySelectorAll('video').forEach(v => { v.muted = true; v.pause(); });
-        // 抖音 2026 新版视频页评论区位于内层滚动容器 .route-scroll-container 首屏下方，必须滚动内层容器才会触发懒加载挂载评论输入框
+        // 抖音 2026 新版视频页评论区位于内层滚动容器 .route-scroll-container 首屏下方，仅在还在顶部时滚下去触发懒加载
         document.querySelectorAll('.route-scroll-container, .parent-route-container, div, main').forEach(el => {
-         if (el.scrollHeight > el.clientHeight + 80 && el.clientWidth > 400 && el.scrollTop < 550) {
-          el.scrollTop = 650;
+         if (el.scrollHeight > el.clientHeight + 80 && el.clientWidth > 400 && el.scrollTop < 320) {
+          el.scrollTop = 620;
          }
         });
         window.__dyTargetReplyId = ${JSON.stringify(String(replyId || ''))};
@@ -763,27 +797,50 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
           return origSend.call(this, body);
          };
         }
+        const unloginEl = document.querySelector('.comment-input-un-login-container');
+        if (unloginEl && unloginEl.getBoundingClientRect().width > 50) {
+         return { found: false, unlogged: true, diag: 'unloginBar=' + (unloginEl.innerText || '').trim().slice(0, 60) };
+        }
+        const isExcluded = n => !n || Boolean(n.closest('.xgplayer, [class*="danmaku"], [class*="Danmaku"], [class*="un-login"], header, [data-e2e*="search"], .semi-modal'));
         const selectors = [
          '.comment-input-inner-container .public-DraftEditor-content',
+         '.comment-input-inner-container [contenteditable="true"]',
+         '.comment-input-inner-container [contenteditable]',
          '.public-DraftEditor-content[contenteditable="true"]',
+         '.public-DraftEditor-content',
          '[data-e2e="comment-input"] [contenteditable]',
+         '[role="textbox"][contenteditable]',
          '[contenteditable="true"]',
          '[contenteditable="plaintext-only"]',
-         'textarea[placeholder*="评论"], textarea[placeholder*="善语"], textarea[placeholder*="留下"]'
+         '.comment-input-inner-container textarea',
+         '[data-e2e="comment-input"] textarea',
+         'textarea'
         ];
         let box = null;
         for (const s of selectors) {
          const list = Array.from(document.querySelectorAll(s));
-         const el = list.find(n => n.getBoundingClientRect().width > 20 && !n.closest('.xgplayer, [class*="danmaku"], [class*="Danmaku"]'));
+         const el = list.find(n => n.getBoundingClientRect().width > 20 && !isExcluded(n));
          if (el) { box = el; break; }
         }
+        if (!box && document.activeElement && !isExcluded(document.activeElement)) {
+         const ae = document.activeElement;
+         if ((ae.isContentEditable || ae.tagName === 'TEXTAREA') && ae.getBoundingClientRect().width > 20) box = ae;
+        }
         if (!box) {
-         const placeholder = Array.from(document.querySelectorAll('.comment-input-inner-container, [class*="comment-input"], [data-e2e="comment-input"]')).find(n => n.getBoundingClientRect().width > 80 && !n.closest('.xgplayer, [class*="danmaku"], [class*="Danmaku"]'));
+         const placeholder = Array.from(document.querySelectorAll('.comment-input-inner-container, [data-e2e="comment-input"], [class*="comment-input"]')).find(n => {
+          const cls = String(n.className || '');
+          return n.getBoundingClientRect().width > 80 && !/un-login/i.test(cls) && !isExcluded(n);
+         });
          if (placeholder) {
           placeholder.scrollIntoView({block: 'center'});
           placeholder.click();
           const r = placeholder.getBoundingClientRect();
-          return { found: false, clickPlaceholder: { x: Math.round(r.left + 60), y: Math.round(r.top + r.height / 2) } };
+          const innerSample = placeholder.innerHTML.replace(/\s+/g, ' ').slice(0, 180);
+          return {
+           found: false,
+           clickPlaceholder: { x: Math.round(r.left + 60), y: Math.round(r.top + r.height / 2) },
+           diag: 'placeholder=' + String(placeholder.className || '').slice(0, 60) + '|html=' + innerSample
+          };
          }
          const icon = document.querySelector('[data-e2e="feed-comment-icon"]');
          if (icon && icon.getBoundingClientRect().width > 5) icon.click();
@@ -799,14 +856,21 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
         sel.removeAllRanges();
         sel.addRange(range);
         const rect = box.getBoundingClientRect();
-        return { found: true, x: Math.round(rect.left + rect.width / 2), y: Math.round(rect.top + rect.height / 2) };
+        return { found: true, x: Math.round(rect.left + Math.min(80, rect.width / 2)), y: Math.round(rect.top + rect.height / 2) };
        } catch (e) {
-        return { found: false, err: e.message };
+        return { found: false, diag: 'err=' + e.message };
        }
       })()`,
       returnByValue: true
      }).catch(() => null);
      prep = boxPrep?.result?.value || {found: false};
+     if (prep.unlogged) {
+      unloginHits++;
+      if (unloginHits >= 2) {
+       put('check', {id: 'douyin-check', connected: true, loggedIn: false, platformId: '', username: '', error: '登录态已过期', at: now()});
+       throw Object.assign(Error('抖音当前沙箱登录态已过期（页面显示需登录后评论），请重新扫码登录'), {code: 'LOGIN_REQUIRED', definitelyUnsent: true});
+      }
+     }
      if (!prep.found && prep.clickPlaceholder) {
       await cdp.send('Input.dispatchMouseEvent', {type: 'mousePressed', x: prep.clickPlaceholder.x, y: prep.clickPlaceholder.y, button: 'left', clickCount: 1}).catch(() => {});
       await cdp.send('Input.dispatchMouseEvent', {type: 'mouseReleased', x: prep.clickPlaceholder.x, y: prep.clickPlaceholder.y, button: 'left', clickCount: 1}).catch(() => {});
@@ -815,8 +879,8 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
     }
 
     if (!prep.found) {
-     if (/验证码中间页|滑块|请完成下列验证/.test(String(prep.diag || ''))) {
-      throw Object.assign(Error('抖音页面弹出访问滑块验证（机场机房IP触发风控）：' + (prep.diag || '')), {definitelyUnsent: true, verificationRequired: true});
+     if (/验证码中间页|滑块|请完成下列验证|Verify to continue/i.test(String(prep.diag || ''))) {
+      throw Object.assign(Error('抖音页面弹出访问滑块验证（IP触发风控）：' + (prep.diag || '')), {definitelyUnsent: true, verificationRequired: true});
      }
      throw Object.assign(Error('未找到抖音评论输入框（' + (prep.diag || '视频可能已关闭评论或页面仍在加载') + '）'), {definitelyUnsent: true});
     }
@@ -833,18 +897,18 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
      await cdp.send('Input.insertText', {text: String(content)});
      await new Promise(r => setTimeout(r, 750));
 
-     // 3. 优先点击抖音原生评论发送按钮，并辅以真实 Enter 键提交
+     // 3. 优先点击抖音原生评论发送按钮（兼容中英文 UI 及右侧图标按钮），并辅以真实 Enter 键提交
      await cdp.send('Runtime.evaluate', {
       expression: `(() => {
        try {
-        const box = document.querySelector('.public-DraftEditor-content, [contenteditable="true"]');
+        const box = Array.from(document.querySelectorAll('.public-DraftEditor-content, [contenteditable="true"], [contenteditable], textarea')).find(n => n.getBoundingClientRect().width > 20 && !n.closest('.xgplayer, header, .semi-modal'));
         const root = (box && (box.closest('.comment-input-inner-container') || box.closest('[data-e2e="comment-input"]') || box.parentElement?.parentElement?.parentElement)) || document;
         const btns = Array.from(root.querySelectorAll('span, div, button')).filter(el => {
          const r = el.getBoundingClientRect();
-         if (r.width < 14 || r.width > 90 || r.height < 14 || r.height > 60) return false;
+         if (r.width < 14 || r.width > 96 || r.height < 14 || r.height > 60) return false;
          const cls = String(el.className || '');
          const txt = (el.innerText || '').trim();
-         return txt === '发送' || txt === '发布' || /submit|send|enter/i.test(cls) || (el.querySelector('svg') && r.left > (box?.getBoundingClientRect().right || 0) - 80);
+         return txt === '发送' || txt === '发布' || /^(post|send)$/i.test(txt) || /submit|send|enter|right-ct/i.test(cls) || (el.querySelector('svg') && r.left > (box?.getBoundingClientRect().right || 0) - 90);
         });
         if (btns.length) btns[btns.length - 1].click();
        } catch {}
@@ -997,6 +1061,102 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
   }, {visible: true, minimized: true, account});
  }
 
+ async function diagnosePage({url = '', scroll = true, account = null} = {}) {
+  return withPage(async cdp => {
+   if (url) {
+    await cdp.send('Page.navigate', {url: String(url)}, 35000);
+    await new Promise(r => setTimeout(r, 5000));
+   }
+   const login = await readLoginInfo(cdp, false, account);
+   const domRes = await cdp.send('Runtime.evaluate', {
+    expression: `(async () => {
+     document.querySelectorAll('video').forEach(v => { v.muted = true; v.pause(); });
+     if (${scroll ? 'true' : 'false'}) {
+      document.querySelectorAll('.route-scroll-container, .parent-route-container, div, main').forEach(el => {
+       if (el.scrollHeight > el.clientHeight + 80 && el.clientWidth > 400 && el.scrollTop < 320) el.scrollTop = 620;
+      });
+      await new Promise(r => setTimeout(r, 1800));
+     }
+     const editables = Array.from(document.querySelectorAll('[contenteditable], textarea, .comment-input-inner-container, .comment-input-un-login-container, [data-e2e*="comment-input"]')).map(el => {
+      const r = el.getBoundingClientRect();
+      return { tag: el.tagName, cls: String(el.className || '').slice(0, 80), ce: el.getAttribute('contenteditable'), rect: [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)], html: el.outerHTML.replace(/\\s+/g, ' ').slice(0, 260) };
+     });
+     return { href: location.href, title: document.title, editables };
+    })()`,
+    awaitPromise: true,
+    returnByValue: true
+   }, 12000).catch(() => null);
+   let screenshot = '';
+   try {
+    const shot = await cdp.send('Page.captureScreenshot', {format: 'jpeg', quality: 65});
+    if (shot?.data) screenshot = 'data:image/jpeg;base64,' + shot.data;
+   } catch {}
+   return {login, dom: domRes?.result?.value || {}, screenshot};
+  }, {visible: true, minimized: true, account});
+ }
+
+ async function handle2FA({step = 'inspect', code = '', clickX = 0, clickY = 0, submitX = 0, submitY = 0, account = null} = {}) {
+  return withPage(async cdp => {
+   const metrics = await cdp.send('Page.getLayoutMetrics').catch(() => ({}));
+   const vp = metrics?.cssLayoutViewport || metrics?.layoutViewport || {};
+   const clickAt = async (x, y) => {
+    await cdp.send('Input.dispatchMouseEvent', {type: 'mouseMoved', x, y}).catch(() => {});
+    await cdp.send('Input.dispatchMouseEvent', {type: 'mousePressed', x, y, button: 'left', clickCount: 1}).catch(() => {});
+    await cdp.send('Input.dispatchMouseEvent', {type: 'mouseReleased', x, y, button: 'left', clickCount: 1}).catch(() => {});
+   };
+   const domInfo = await cdp.send('Runtime.evaluate', {
+    expression: `(() => {
+     const docs = [document];
+     for (const f of Array.from(document.querySelectorAll('iframe'))) {
+      try { if (f.contentDocument) docs.push(f.contentDocument); } catch {}
+     }
+     const iframes = Array.from(document.querySelectorAll('iframe')).map(f => {
+      const r = f.getBoundingClientRect();
+      return { src: (f.src || '').slice(0, 120), rect: [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)] };
+     });
+     const found = [];
+     for (const d of docs) {
+      for (const el of Array.from(d.querySelectorAll('button, span, div, a, input'))) {
+       const t = (el.innerText || el.placeholder || '').trim();
+       if (/获取验证码|重新获取|请输入验证码|^验证$|使用原设备扫码/.test(t) && t.length <= 20) {
+        const r = el.getBoundingClientRect();
+        if (r.width > 15 && r.height > 12) found.push({ tag: el.tagName, txt: t, rect: [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)] });
+       }
+      }
+     }
+     return { vw: window.innerWidth, vh: window.innerHeight, dpr: window.devicePixelRatio, iframes, found };
+    })()`,
+    returnByValue: true
+   }).catch(() => null);
+   if (step === 'click' && clickX > 0 && clickY > 0) {
+    await clickAt(clickX, clickY);
+    await new Promise(r => setTimeout(r, 1800));
+   }
+   if (step === 'fill-code' && code) {
+    if (clickX > 0 && clickY > 0) {
+     await clickAt(clickX, clickY);
+     await new Promise(r => setTimeout(r, 300));
+    }
+    for (let i = 0; i < 8; i++) {
+     await cdp.send('Input.dispatchKeyEvent', {type: 'keyDown', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8}).catch(() => {});
+     await cdp.send('Input.dispatchKeyEvent', {type: 'keyUp', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8}).catch(() => {});
+    }
+    await cdp.send('Input.insertText', {text: String(code).trim()});
+    await new Promise(r => setTimeout(r, 600));
+    if (submitX > 0 && submitY > 0) {
+     await clickAt(submitX, submitY);
+     await new Promise(r => setTimeout(r, 3500));
+    }
+   }
+   let screenshot = '';
+   try {
+    const shot = await cdp.send('Page.captureScreenshot', {format: 'jpeg', quality: 75});
+    if (shot?.data) screenshot = 'data:image/jpeg;base64,' + shot.data;
+   } catch {}
+   return {vp, dom: domInfo?.result?.value || {}, screenshot};
+  }, {visible: true, minimized: true, account});
+ }
+
  async function closeAll() {
   for (const slot of ['default', 'slot-1', 'slot-2', 'slot-3']) {
    const sp = resolveSandboxSpec(root, 'douyin', {slot});
@@ -1026,6 +1186,8 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
   videoComments,
   replyComment,
   readThread,
+  diagnosePage,
+  handle2FA,
   close,
   closeAll
  };

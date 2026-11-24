@@ -287,7 +287,8 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
     try{
      if(!douyinExec)throw Error('未启用抖音本机 Edge 执行器');
      const account=get(x.accountId);
-     if(account?.enabled===false)throw Object.assign(Error(`账号「${account.name||account.slot}」已停用，已取消该条待发评论`),{definitelyUnsent:true});
+     if(!account)throw Object.assign(Error('该待发评论绑定的旧账号已移除，已取消该条记录'),{definitelyUnsent:true});
+     if(account.enabled===false)throw Object.assign(Error(`账号「${account.name||account.slot}」已停用，已取消该条待发评论`),{definitelyUnsent:true});
      const login=await douyinExec.checkLogin({launch:true,account});
      if(!login?.loggedIn)throw Object.assign(Error('抖音未登录，请到「账号与扫码」页点击「获取抖音登录二维码」扫码登录'),{code:'LOGIN_REQUIRED'});
      const actual=String(login.platformId||'');
@@ -332,7 +333,8 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
    if(xhsExec?.replyComment){
     try{
      const account=get(x.accountId);
-     if(account?.enabled===false)throw Object.assign(Error(`账号「${account.name||account.slot}」已停用，已取消该条待发评论`),{definitelyUnsent:true});
+     if(!account)throw Object.assign(Error('该待发评论绑定的旧账号已移除，已取消该条记录'),{definitelyUnsent:true});
+     if(account.enabled===false)throw Object.assign(Error(`账号「${account.name||account.slot}」已停用，已取消该条待发评论`),{definitelyUnsent:true});
      const login=await xhsExec.checkLogin({launch:true,account});
      if(!login?.loggedIn)throw Object.assign(Error('小红书未登录，请到「账号与扫码」页点击「获取小红书二维码」扫码登录'),{code:'LOGIN_REQUIRED'});
      const actual=String(login.platformId||'');
