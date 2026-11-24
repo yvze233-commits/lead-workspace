@@ -725,13 +725,18 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
 
    try {
     let prep = {found: false};
-    const boxDeadline = Date.now() + 15000;
+    const boxDeadline = Date.now() + 20000;
     while (Date.now() < boxDeadline && !prep.found) {
      const boxPrep = await cdp.send('Runtime.evaluate', {
       expression: `(() => {
        try {
         document.querySelectorAll('video').forEach(v => { v.muted = true; v.pause(); });
-        window.scrollBy(0, 260);
+        // 抖音 2026 新版视频页评论区位于内层滚动容器 .route-scroll-container 首屏下方，必须滚动内层容器才会触发懒加载挂载评论输入框
+        document.querySelectorAll('.route-scroll-container, .parent-route-container, div, main').forEach(el => {
+         if (el.scrollHeight > el.clientHeight + 80 && el.clientWidth > 400 && el.scrollTop < 550) {
+          el.scrollTop = 650;
+         }
+        });
         window.__dyTargetReplyId = ${JSON.stringify(String(replyId || ''))};
         window.__dyTargetAwemeId = ${JSON.stringify(String(awemeId))};
         if (!window.__dyReplyHookInstalled) {
@@ -768,12 +773,20 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
         ];
         let box = null;
         for (const s of selectors) {
-         const el = document.querySelector(s);
-         if (el && el.getBoundingClientRect().width > 20) { box = el; break; }
+         const list = Array.from(document.querySelectorAll(s));
+         const el = list.find(n => n.getBoundingClientRect().width > 20 && !n.closest('.xgplayer, [class*="danmaku"], [class*="Danmaku"]'));
+         if (el) { box = el; break; }
         }
         if (!box) {
+         const placeholder = Array.from(document.querySelectorAll('.comment-input-inner-container, [class*="comment-input"], [data-e2e="comment-input"]')).find(n => n.getBoundingClientRect().width > 80 && !n.closest('.xgplayer, [class*="danmaku"], [class*="Danmaku"]'));
+         if (placeholder) {
+          placeholder.scrollIntoView({block: 'center'});
+          placeholder.click();
+          const r = placeholder.getBoundingClientRect();
+          return { found: false, clickPlaceholder: { x: Math.round(r.left + 60), y: Math.round(r.top + r.height / 2) } };
+         }
          const icon = document.querySelector('[data-e2e="feed-comment-icon"]');
-         if (icon) icon.click();
+         if (icon && icon.getBoundingClientRect().width > 5) icon.click();
          const bodyTxt = (document.body?.innerText || '').replace(/\s+/g, ' ').slice(0, 100);
          return { found: false, diag: 'title=' + document.title + '|url=' + location.pathname + '|txt=' + bodyTxt };
         }
@@ -794,6 +807,10 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
       returnByValue: true
      }).catch(() => null);
      prep = boxPrep?.result?.value || {found: false};
+     if (!prep.found && prep.clickPlaceholder) {
+      await cdp.send('Input.dispatchMouseEvent', {type: 'mousePressed', x: prep.clickPlaceholder.x, y: prep.clickPlaceholder.y, button: 'left', clickCount: 1}).catch(() => {});
+      await cdp.send('Input.dispatchMouseEvent', {type: 'mouseReleased', x: prep.clickPlaceholder.x, y: prep.clickPlaceholder.y, button: 'left', clickCount: 1}).catch(() => {});
+     }
      if (!prep.found) await new Promise(r => setTimeout(r, 900));
     }
 
