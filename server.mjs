@@ -265,6 +265,19 @@ async function executeRemoteAction(action,payload={}){
  if(action==='start-campaign')return route('POST','/api/campaigns/start',payload);
  if(action==='workflow-run')return route('POST','/api/workflow/run',payload);
  if(action==='workflow-config')return route('POST','/api/workflow/config',payload);
+ if(action==='retry-failed')return route('POST','/api/workflow/retry-failed',payload);
+ if(action==='reset-browsers'){
+  await xhsEdge?.closeAll?.().catch(()=>{});
+  await douyin?.closeAll?.().catch(()=>{});
+  return {ok:true};
+ }
+ if(action==='inspect-state'){
+  return {
+   campaigns:campaigns.state().campaigns,
+   workflow:workflow.state().workflow,
+   recentExecutions:all('execution').slice(-10)
+  };
+ }
  throw Error('未知的远程控制指令：'+action);
 }
 let pollingRemoteCmd=false;
@@ -358,9 +371,11 @@ async function bindFirstLogin(){
  return login;
 }
 if(process.env.NODE_ENV!=='test'){
- setImmediate(()=>bindFirstLogin().catch(error=>console.error('自动绑定账号失败：'+error.message)));
+ if(!all('account').some(a=>a.enabled!==false)){
+  setImmediate(()=>bindFirstLogin().catch(error=>console.error('自动绑定账号失败：'+error.message)));
+ }
  setInterval(()=>{
-  if(Date.now()<watchLoginUntil&&!get('workflow-config')?.accountId)bindFirstLogin().catch(error=>console.error('自动绑定账号失败：'+error.message));
+  if(Date.now()<watchLoginUntil&&!get('workflow-config')?.accountId&&!all('account').some(a=>a.enabled!==false))bindFirstLogin().catch(error=>console.error('自动绑定账号失败：'+error.message));
   workflow.tick().catch(error=>console.error('自动评论任务失败：'+error.message));
  },15000).unref();
 }

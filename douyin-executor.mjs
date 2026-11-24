@@ -241,8 +241,14 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
   } catch { return false; }
  }
 
- async function ensureBrowser({visible = true, minimized = false, account = null} = {}) {
-  const spec = resolveSandboxSpec(root, 'douyin', account);
+ function pickFallbackAccount(account = null) {
+  if (account) return account;
+  return all('account').find(a => a.enabled !== false && (a.platform === 'douyin' || String(a.platformId || '').startsWith('dy:'))) || null;
+ }
+
+ async function ensureBrowser({visible = true, minimized = true, account = null} = {}) {
+  const effAccount = pickFallbackAccount(account);
+  const spec = resolveSandboxSpec(root, 'douyin', effAccount);
   const isDefaultSlot = spec.slot === 'default' && !spec.account?.proxyUrl;
   const fixedPort = isDefaultSlot ? Number(process.env.LEAD_DOUYIN_DEBUG_PORT || 9222) : spec.basePort;
   if (isDefaultSlot && await isPortAlive(fixedPort)) {
@@ -299,9 +305,13 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
     '--no-default-browser-check',
     '--disable-blink-features=AutomationControlled',
     ...networkArgs,
-    ...(visible ? ['--new-window', `--window-size=${spec.windowSize || '1180,820'}`, ...(minimized ? ['--start-minimized'] : []), 'https://www.douyin.com/'] : ['--headless=new', 'about:blank'])
+    ...(visible
+     ? (minimized
+      ? [`--window-size=${spec.windowSize || '1180,820'}`, '--window-position=-3200,-3200', '--start-minimized', 'https://www.douyin.com/']
+      : ['--new-window', `--window-size=${spec.windowSize || '1180,820'}`, 'https://www.douyin.com/'])
+     : ['--headless=new', 'about:blank'])
    ];
-   browserProc = spawn(exe, args, {stdio: 'ignore', windowsHide: !visible, detached: true});
+   browserProc = spawn(exe, args, {stdio: 'ignore', windowsHide: !visible || minimized, detached: true});
    browserProc.unref();
    const deadline = Date.now() + 15000;
    while (Date.now() < deadline) {
@@ -325,16 +335,17 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
 
  async function getPageTarget(port) {
   const list = await (await fetcher(`http://127.0.0.1:${port}/json/list`, {signal: AbortSignal.timeout(4000)})).json();
-  // 优先复用已打开的 douyin.com 标签页，避免劫持运营正在浏览的其他网页
+  // 优先复用已打开的标签页，避免调用 /json/new 导致窗口弹出
   const pages = list.filter(t => t.type === 'page' && t.webSocketDebuggerUrl);
-  const page = pages.find(t => /^https:\/\/www\.douyin\.com\//.test(t.url || '')) || pages.find(t => /^(about:blank|chrome:\/\/newtab|edge:\/\/newtab)/.test(t.url || ''));
+  const page = pages.find(t => /^https:\/\/www\.douyin\.com\//.test(t.url || '')) || pages.find(t => /^(about:blank|chrome:\/\/newtab|edge:\/\/newtab)/.test(t.url || '')) || pages[0];
   if (page) return page.webSocketDebuggerUrl;
   const created = await (await fetcher(`http://127.0.0.1:${port}/json/new?https://www.douyin.com/`, {method: 'PUT', signal: AbortSignal.timeout(4000)})).json();
   if (!created?.webSocketDebuggerUrl) throw Error('无法打开抖音浏览器标签页');
   return created.webSocketDebuggerUrl;
  }
 
- async function withPage(fn, {visible = true, waitIdleMs = 25000, minimized = false, account = null} = {}) {
+ async function withPage(fn, {visible = true, waitIdleMs = 25000, minimized = true, account = null} = {}) {
+  const effAccount = pickFallbackAccount(account);
   const deadline = Date.now() + waitIdleMs;
   while (busy) {
    if (Date.now() >= deadline) throw Error('抖音浏览器正在执行其他任务，请稍后重试');
@@ -343,13 +354,13 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
   busy = true;
   let cdp;
   try {
-   const port = await ensureBrowser({visible, minimized, account});
+   const port = await ensureBrowser({visible, minimized, account: effAccount});
    const wsUrl = await getPageTarget(port);
    cdp = new CDPClient(wsUrl);
    await cdp.connect();
    await cdp.send('Page.enable');
    await cdp.send('Network.enable');
-   if (account) await applyCdpSandboxEmulation(cdp, account);
+   if (effAccount) await applyCdpSandboxEmulation(cdp, effAccount);
    return await fn(cdp);
   } finally {
    cdp?.close();
@@ -544,7 +555,8 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
  }
 
  async function checkLogin({launch = false, account = null} = {}) {
-  const spec = resolveSandboxSpec(root, 'douyin', account);
+  const effAccount = pickFallbackAccount(account);
+  const spec = resolveSandboxSpec(root, 'douyin', effAccount);
   const isDefaultSlot = spec.slot === 'default' && !spec.account?.proxyUrl;
   const fixedPort = isDefaultSlot ? Number(process.env.LEAD_DOUYIN_DEBUG_PORT || 9222) : spec.basePort;
   let activePort = 0;
@@ -567,7 +579,7 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
   }
   if (isDefaultSlot) debugPort = activePort;
   savePort(activePort, spec.portFile);
-  return withPage(cdp => readLoginInfo(cdp, false, account), {visible: true, account});
+  return withPage(cdp => readLoginInfo(cdp, false, effAccount), {visible: true, minimized: true, account: effAccount});
  }
 
  async function searchVideos({keyword, maxNotes = 8, page = 1} = {}) {
@@ -903,7 +915,7 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
  // 读取评论线程用于发布后核验与回复回收：
  //  - commentId 为空：读取视频一级评论（含接口自带的部分回复）
  //  - commentId 不为空：读取该条评论下的全部回复（/comment/list/reply/），parentId 指向该评论
- async function readThread({awemeId, commentId = '', maxPages = 3} = {}) {
+ async function readThread({awemeId, commentId = '', maxPages = 3, account = null} = {}) {
   return withPage(async cdp => {
    const hostRes = await cdp.send('Runtime.evaluate', {expression: 'location.hostname', returnByValue: true}).catch(() => null);
    if (!/douyin\.com$/i.test(hostRes?.result?.value || '')) {
@@ -939,7 +951,16 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
     await new Promise(r => setTimeout(r, 500));
    }
    return rows;
-  }, {visible: true, minimized: true});
+  }, {visible: true, minimized: true, account});
+ }
+
+ async function closeAll() {
+  for (const slot of ['default', 'slot-1', 'slot-2', 'slot-3']) {
+   const sp = resolveSandboxSpec(root, 'douyin', {slot});
+   const p = slot === 'default' ? (readSavedPort(sp.portFile) || Number(process.env.LEAD_DOUYIN_DEBUG_PORT || 9222)) : (readSavedPort(sp.portFile) || sp.basePort);
+   await closeBrowserPort(p);
+  }
+  close();
  }
 
  function close() {
@@ -962,6 +983,7 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
   videoComments,
   replyComment,
   readThread,
-  close
+  close,
+  closeAll
  };
 }

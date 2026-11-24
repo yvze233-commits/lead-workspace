@@ -82,12 +82,13 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
  const replyCache=new Map();
  const replyCacheKey=x=>JSON.stringify([config().baseUrl,config().token,x.accountId,x.feedId,x.xsecToken]);
  async function comments(x){
+  const account=x.accountId?get(x.accountId):null;
   if(x.platform==='douyin'){
    if(!douyinExec?.readThread)throw Error('未启用抖音本机 Edge 执行器，无法读取抖音评论');
-   return douyinExec.readThread({awemeId:x.feedId,commentId:x.kind==='reply'?x.commentId:''});
+   return douyinExec.readThread({awemeId:x.feedId,commentId:x.kind==='reply'?x.commentId:'',account});
   }
   if(xhsExec?.readThread){
-   return xhsExec.readThread({feedId:x.feedId,xsecToken:x.xsecToken,commentId:x.kind==='reply'?x.commentId:''});
+   return xhsExec.readThread({feedId:x.feedId,xsecToken:x.xsecToken,commentId:x.kind==='reply'?x.commentId:'',account});
   }
   const result=await request('/api/v1/feeds/detail',{feed_id:x.feedId,xsec_token:x.xsecToken,load_all_comments:false});
   if(result.feed_id&&String(result.feed_id)!==x.feedId)throw Error('核验返回了其他笔记');

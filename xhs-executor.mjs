@@ -232,8 +232,14 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
   } catch { return false; }
  }
 
- async function ensureBrowser({visible = true, minimized = false, account = null} = {}) {
-  const spec = resolveSandboxSpec(root, 'xhs', account);
+ function pickFallbackAccount(account = null) {
+  if (account) return account;
+  return all('account').find(a => a.enabled !== false && a.platform !== 'douyin' && !String(a.platformId || '').startsWith('dy:')) || null;
+ }
+
+ async function ensureBrowser({visible = true, minimized = true, account = null} = {}) {
+  const effAccount = pickFallbackAccount(account);
+  const spec = resolveSandboxSpec(root, 'xhs', effAccount);
   const isDefaultSlot = spec.slot === 'default' && !spec.account?.proxyUrl;
   const fixedPort = isDefaultSlot ? Number(process.env.LEAD_XHS_DEBUG_PORT || 9223) : spec.basePort;
   if (isDefaultSlot && await isPortAlive(fixedPort)) {
@@ -292,9 +298,13 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
     '--no-default-browser-check',
     '--disable-blink-features=AutomationControlled',
     ...networkArgs,
-    ...(visible ? ['--new-window', `--window-size=${spec.windowSize || '1180,820'}`, ...(minimized ? ['--start-minimized'] : []), 'https://www.xiaohongshu.com/explore'] : ['--headless=new', 'about:blank'])
+    ...(visible
+     ? (minimized
+      ? [`--window-size=${spec.windowSize || '1180,820'}`, '--window-position=-3200,-3200', '--start-minimized', 'https://www.xiaohongshu.com/explore']
+      : ['--new-window', `--window-size=${spec.windowSize || '1180,820'}`, 'https://www.xiaohongshu.com/explore'])
+     : ['--headless=new', 'about:blank'])
    ];
-   browserProc = spawn(exe, args, {stdio: 'ignore', windowsHide: !visible, detached: true});
+   browserProc = spawn(exe, args, {stdio: 'ignore', windowsHide: !visible || minimized, detached: true});
    browserProc.unref();
    const deadline = Date.now() + 15000;
    while (Date.now() < deadline) {
@@ -319,14 +329,15 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
  async function getPageTarget(port) {
   const list = await (await fetcher(`http://127.0.0.1:${port}/json/list`, {signal: AbortSignal.timeout(4000)})).json();
   const pages = list.filter(t => t.type === 'page' && t.webSocketDebuggerUrl);
-  const page = pages.find(t => /^https:\/\/www\.xiaohongshu\.com\//.test(t.url || '')) || pages.find(t => /^(about:blank|chrome:\/\/newtab|edge:\/\/newtab)/.test(t.url || ''));
+  const page = pages.find(t => /^https:\/\/www\.xiaohongshu\.com\//.test(t.url || '')) || pages.find(t => /^(about:blank|chrome:\/\/newtab|edge:\/\/newtab)/.test(t.url || '')) || pages[0];
   if (page) return page.webSocketDebuggerUrl;
   const created = await (await fetcher(`http://127.0.0.1:${port}/json/new?https://www.xiaohongshu.com/explore`, {method: 'PUT', signal: AbortSignal.timeout(4000)})).json();
   if (!created?.webSocketDebuggerUrl) throw Error('无法打开小红书浏览器标签页');
   return created.webSocketDebuggerUrl;
  }
 
- async function withPage(fn, {visible = true, waitIdleMs = 25000, minimized = false, account = null} = {}) {
+ async function withPage(fn, {visible = true, waitIdleMs = 25000, minimized = true, account = null} = {}) {
+  const effAccount = pickFallbackAccount(account);
   const deadline = Date.now() + waitIdleMs;
   while (busy) {
    if (Date.now() >= deadline) throw Error('小红书浏览器正在执行其他任务，请稍后重试');
@@ -335,13 +346,13 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
   busy = true;
   let cdp;
   try {
-   const port = await ensureBrowser({visible, minimized, account});
+   const port = await ensureBrowser({visible, minimized, account: effAccount});
    const wsUrl = await getPageTarget(port);
    cdp = new CDPClient(wsUrl);
    await cdp.connect();
    await cdp.send('Page.enable');
    await cdp.send('Network.enable');
-   if (account) await applyCdpSandboxEmulation(cdp, account);
+   if (effAccount) await applyCdpSandboxEmulation(cdp, effAccount);
    return await fn(cdp);
   } finally {
    cdp?.close();
@@ -457,7 +468,8 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
  }
 
  async function checkLogin({launch = false, account = null} = {}) {
-  const spec = resolveSandboxSpec(root, 'xhs', account);
+  const effAccount = pickFallbackAccount(account);
+  const spec = resolveSandboxSpec(root, 'xhs', effAccount);
   const isDefaultSlot = spec.slot === 'default' && !spec.account?.proxyUrl;
   const fixedPort = isDefaultSlot ? Number(process.env.LEAD_XHS_DEBUG_PORT || 9223) : spec.basePort;
   let activePort = 0;
@@ -488,7 +500,7 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
   }
   if (isDefaultSlot) debugPort = activePort;
   savePort(activePort, spec.portFile);
-  return withPage(cdp => readLoginInfo(cdp, false, account), {visible: true, account});
+  return withPage(cdp => readLoginInfo(cdp, false, effAccount), {visible: true, minimized: true, account: effAccount});
  }
 
  async function getLoginQrcode({account = null} = {}) {
@@ -689,7 +701,7 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
   }, {visible: true, minimized: true});
  }
 
- async function feedDetail({feedId, xsecToken = '', maxComments = 40} = {}) {
+ async function feedDetail({feedId, xsecToken = '', maxComments = 40, account = null} = {}) {
   return withPage(async cdp => {
    const commentReqIds = [];
    const feedReqIds = [];
@@ -786,11 +798,11 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
    }
 
    return {note: noteInfo, comments, has_more: false};
-  }, {visible: true, minimized: true});
+  }, {visible: true, minimized: true, account});
  }
 
- async function readThread({feedId, xsecToken = '', commentId = '', maxComments = 60} = {}) {
-  const detail = await feedDetail({feedId, xsecToken, maxComments});
+ async function readThread({feedId, xsecToken = '', commentId = '', maxComments = 60, account = null} = {}) {
+  const detail = await feedDetail({feedId, xsecToken, maxComments, account});
   const rows = flattenXhsComments(detail.comments);
   if (commentId) {
    try {
@@ -826,7 +838,7 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
        user_info: {user_id: String(u.user_id || u.userId || ''), nickname: String(u.nickname || '')}
       };
      }).filter(x => x.id);
-    }, {visible: true, minimized: true});
+    }, {visible: true, minimized: true, account});
     const seen = new Set(rows.map(r => r.id));
     for (const s of subRows || []) {
      if (!seen.has(s.id)) { seen.add(s.id); rows.push(s); }
@@ -1121,7 +1133,16 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
   debugPort = 0;
  }
 
- return {
+  async function closeAll() {
+   for (const slot of ['default', 'slot-1', 'slot-2', 'slot-3']) {
+    const sp = resolveSandboxSpec(root, 'xhs', {slot});
+    const p = slot === 'default' ? (readSavedPort(sp.portFile) || Number(process.env.LEAD_XHS_DEBUG_PORT || 9223)) : (readSavedPort(sp.portFile) || sp.basePort);
+    await closeBrowserPort(p);
+   }
+   close();
+  }
+
+  return {
   state: () => ({
    xhsEdge: {
     browserFound: !!findXhsBrowser(),
@@ -1135,6 +1156,7 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
   feedDetail,
   readThread,
   replyComment,
-  close
+  close,
+  closeAll
  };
 }
