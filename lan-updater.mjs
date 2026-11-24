@@ -129,7 +129,13 @@ export async function applyRemoteUpdate({root, hubBaseUrl, token, deviceId = '',
   mkdirSync(path.dirname(dest), {recursive: true});
   const tmp = dest + '.ota.tmp';
   writeFileSync(tmp, buf);
-  renameSync(tmp, dest);
+  try {
+   renameSync(tmp, dest);
+  } catch {
+   try { chmodSync(dest, 0o666); } catch {}
+   writeFileSync(dest, buf);
+   try { unlinkSync(tmp); } catch {}
+  }
  }
 
  const after = buildCodeManifest(root);
