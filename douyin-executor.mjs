@@ -762,18 +762,21 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
         const selectors = [
          '.comment-input-inner-container .public-DraftEditor-content',
          '.public-DraftEditor-content[contenteditable="true"]',
-         '[data-e2e="comment-input"] [contenteditable="true"]',
-         '[contenteditable="true"]'
+         '[data-e2e="comment-input"] [contenteditable]',
+         '[contenteditable="true"]',
+         '[contenteditable="plaintext-only"]',
+         'textarea[placeholder*="评论"], textarea[placeholder*="善语"], textarea[placeholder*="留下"]'
         ];
         let box = null;
         for (const s of selectors) {
          const el = document.querySelector(s);
-         if (el && el.getBoundingClientRect().width > 30) { box = el; break; }
+         if (el && el.getBoundingClientRect().width > 20) { box = el; break; }
         }
         if (!box) {
          const icon = document.querySelector('[data-e2e="feed-comment-icon"]');
          if (icon) icon.click();
-         return { found: false };
+         const bodyTxt = (document.body?.innerText || '').replace(/\s+/g, ' ').slice(0, 100);
+         return { found: false, diag: `title=${document.title}|url=${location.pathname}|txt=${bodyTxt}` };
         }
         box.scrollIntoView({block: 'center'});
         box.focus();
@@ -796,7 +799,10 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
     }
 
     if (!prep.found) {
-     throw Object.assign(Error('未找到抖音评论输入框（视频可能已关闭评论或页面仍在加载）'), {definitelyUnsent: true});
+     if (/验证码中间页|滑块|请完成下列验证/.test(String(prep.diag || ''))) {
+      throw Object.assign(Error('抖音页面弹出访问滑块验证（机场机房IP触发风控）：' + (prep.diag || '')), {definitelyUnsent: true, verificationRequired: true});
+     }
+     throw Object.assign(Error('未找到抖音评论输入框（' + (prep.diag || '视频可能已关闭评论或页面仍在加载') + '）'), {definitelyUnsent: true});
     }
     if (prep.found) {
      submitAttempted = true;
