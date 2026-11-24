@@ -259,8 +259,7 @@ async function checkAndApplyLanUpdate({manual=false}={}){
   if(manual)throw Error('尚未连接主控机，请先输入 6 位配对码接入');
   return {ok:false,skipped:true};
  }
- const remoteRel=getTeamRoster(get).sharedConfig?.updateRelease;
- if(!manual&&(!remoteRel?.bundleHash||remoteRel.bundleHash===updaterState.bundleHash))return {ok:true,updated:0,idle:true};
+ // 直接向局域网主控机查询 2KB 清单比对 SHA-256，不依赖上报增量触发，空闲分机也能 25 秒内必定收到热更新
  updaterState.updating=true;updaterState.lastCheckAt=now();updaterState.lastError='';
  try{
   const hubBaseUrl=String(rc.url).replace(/\/api\/ingest\/?$/,'');
@@ -301,6 +300,7 @@ async function executeRemoteAction(action,payload={}){
  if(action==='start-campaign')return route('POST','/api/campaigns/start',payload);
  if(action==='toggle-campaign')return route('POST','/api/campaigns/toggle',payload);
  if(action==='resume-analysis')return route('POST','/api/analysis/resume',payload);
+ if(action==='check-update')return checkAndApplyLanUpdate({manual:true});
  if(action==='diag-douyin'){
   const acc=payload.accountId?get(payload.accountId):null;
   return douyin.diagnosePage({url:payload.url||'',scroll:payload.scroll!==false,account:acc});
