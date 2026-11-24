@@ -262,6 +262,9 @@ async function executeRemoteAction(action,payload={}){
  if(action==='seeding-run-step')return route('POST','/api/seeding/run-step',payload);
  if(action==='save-settings')return route('POST','/api/settings',{business:settings().business,...payload});
  if(action==='get-settings'){const s=settings();return {baseUrl:s.baseUrl,model:s.model,hasKey:Boolean(s.apiKey)};}
+ if(action==='start-campaign')return route('POST','/api/campaigns/start',payload);
+ if(action==='workflow-run')return route('POST','/api/workflow/run',payload);
+ if(action==='workflow-config')return route('POST','/api/workflow/config',payload);
  throw Error('未知的远程控制指令：'+action);
 }
 let pollingRemoteCmd=false;
