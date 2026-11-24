@@ -431,10 +431,19 @@ export async function startProxyRelayServer({upstreamUrl, listenHost = '0.0.0.0'
    });
  });
 
+ const STATIC_CDN_RE = /(?:^|\.)(bytescm\.com|douyinstatic\.com|douyinpic\.com|byteimg\.com|bytednsdoc\.com|pstatp\.com|bdstatic\.com|xhscdn\.com)$/i;
+ const connectDirect = (h, p, timeoutMs = 10000) => new Promise((resolve, reject) => {
+  const s = net.connect({host: h, port: Number(p)});
+  const t = setTimeout(() => { try { s.destroy(); } catch {} reject(Error('CDN direct timeout')); }, timeoutMs);
+  s.once('connect', () => { clearTimeout(t); resolve(s); });
+  s.once('error', e => { clearTimeout(t); reject(e); });
+ });
+
  server.on('connect', (req, clientSocket, head) => {
   const [host, portStr] = String(req.url || '').split(':');
   const targetPort = Number(portStr || 443);
-  connectViaUpstreamProxy(proxy, host, targetPort)
+  const connector = STATIC_CDN_RE.test(host) ? connectDirect(host, targetPort) : connectViaUpstreamProxy(proxy, host, targetPort);
+  connector
    .then(upstream => {
     clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
     if (head && head.length) upstream.write(head);
@@ -508,10 +517,19 @@ export async function ensureLocalProxyBridge(rawProxyUrl) {
    });
  });
 
+ const STATIC_CDN_RE = /(?:^|\.)(bytescm\.com|douyinstatic\.com|douyinpic\.com|byteimg\.com|bytednsdoc\.com|pstatp\.com|bdstatic\.com|xhscdn\.com)$/i;
+ const connectDirect = (h, p, timeoutMs = 10000) => new Promise((resolve, reject) => {
+  const s = net.connect({host: h, port: Number(p)});
+  const t = setTimeout(() => { try { s.destroy(); } catch {} reject(Error('CDN direct timeout')); }, timeoutMs);
+  s.once('connect', () => { clearTimeout(t); resolve(s); });
+  s.once('error', e => { clearTimeout(t); reject(e); });
+ });
+
  server.on('connect', (req, clientSocket, head) => {
   const [host, portStr] = String(req.url || '').split(':');
   const targetPort = Number(portStr || 443);
-  connectViaUpstreamProxy(proxy, host, targetPort)
+  const connector = STATIC_CDN_RE.test(host) ? connectDirect(host, targetPort) : connectViaUpstreamProxy(proxy, host, targetPort);
+  connector
    .then(upstream => {
     clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
     if (head && head.length) upstream.write(head);
