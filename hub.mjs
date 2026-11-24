@@ -1,7 +1,8 @@
 import {applyDelta} from './sync-protocol.mjs';
 import {buildCodeManifest,readAllowedUpdateFile} from './lan-updater.mjs';
-import {startProxyRelayServer,parseProxyUrl} from './account-sandbox.mjs';
+import {startProxyRelayServer,parseProxyUrl,connectViaUpstreamProxy} from './account-sandbox.mjs';
 import http from 'node:http';
+import net from 'node:net';
 import {DatabaseSync} from 'node:sqlite';
 import {existsSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';
 import path from 'node:path';
@@ -39,11 +40,28 @@ function listProxyRelays(){
   listenPort:activeRelays.get(r.id)?.listenPort||r.port
  }));
 }
+const STATIC_MEDIA_CDN_RE=/(?:^|\.)(bytescm\.com|douyinstatic\.com|douyinpic\.com|byteimg\.com|bytednsdoc\.com|pstatp\.com|bdstatic\.com|xhscdn\.com|douyinvod\.com|douyincdn\.com|bytevcloudcdn\.com|bytegoofy\.com)$/i;
 async function applyProxyRelay(row){
  const prev=activeRelays.get(row.id);
  if(prev){try{await prev.close();}catch{}activeRelays.delete(row.id);}
  if(!row.enabled)return {ok:true,running:false};
  const srv=await startProxyRelayServer({upstreamUrl:row.upstreamUrl,listenHost:'0.0.0.0',listenPort:Number(row.port)});
+ const parsed=parseProxyUrl(row.upstreamUrl);
+ srv.server.removeAllListeners('connect');
+ srv.server.on('connect',(req,clientSocket,head)=>{
+  const [host,portStr]=String(req.url||'').split(':');
+  const targetPort=Number(portStr||443);
+  const openConn=STATIC_MEDIA_CDN_RE.test(host)
+   ?new Promise((resolve,reject)=>{const s=net.connect({host,port:targetPort});const t=setTimeout(()=>{try{s.destroy();}catch{}reject(Error('CDN timeout'));},10000);s.once('connect',()=>{clearTimeout(t);resolve(s);});s.once('error',e=>{clearTimeout(t);reject(e);});})
+   :connectViaUpstreamProxy(parsed,host,targetPort);
+  openConn.then(upstream=>{
+   clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+   if(head&&head.length)upstream.write(head);
+   upstream.pipe(clientSocket);clientSocket.pipe(upstream);
+   upstream.on('error',()=>{try{clientSocket.destroy();}catch{}});
+   clientSocket.on('error',()=>{try{upstream.destroy();}catch{}});
+  }).catch(()=>{try{clientSocket.write('HTTP/1.1 502 Bad Gateway\r\n\r\n');clientSocket.destroy();}catch{}});
+ });
  activeRelays.set(row.id,srv);
  return {ok:true,running:true,listenPort:srv.listenPort};
 }
