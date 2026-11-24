@@ -47,7 +47,7 @@ if(process.env.NODE_ENV!=='test'){logger.captureConsole('server');logger.capture
 const db=new DatabaseSync(path.join(dir,'leads.db'));
 db.exec(`CREATE TABLE IF NOT EXISTS records(id TEXT PRIMARY KEY,kind TEXT NOT NULL,body TEXT NOT NULL);`);
 const all=kind=>db.prepare('SELECT body FROM records WHERE kind=?').all(kind).map(r=>JSON.parse(r.body));
-const get=id=>{const r=db.prepare('SELECT body FROM records WHERE id=?').get(id);return r?JSON.parse(r.body):null};
+const get=id=>{if(id===undefined||id===null||id==='')return null;const r=db.prepare('SELECT body FROM records WHERE id=?').get(String(id));return r?JSON.parse(r.body):null};
 // 全链路关键状态变化自动写入结构化日志（采集、AI判客、话术自纠、发送与核验、客户追问、登录检查），100% 完整上报总部
 const watchedKinds=new Set(['execution','collection','campaign','check','analysis-job','lead','comment-rejection','event','followup','account']);
 function auditChange(kind,prev,x){
@@ -265,7 +265,7 @@ async function executeRemoteAction(action,payload={}){
  if(action==='start-campaign')return route('POST','/api/campaigns/start',payload);
  if(action==='workflow-run')return route('POST','/api/workflow/run',payload);
  if(action==='workflow-config')return route('POST','/api/workflow/config',payload);
- if(action==='retry-failed')return route('POST','/api/workflow/retry-failed',payload);
+ if(action==='retry-failed'){const r=workflow.retryFailed(payload||{});setImmediate(()=>workflow.tick().catch(()=>{}));return r;}
  if(action==='recover-nav-unknowns'){
   let recovered=0;
   for(const x of all('execution')){

@@ -307,11 +307,11 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
     ...networkArgs,
     ...(visible
      ? (minimized
-      ? [`--window-size=${spec.windowSize || '1180,820'}`, '--window-position=-3200,-3200', '--start-minimized', 'https://www.douyin.com/']
-      : ['--new-window', `--window-size=${spec.windowSize || '1180,820'}`, 'https://www.douyin.com/'])
+      ? [`--window-size=${spec.windowSize || '1536,864'}`, '--window-position=-3200,-3200', 'https://www.douyin.com/']
+      : ['--new-window', `--window-size=${spec.windowSize || '1536,864'}`, 'https://www.douyin.com/'])
      : ['--headless=new', 'about:blank'])
    ];
-   browserProc = spawn(exe, args, {stdio: 'ignore', windowsHide: !visible || minimized, detached: true});
+   browserProc = spawn(exe, args, {stdio: 'ignore', windowsHide: false, detached: true});
    browserProc.unref();
    const deadline = Date.now() + 15000;
    while (Date.now() < deadline) {
@@ -360,6 +360,7 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
    await cdp.connect();
    await cdp.send('Page.enable');
    await cdp.send('Network.enable');
+   await cdp.send('Emulation.setFocusEmulationEnabled', {enabled: true}).catch(() => {});
    if (effAccount) await applyCdpSandboxEmulation(cdp, effAccount);
    return await fn(cdp);
   } finally {
@@ -769,7 +770,11 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
          const el = document.querySelector(s);
          if (el && el.getBoundingClientRect().width > 30) { box = el; break; }
         }
-        if (!box) return { found: false };
+        if (!box) {
+         const icon = document.querySelector('[data-e2e="feed-comment-icon"]');
+         if (icon) icon.click();
+         return { found: false };
+        }
         box.scrollIntoView({block: 'center'});
         box.focus();
         box.click();

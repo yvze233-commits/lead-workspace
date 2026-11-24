@@ -300,11 +300,11 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
     ...networkArgs,
     ...(visible
      ? (minimized
-      ? [`--window-size=${spec.windowSize || '1180,820'}`, '--window-position=-3200,-3200', '--start-minimized', 'https://www.xiaohongshu.com/explore']
-      : ['--new-window', `--window-size=${spec.windowSize || '1180,820'}`, 'https://www.xiaohongshu.com/explore'])
+      ? [`--window-size=${spec.windowSize || '1536,864'}`, '--window-position=-3200,-3200', 'https://www.xiaohongshu.com/explore']
+      : ['--new-window', `--window-size=${spec.windowSize || '1536,864'}`, 'https://www.xiaohongshu.com/explore'])
      : ['--headless=new', 'about:blank'])
    ];
-   browserProc = spawn(exe, args, {stdio: 'ignore', windowsHide: !visible || minimized, detached: true});
+   browserProc = spawn(exe, args, {stdio: 'ignore', windowsHide: false, detached: true});
    browserProc.unref();
    const deadline = Date.now() + 15000;
    while (Date.now() < deadline) {
@@ -352,6 +352,7 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
    await cdp.connect();
    await cdp.send('Page.enable');
    await cdp.send('Network.enable');
+   await cdp.send('Emulation.setFocusEmulationEnabled', {enabled: true}).catch(() => {});
    if (effAccount) await applyCdpSandboxEmulation(cdp, effAccount);
    return await fn(cdp);
   } finally {
