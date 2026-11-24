@@ -776,7 +776,7 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
          const icon = document.querySelector('[data-e2e="feed-comment-icon"]');
          if (icon) icon.click();
          const bodyTxt = (document.body?.innerText || '').replace(/\s+/g, ' ').slice(0, 100);
-         return { found: false, diag: `title=${document.title}|url=${location.pathname}|txt=${bodyTxt}` };
+         return { found: false, diag: 'title=' + document.title + '|url=' + location.pathname + '|txt=' + bodyTxt };
         }
         box.scrollIntoView({block: 'center'});
         box.focus();
