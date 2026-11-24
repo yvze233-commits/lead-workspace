@@ -266,6 +266,18 @@ async function executeRemoteAction(action,payload={}){
  if(action==='workflow-run')return route('POST','/api/workflow/run',payload);
  if(action==='workflow-config')return route('POST','/api/workflow/config',payload);
  if(action==='retry-failed')return route('POST','/api/workflow/retry-failed',payload);
+ if(action==='recover-nav-unknowns'){
+  let recovered=0;
+  for(const x of all('execution')){
+   if(x.status==='结果未知'&&/浏览器未连接|Page\.navigate/.test(String(x.error||''))){
+    put('execution',{...x,status:'发送前失败',verificationClosedAt:now()});
+    recovered++;
+   }
+  }
+  const retried=workflow.retryFailed(payload||{});
+  await workflow.tick();
+  return {ok:true,recovered,retried};
+ }
  if(action==='reset-browsers'){
   await xhsEdge?.closeAll?.().catch(()=>{});
   await douyin?.closeAll?.().catch(()=>{});

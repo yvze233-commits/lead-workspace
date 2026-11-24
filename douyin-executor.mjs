@@ -695,15 +695,19 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
  }
 
  async function replyComment({awemeId, replyId = '', content, account = null} = {}) {
-  if (!awemeId || !content) throw Error('缺少抖音视频 ID 或回复正文');
-  return withPage(async cdp => {
-   const videoUrl = `https://www.douyin.com/video/${encodeURIComponent(String(awemeId))}`;
-   const curUrlRes = await cdp.send('Runtime.evaluate', {expression: 'location.href', returnByValue: true}).catch(() => null);
-   const curUrl = String(curUrlRes?.result?.value || '');
-   if (!curUrl.includes(`/video/${awemeId}`)) {
-    await cdp.send('Page.navigate', {url: videoUrl});
-    await new Promise(r => setTimeout(r, 4000));
-   }
+  if (!awemeId || !content) throw Object.assign(Error('缺少抖音视频 ID 或回复正文'), {definitelyUnsent: true});
+  let submitAttempted = false;
+  try {
+   return await withPage(async cdp => {
+    // 屏蔽大体积视频流下载，海外代理下秒开评论区 DOM，不卡 Page.navigate
+    await cdp.send('Network.setBlockedURLs', {urls: ['*.mp4*', '*douyinvod*', '*bytevcloudcdn*', '*.flv*', '*.m3u8*']}).catch(() => {});
+    const videoUrl = `https://www.douyin.com/video/${encodeURIComponent(String(awemeId))}`;
+    const curUrlRes = await cdp.send('Runtime.evaluate', {expression: 'location.href', returnByValue: true}).catch(() => null);
+    const curUrl = String(curUrlRes?.result?.value || '');
+    if (!curUrl.includes(`/video/${awemeId}`)) {
+     await cdp.send('Page.navigate', {url: videoUrl}, 35000);
+     await new Promise(r => setTimeout(r, 3500));
+    }
 
    // 监听抖音原生评论发布接口响应
    const publishResponses = [];
@@ -721,68 +725,76 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
    });
 
    try {
-    // 1. 静音视频、挂载 reply_id 自动注入钩子，并定位真实评论输入框
-    const boxPrep = await cdp.send('Runtime.evaluate', {
-     expression: `(() => {
-      try {
-       document.querySelectorAll('video').forEach(v => { v.muted = true; v.pause(); });
-       window.__dyTargetReplyId = ${JSON.stringify(String(replyId || ''))};
-       window.__dyTargetAwemeId = ${JSON.stringify(String(awemeId))};
-       if (!window.__dyReplyHookInstalled) {
-        window.__dyReplyHookInstalled = true;
-        const origOpen = XMLHttpRequest.prototype.open;
-        const origSend = XMLHttpRequest.prototype.send;
-        XMLHttpRequest.prototype.open = function(method, url, ...rest) {
-         this.__dyUrl = String(url || '');
-         return origOpen.call(this, method, url, ...rest);
-        };
-        XMLHttpRequest.prototype.send = function(body) {
-         try {
-          if (this.__dyUrl && this.__dyUrl.includes('/aweme/v1/web/comment/publish') && typeof body === 'string') {
-           const params = new URLSearchParams(body);
-           if (window.__dyTargetReplyId && !params.get('reply_id')) {
-            params.set('reply_id', window.__dyTargetReplyId);
+    let prep = {found: false};
+    const boxDeadline = Date.now() + 9000;
+    while (Date.now() < boxDeadline && !prep.found) {
+     const boxPrep = await cdp.send('Runtime.evaluate', {
+      expression: `(() => {
+       try {
+        document.querySelectorAll('video').forEach(v => { v.muted = true; v.pause(); });
+        window.__dyTargetReplyId = ${JSON.stringify(String(replyId || ''))};
+        window.__dyTargetAwemeId = ${JSON.stringify(String(awemeId))};
+        if (!window.__dyReplyHookInstalled) {
+         window.__dyReplyHookInstalled = true;
+         const origOpen = XMLHttpRequest.prototype.open;
+         const origSend = XMLHttpRequest.prototype.send;
+         XMLHttpRequest.prototype.open = function(method, url, ...rest) {
+          this.__dyUrl = String(url || '');
+          return origOpen.call(this, method, url, ...rest);
+         };
+         XMLHttpRequest.prototype.send = function(body) {
+          try {
+           if (this.__dyUrl && this.__dyUrl.includes('/aweme/v1/web/comment/publish') && typeof body === 'string') {
+            const params = new URLSearchParams(body);
+            if (window.__dyTargetReplyId && !params.get('reply_id')) {
+             params.set('reply_id', window.__dyTargetReplyId);
+            }
+            if (window.__dyTargetAwemeId) {
+             params.set('aweme_id', window.__dyTargetAwemeId);
+            }
+            body = params.toString();
            }
-           if (window.__dyTargetAwemeId) {
-            params.set('aweme_id', window.__dyTargetAwemeId);
-           }
-           body = params.toString();
-          }
-         } catch {}
-         return origSend.call(this, body);
-        };
+          } catch {}
+          return origSend.call(this, body);
+         };
+        }
+        const selectors = [
+         '.comment-input-inner-container .public-DraftEditor-content',
+         '.public-DraftEditor-content[contenteditable="true"]',
+         '[data-e2e="comment-input"] [contenteditable="true"]',
+         '[contenteditable="true"]'
+        ];
+        let box = null;
+        for (const s of selectors) {
+         const el = document.querySelector(s);
+         if (el && el.getBoundingClientRect().width > 30) { box = el; break; }
+        }
+        if (!box) return { found: false };
+        box.scrollIntoView({block: 'center'});
+        box.focus();
+        box.click();
+        const sel = window.getSelection();
+        const range = document.createRange();
+        range.selectNodeContents(box);
+        sel.removeAllRanges();
+        sel.addRange(range);
+        const rect = box.getBoundingClientRect();
+        return { found: true, x: Math.round(rect.left + rect.width / 2), y: Math.round(rect.top + rect.height / 2) };
+       } catch (e) {
+        return { found: false, err: e.message };
        }
-       const selectors = [
-        '.comment-input-inner-container .public-DraftEditor-content',
-        '.public-DraftEditor-content[contenteditable="true"]',
-        '[data-e2e="comment-input"] [contenteditable="true"]',
-        '[contenteditable="true"]'
-       ];
-       let box = null;
-       for (const s of selectors) {
-        const el = document.querySelector(s);
-        if (el && el.getBoundingClientRect().width > 30) { box = el; break; }
-       }
-       if (!box) return { found: false };
-       box.scrollIntoView({block: 'center'});
-       box.focus();
-       box.click();
-       const sel = window.getSelection();
-       const range = document.createRange();
-       range.selectNodeContents(box);
-       sel.removeAllRanges();
-       sel.addRange(range);
-       const rect = box.getBoundingClientRect();
-       return { found: true, x: Math.round(rect.left + rect.width / 2), y: Math.round(rect.top + rect.height / 2) };
-      } catch (e) {
-       return { found: false, err: e.message };
-      }
-     })()`,
-     returnByValue: true
-    }).catch(() => null);
+      })()`,
+      returnByValue: true
+     }).catch(() => null);
+     prep = boxPrep?.result?.value || {found: false};
+     if (!prep.found) await new Promise(r => setTimeout(r, 900));
+    }
 
-    const prep = boxPrep?.result?.value || {};
+    if (!prep.found) {
+     throw Object.assign(Error('未找到抖音评论输入框（视频可能已关闭评论或页面仍在加载）'), {definitelyUnsent: true});
+    }
     if (prep.found) {
+     submitAttempted = true;
      // 2. 通过真实鼠标点击 + 真实键盘输入写入抖音原生 Draft.js 评论框，触发完整的字节官方前端事件链与 35+ 指纹参数签名
      if (prep.x > 0 && prep.y > 0) {
       await cdp.send('Input.dispatchMouseEvent', {type: 'mousePressed', x: prep.x, y: prep.y, button: 'left', clickCount: 1}).catch(() => {});
@@ -907,9 +919,14 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
     const cid = String(parsed?.comment?.cid || '');
     return {ok: true, cid, raw: parsed};
    } finally {
+    await cdp.send('Network.setBlockedURLs', {urls: []}).catch(() => {});
     offRecv();
    }
-  }, {visible: true, account});
+  }, {visible: true, minimized: true, account});
+  } catch (err) {
+   if (!submitAttempted && err && typeof err === 'object') err.definitelyUnsent = true;
+   throw err;
+  }
  }
 
  // 读取评论线程用于发布后核验与回复回收：
