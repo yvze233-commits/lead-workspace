@@ -51,7 +51,7 @@ export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,publish
   const isDy=lead.platform==='douyin';
   const isDyAcc=a=>a?.platform==='douyin'||String(a?.platformId||'').startsWith('dy:');
   const ownerId=get('customer:'+lead.userId)?.ownerAccountId;
-  if(ownerId&&get(ownerId)?.platformId&&isDy===isDyAcc(get(ownerId)))return ownerId;
+  if(ownerId&&get(ownerId)?.platformId&&get(ownerId)?.enabled!==false&&isDy===isDyAcc(get(ownerId)))return ownerId;
   const pool=all('account').filter(a=>a.platformId&&isDy===isDyAcc(a)&&a.enabled!==false);
   if(!pool.length)return '';
   const hasRoutingConfig=pool.length>1||pool.some(a=>(a.language&&a.language!=='all')||(a.slot&&a.slot!=='default')||a.proxyUrl||a.persona);
@@ -163,6 +163,16 @@ export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,publish
      if(task&&task.source!=='自动分配'){
      save({status:'等待人工任务',taskId:task.id,error:'客户已有人工任务，请在评论队列中处理'});
      continue;
+    }
+    if(task&&task.source==='自动分配'){
+     const boundAcc=get(task.accountId);
+     if(!boundAcc?.platformId||boundAcc.enabled===false){
+      const reboundAccId=resolveAccountId(lead);
+      if(reboundAccId){
+       clearFailedExecutions(task.id);
+       task=put('task',{...task,accountId:reboundAccId});
+      }
+     }
     }
     if(!task){
       if(all('task').some(t=>t.userId===lead.userId&&all('execution').some(x=>x.taskId===t.id&&['已核验成功','执行器报告成功','结果未知','发送中'].includes(x.status)))){save({status:'已跳过',error:'已有历史触达记录，请人工决定是否再次触达'});continue;}

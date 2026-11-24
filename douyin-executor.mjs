@@ -616,7 +616,7 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
   return withPage(cdp => readLoginInfo(cdp, false, effAccount), {visible: true, minimized: true, account: effAccount});
  }
 
- async function searchVideos({keyword, maxNotes = 8, page = 1} = {}) {
+ async function searchVideos({keyword, maxNotes = 8, page = 1, account = null} = {}) {
   return withPage(async cdp => {
    // 确保当前页面在 douyin.com 域下，复用页面内字节官方 bdms 运行时自动签名 fetch
    const hostRes = await cdp.send('Runtime.evaluate', {expression: 'location.hostname', returnByValue: true}).catch(() => null);
@@ -661,12 +661,61 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
      }
     }
    }
+   // 兜底：若直接页内 fetch 被字节前端签名拦截返回空包，自动静默跳转真实搜索页抓包并解析视频卡片
+   if (!captured.length) {
+    const searchReqIds = [];
+    const offSearch = cdp.on('Network.responseReceived', params => {
+     const u = params?.response?.url || '';
+     if (u.includes('/aweme/v1/web/search/item') || u.includes('/aweme/v1/web/general/search/single')) {
+      searchReqIds.push(params.requestId);
+     }
+    });
+    try {
+     const searchUrl = `https://www.douyin.com/search/${encodeURIComponent(String(keyword || '').trim())}?type=video`;
+     await cdp.send('Page.navigate', {url: searchUrl}, 30000);
+     const waitUntil = Date.now() + 9000;
+     while (Date.now() < waitUntil && !searchReqIds.length) {
+      await new Promise(r => setTimeout(r, 500));
+     }
+     await new Promise(r => setTimeout(r, 1200));
+     for (const reqId of searchReqIds) {
+      try {
+       const bRes = await cdp.send('Network.getResponseBody', {requestId: reqId}, 5000);
+       const txt = bRes?.base64Encoded ? Buffer.from(bRes.body, 'base64').toString('utf8') : (bRes?.body || '');
+       for (const parsed of parseDouyinJsonChunks(txt)) {
+        if (parsed?.has_more === 1 || parsed?.has_more === true) hasMore = true;
+        for (const item of normalizeDouyinSearchPayload(parsed, keyword)) {
+         if (!item?.id || seenIds.has(item.id)) continue;
+         seenIds.add(item.id);
+         captured.push(item);
+        }
+       }
+      } catch {}
+     }
+     if (!captured.length) {
+      const domCards = await cdp.send('Runtime.evaluate', {
+       expression: `Array.from(document.querySelectorAll('a[href*="/video/"]')).map(a => {
+        const m = (a.getAttribute('href') || '').match(/\\/video\\/(\\d{15,22})/);
+        return m ? { id: m[1], title: (a.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 120) } : null;
+       }).filter(Boolean)`,
+       returnByValue: true
+      }).catch(() => null);
+      for (const card of domCards?.result?.value || []) {
+       if (!card.id || seenIds.has(card.id)) continue;
+       seenIds.add(card.id);
+       captured.push({id: card.id, note_card: {display_title: card.title || keyword, user: {nickname: ''}}});
+      }
+     }
+    } finally {
+     offSearch();
+    }
+   }
    if (!captured.length) throw Error('抖音搜索未获取到视频列表（可能登录态失效或触发了风控验证，请重新扫码登录）');
    return {items: captured.slice(0, maxNotes), has_more: hasMore};
-  }, {visible: true});
+  }, {visible: true, minimized: true, account});
  }
 
- async function videoComments({awemeId, maxComments = 40} = {}) {
+ async function videoComments({awemeId, maxComments = 40, account = null} = {}) {
   return withPage(async cdp => {
    const comments = [];
    let noteInfo = {id: String(awemeId), title: '', desc: '', user_info: {user_id: '', nickname: ''}};
@@ -725,7 +774,7 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
     } catch { break; }
    }
    return {note: noteInfo, comments, has_more: false};
-  }, {visible: true});
+  }, {visible: true, minimized: true, account});
  }
 
  async function replyComment({awemeId, replyId = '', content, account = null} = {}) {

@@ -59,12 +59,22 @@ export function installCampaigns({all,get,put,now,collector,isBlocked=()=>false}
   const verified=replies.filter(confirmed).length,review=count('待发送'),unknown=count('结果未知')+count('执行器报告成功');
   const jobs=all('workflow-job').filter(w=>ids.has(w.leadId));
   const analysisJobs=all('analysis-job').filter(a=>ids.has(a.leadId));
-  const activeFailedExecs=xs.filter(x=>x.status==='发送前失败'&&!x.retriedAt&&!xs.some(o=>o.id!==x.id&&o.taskId===x.taskId&&occupiedStatuses.includes(o.status)));
-  const colErr=j.error==='已达到本次请求上限'?'':j.error;
-  const blockingIssues=[colErr,...analysisJobs.filter(a=>['失败','配置暂停','日预算暂停'].includes(a.status)).map(a=>a.error),...jobs.filter(w=>w.error).map(w=>w.error),...xs.filter(x=>x.status==='结果未知').map(x=>x.error)].filter(Boolean);
-  const issues=[...blockingIssues,...activeFailedExecs.map(x=>x.error)].filter(Boolean);
+  const target=c?.targetCount||null;
+  const targetCompleted=Boolean(target&&verified>=target);
+  const isStaleAccountErr=msg=>/旧账号已移除|账号「.*」已停用/.test(String(msg||''));
+  const activeFailedExecs=xs.filter(x=>x.status==='发送前失败'&&!x.retriedAt&&!isStaleAccountErr(x.error)&&!xs.some(o=>o.id!==x.id&&o.taskId===x.taskId&&occupiedStatuses.includes(o.status)));
+  const dyNowLoggedIn=j.provider==='douyin'&&Boolean(get('douyin-check')?.loggedIn);
+  const xhsNowLoggedIn=j.provider==='executor'&&Boolean(get('executor-check')?.loggedIn);
+  const rawColErr=j.error==='已达到本次请求上限'?'':j.error;
+  const colErr=(rawColErr&&((dyNowLoggedIn&&/登录态失效|重新扫码/.test(rawColErr)&&leads.length>0)||(xhsNowLoggedIn&&/登录|扫码/.test(rawColErr)&&leads.length>0)))?'':rawColErr;
+  const blockingIssues=targetCompleted
+   ?[...xs.filter(x=>x.status==='结果未知').map(x=>x.error)].filter(Boolean)
+   :[colErr,...analysisJobs.filter(a=>['失败','配置暂停','日预算暂停'].includes(a.status)).map(a=>a.error),...jobs.filter(w=>w.error&&!isStaleAccountErr(w.error)).map(w=>w.error),...xs.filter(x=>x.status==='结果未知').map(x=>x.error)].filter(Boolean);
+  const issues=targetCompleted
+   ?[...blockingIssues]
+   :[...blockingIssues,...activeFailedExecs.map(x=>x.error)].filter(Boolean);
   const historicalVerified=count('已核验成功',xs)-verified;
-  const target=c?.targetCount||null;const unresolved=replies.filter(x=>['结果未知','执行器报告成功'].includes(x.status)&&x.verificationClosedAt).length;const verifying=unknown-unresolved;
+  const unresolved=replies.filter(x=>['结果未知','执行器报告成功'].includes(x.status)&&x.verificationClosedAt).length;const verifying=unknown-unresolved;
   const occupied=replies.filter(x=>occupiedStatuses.includes(x.status)).length;
   const visibilityReview=replies.filter(x=>x.status==='已核验成功'&&!confirmed(x)).length;
   const occupiedUnconfirmed=unresolved+visibilityReview;
