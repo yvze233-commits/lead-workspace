@@ -369,11 +369,47 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
   }
  }
 
+ async function tryOneClickRelogin(cdp) {
+  const result = await cdp.send('Runtime.evaluate', {
+   expression: `(() => {
+    if (location.origin !== 'https://www.douyin.com') return null;
+    const clickPoint = el => {
+     const r = el.getBoundingClientRect();
+     if (r.width <= 60 || r.height <= 24 || el.matches(':disabled, [aria-disabled="true"]')) return null;
+     const x = r.left + r.width / 2;
+     const y = r.top + r.height / 2;
+     if (!el.contains(document.elementFromPoint(x, y))) return null;
+     const s = getComputedStyle(el);
+     return s.visibility === 'visible' && Number(s.opacity) > 0 ? {x, y} : null;
+    };
+    const matches = el => ['一键登录', 'One-click login'].includes((el.innerText || el.value || '').trim());
+    for (const selector of ['button, [role="button"], input[type="button"], input[type="submit"]', 'a, div, span']) {
+     const el = Array.from(document.querySelectorAll(selector)).reverse().find(el => matches(el) && clickPoint(el));
+     if (!el) continue;
+     el.click();
+     return {clicked: true, point: el.isConnected && matches(el) ? clickPoint(el) : null};
+    }
+    return null;
+   })()`,
+   returnByValue: true
+  }).catch(() => null);
+  const attempt = result?.result?.value;
+  if (!attempt?.clicked) return false;
+  if (attempt.point) {
+   const {x, y} = attempt.point;
+   await cdp.send('Input.dispatchMouseEvent', {type: 'mousePressed', x, y, button: 'left', clickCount: 1}).catch(() => {});
+   await cdp.send('Input.dispatchMouseEvent', {type: 'mouseReleased', x, y, button: 'left', clickCount: 1}).catch(() => {});
+  }
+  await new Promise(r => setTimeout(r, 4000));
+  return true;
+ }
+
  async function readLoginInfo(cdp, navigate = false, targetAccount = null) {
   if (navigate) {
    await cdp.send('Page.navigate', {url: 'https://www.douyin.com/'});
    await new Promise(r => setTimeout(r, 3500));
   }
+  await tryOneClickRelogin(cdp);
   const cookiesRes = await cdp.send('Network.getCookies', {urls: ['https://www.douyin.com']});
   const cookies = cookiesRes?.cookies || [];
   const hasSession = cookies.some(c => ['sessionid', 'sessionid_ss', 'sid_tt', 'passport_auth_status'].includes(c.name) && c.value);
@@ -624,34 +660,14 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
     await cdp.send('Page.navigate', {url: 'https://www.douyin.com/'});
     await new Promise(r => setTimeout(r, 3800));
    }
+   await tryOneClickRelogin(cdp);
    const kw = JSON.stringify(String(keyword || '').trim());
    const count = Math.min(20, Math.max(8, Number(maxNotes) || 8));
    const offset = Math.max(0, (Math.max(1, Number(page) || 1) - 1) * count);
    const captured = [];
    const seenIds = new Set();
    let hasMore = false;
-   const evalRes = await cdp.send('Runtime.evaluate', {
-    expression: `(async () => {
-     const kw = encodeURIComponent(${kw});
-     const urls = [
-      '/aweme/v1/web/search/item/?device_platform=webapp&aid=6383&channel=channel_pc_web&search_channel=aweme_video_web&keyword=' + kw + '&search_source=normal_search&query_correct_type=1&is_filter_search=0&offset=${offset}&count=${count}',
-      '/aweme/v1/web/general/search/single/?device_platform=webapp&aid=6383&channel=channel_pc_web&search_channel=aweme_general&enable_history=1&keyword=' + kw + '&search_source=normal_search&query_correct_type=1&is_filter_search=0&offset=${offset}&count=${count}'
-     ];
-     const bodies = [];
-     for (const u of urls) {
-      try {
-       const r = await fetch(u, { credentials: 'include' });
-       const txt = await r.text();
-       if (txt && txt.length > 50) bodies.push(txt);
-       if (bodies.length && txt.includes('aweme_id')) break;
-      } catch {}
-     }
-     return bodies;
-    })()`,
-    awaitPromise: true,
-    returnByValue: true
-   }, 20000);
-   for (const rawText of evalRes?.result?.value || []) {
+   const addSearchResponse = rawText => {
     for (const parsed of parseDouyinJsonChunks(rawText)) {
      if (parsed?.has_more === 1 || parsed?.has_more === true) hasMore = true;
      for (const item of normalizeDouyinSearchPayload(parsed, keyword)) {
@@ -660,7 +676,32 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
       captured.push(item);
      }
     }
-   }
+   };
+   const fetchSearch = async (itemOnly = false) => {
+    const evalRes = await cdp.send('Runtime.evaluate', {
+     expression: `(async () => {
+      const kw = encodeURIComponent(${kw});
+      const urls = [
+       '/aweme/v1/web/search/item/?device_platform=webapp&aid=6383&channel=channel_pc_web&search_channel=aweme_video_web&keyword=' + kw + '&search_source=normal_search&query_correct_type=1&is_filter_search=0&offset=${offset}&count=${count}',
+       '/aweme/v1/web/general/search/single/?device_platform=webapp&aid=6383&channel=channel_pc_web&search_channel=aweme_general&enable_history=1&keyword=' + kw + '&search_source=normal_search&query_correct_type=1&is_filter_search=0&offset=${offset}&count=${count}'
+      ];
+      const bodies = [];
+      for (const u of (${itemOnly} ? urls.slice(0, 1) : urls)) {
+       try {
+        const r = await fetch(u, { credentials: 'include', signal: AbortSignal.timeout(8500) });
+        const txt = await r.text();
+        if (txt && txt.length > 50) bodies.push(txt);
+        if (bodies.length && txt.includes('aweme_id')) break;
+       } catch {}
+      }
+      return bodies;
+     })()`,
+     awaitPromise: true,
+     returnByValue: true
+    }, 20000).catch(() => null);
+    for (const rawText of evalRes?.result?.value || []) addSearchResponse(rawText);
+   };
+   await fetchSearch();
    // 兜底：若直接页内 fetch 被字节前端签名拦截返回空包，自动静默跳转真实搜索页抓包并解析视频卡片
    if (!captured.length) {
     const searchReqIds = [];
@@ -678,26 +719,32 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
       await new Promise(r => setTimeout(r, 500));
      }
      await new Promise(r => setTimeout(r, 1200));
+     if (await tryOneClickRelogin(cdp)) await fetchSearch(true);
      for (const reqId of searchReqIds) {
       try {
        const bRes = await cdp.send('Network.getResponseBody', {requestId: reqId}, 5000);
        const txt = bRes?.base64Encoded ? Buffer.from(bRes.body, 'base64').toString('utf8') : (bRes?.body || '');
-       for (const parsed of parseDouyinJsonChunks(txt)) {
-        if (parsed?.has_more === 1 || parsed?.has_more === true) hasMore = true;
-        for (const item of normalizeDouyinSearchPayload(parsed, keyword)) {
-         if (!item?.id || seenIds.has(item.id)) continue;
-         seenIds.add(item.id);
-         captured.push(item);
-        }
-       }
+       addSearchResponse(txt);
       } catch {}
      }
      if (!captured.length) {
       const domCards = await cdp.send('Runtime.evaluate', {
-       expression: `Array.from(document.querySelectorAll('a[href*="/video/"]')).map(a => {
-        const m = (a.getAttribute('href') || '').match(/\\/video\\/(\\d{15,22})/);
-        return m ? { id: m[1], title: (a.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 120) } : null;
-       }).filter(Boolean)`,
+       expression: String.raw`(() => {
+        const cards = new Map();
+        const add = (id, text = '') => {
+         const title = text.replace(/\s+/g, ' ').trim().slice(0, 120);
+         if (!cards.has(id) || (!cards.get(id).title && title)) cards.set(id, {id, title});
+        };
+        for (const el of document.querySelectorAll('a[href*="/video/"], [id*="waterfall_item_"]')) {
+         const m = (el.getAttribute('href') || '').match(/\/video\/(\d{15,22})(?!\d)/) || el.id.match(/waterfall_item_(\d{18,20})(?!\d)/);
+         if (m) add(m[1], el.innerText || '');
+        }
+        for (const script of document.scripts) {
+         const text = script.textContent.replace(/\\+"/g, '"');
+         for (const m of text.matchAll(/waterfall_item_(\d{18,20})(?!\d)|"aweme_id"\s*:\s*"(\d{18,20})"/g)) add(m[1] || m[2]);
+        }
+        return Array.from(cards.values());
+       })()`,
        returnByValue: true
       }).catch(() => null);
       for (const card of domCards?.result?.value || []) {
@@ -718,60 +765,118 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
  async function videoComments({awemeId, maxComments = 40, account = null} = {}) {
   return withPage(async cdp => {
    const comments = [];
-   let noteInfo = {id: String(awemeId), title: '', desc: '', user_info: {user_id: '', nickname: ''}};
-   // 确保当前页面在 douyin.com 域下，复用页面内字节官方 bdms 运行时自动签名 fetch
-   const hostRes = await cdp.send('Runtime.evaluate', {expression: 'location.hostname', returnByValue: true}).catch(() => null);
-   if (!/douyin\.com$/i.test(hostRes?.result?.value || '')) {
-    await cdp.send('Page.navigate', {url: 'https://www.douyin.com/'});
+   const videoId = String(awemeId);
+   let noteInfo = {id: videoId, title: '', desc: '', user_info: {user_id: '', nickname: ''}};
+   const origin = 'https://www.douyin.com';
+   const originRes = await cdp.send('Runtime.evaluate', {expression: 'location.origin', returnByValue: true}).catch(() => null);
+   if (originRes?.result?.value !== origin) {
+    await cdp.send('Page.navigate', {url: `${origin}/`});
     await new Promise(r => setTimeout(r, 3500));
    }
-   const idStr = JSON.stringify(String(awemeId));
-   // 1. 页内 fetch 获取视频详情（标题 + 作者信息）
-   try {
-    const detRes = await cdp.send('Runtime.evaluate', {
-     expression: `(async () => {
-      const r = await fetch('/aweme/v1/web/aweme/detail/?device_platform=webapp&aid=6383&channel=channel_pc_web&aweme_id=' + encodeURIComponent(${idStr}), { credentials: 'include' });
-      return await r.text();
-     })()`,
+   const get = async endpoint => {
+    const res = await cdp.send('Runtime.evaluate', {
+     expression: `new Promise(resolve => {
+      if (location.origin !== ${JSON.stringify(origin)}) return resolve(null);
+      const xhr = new XMLHttpRequest();
+      xhr.open('GET', ${JSON.stringify(endpoint)}, true);
+      xhr.withCredentials = true;
+      xhr.timeout = 10000;
+      xhr.onload = () => resolve({status: xhr.status, text: xhr.responseText || '', verify: !!xhr.getResponseHeader('x-tt-verify-passport-decision')});
+      xhr.onerror = xhr.ontimeout = xhr.onabort = () => resolve(null);
+      xhr.send();
+     })`,
      awaitPromise: true,
      returnByValue: true
-    }, 15000);
-    const parsed = JSON.parse(detRes?.result?.value || '{}');
-    const aweme = parsed?.aweme_detail;
+    }, 15000).catch(() => null);
+    return res?.result?.value;
+   };
+   const denied = res => res?.verify || [401, 403, 429].includes(res?.status);
+   const requestBase = 'device_platform=webapp&aid=6383&channel=channel_pc_web&aweme_id=' + encodeURIComponent(videoId);
+   const detail = await get('/aweme/v1/web/aweme/detail/?' + requestBase);
+   if (denied(detail)) throw Error('抖音拒绝读取视频详情或要求验证，请在抖音页面确认');
+   try {
+    const aweme = JSON.parse(detail?.text || '{}')?.aweme_detail;
     if (aweme) {
      noteInfo = {
-      id: String(aweme.aweme_id || awemeId),
+      id: String(aweme.aweme_id || videoId),
       title: String(aweme.desc || '').slice(0, 120),
       desc: String(aweme.desc || ''),
       user_info: {user_id: String(aweme.author?.uid || aweme.author?.sec_uid || ''), nickname: String(aweme.author?.nickname || '')}
      };
     }
    } catch {}
-   // 2. 页内 fetch 分页获取评论列表（自动带 a_bogus / msToken，无需跳页渲染）
    const seen = new Set();
+   const addBatch = batch => {
+    for (const c of batch) {
+     if (comments.length >= maxComments) break;
+     if (seen.has(c.id)) continue;
+     seen.add(c.id);
+     comments.push(c);
+    }
+   };
    let cursor = 0;
+   let needsPage = false;
    for (let page = 0; page < 3 && comments.length < maxComments; page++) {
+    const res = await get('/aweme/v1/web/comment/list/?' + requestBase + `&cursor=${cursor}&count=20&item_type=0`);
+    if (denied(res)) throw Error('抖音拒绝读取评论或要求验证，请在抖音页面确认');
+    if (!res?.text?.trim()) {
+     needsPage = !comments.length;
+     break;
+    }
+    let parsed;
+    try { parsed = JSON.parse(res.text); } catch { break; }
+    if (Number(parsed?.status_code || 0) !== 0) break;
+    const batch = normalizeDouyinCommentsPayload(parsed);
+    addBatch(batch);
+    if (!batch.length && !Array.isArray(parsed?.comments) && !comments.length) needsPage = true;
+    if (!parsed?.has_more || !batch.length) break;
+    cursor = Number(parsed.cursor) || (cursor + 20);
+    await new Promise(r => setTimeout(r, 600));
+   }
+   if (needsPage) {
+    // 仅回读目标视频页面自然发出的评论列表请求，不重放请求。
+    const pending = new Set();
+    const completed = [];
+    const offResponse = cdp.on('Network.responseReceived', ({requestId, response}) => {
+     try {
+      const url = new URL(response.url);
+      if (url.origin === origin && url.pathname.replace(/\/$/, '') === '/aweme/v1/web/comment/list' &&
+          url.searchParams.get('aweme_id') === videoId && response.status >= 200 && response.status < 300 &&
+          !Object.entries(response.headers || {}).some(([key, value]) => key.toLowerCase() === 'x-tt-verify-passport-decision' && value)) {
+       pending.add(requestId);
+      }
+     } catch {}
+    });
+    const offFinished = cdp.on('Network.loadingFinished', ({requestId}) => {
+     if (pending.delete(requestId)) completed.push(requestId);
+    });
     try {
-     const cRes = await cdp.send('Runtime.evaluate', {
-      expression: `(async () => {
-       const r = await fetch('/aweme/v1/web/comment/list/?device_platform=webapp&aid=6383&channel=channel_pc_web&aweme_id=' + encodeURIComponent(${idStr}) + '&cursor=${cursor}&count=20&item_type=0', { credentials: 'include' });
-       return await r.text();
-      })()`,
-      awaitPromise: true,
-      returnByValue: true
-     }, 15000);
-     const parsed = JSON.parse(cRes?.result?.value || '{}');
-     const batch = normalizeDouyinCommentsPayload(parsed);
-     for (const c of batch) {
-      if (seen.has(c.id)) continue;
-      seen.add(c.id);
-      comments.push(c);
-      if (comments.length >= maxComments) break;
+     const nav = await cdp.send('Page.navigate', {url: `${origin}/video/${encodeURIComponent(videoId)}`}, 15000);
+     if (!nav?.errorText) {
+      const deadline = Date.now() + 10000;
+      let receivedList = false;
+      while (Date.now() < deadline && !receivedList && comments.length < maxComments) {
+       const requestId = completed.shift();
+       if (!requestId) {
+        await new Promise(r => setTimeout(r, 200));
+        continue;
+       }
+       try {
+        const body = await cdp.send('Network.getResponseBody', {requestId}, Math.max(1, Math.min(3000, deadline - Date.now())));
+        const text = body?.base64Encoded ? Buffer.from(body.body, 'base64').toString('utf8') : body?.body;
+        for (const parsed of parseDouyinJsonChunks(text || '')) {
+         if (Number(parsed?.status_code || 0) !== 0) continue;
+         const batch = normalizeDouyinCommentsPayload(parsed);
+         addBatch(batch);
+         if (batch.length || Array.isArray(parsed?.comments)) receivedList = true;
+        }
+       } catch {}
+      }
      }
-     if (!parsed?.has_more || !batch.length) break;
-     cursor = Number(parsed?.cursor) || (cursor + 20);
-     await new Promise(r => setTimeout(r, 600));
-    } catch { break; }
+    } finally {
+     offFinished();
+     offResponse();
+    }
    }
    return {note: noteInfo, comments, has_more: false};
   }, {visible: true, minimized: true, account});
@@ -808,7 +913,8 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
    try {
     let prep = {found: false};
     let unloginHits = 0;
-    const boxDeadline = Date.now() + 20000;
+    let reloginTried = false;
+    let boxDeadline = Date.now() + 20000;
     while (Date.now() < boxDeadline && !prep.found) {
      const boxPrep = await cdp.send('Runtime.evaluate', {
       expression: `(() => {
@@ -914,6 +1020,13 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
      }).catch(() => null);
      prep = boxPrep?.result?.value || {found: false};
      if (prep.unlogged) {
+      if (!reloginTried) {
+       reloginTried = true;
+       if (await tryOneClickRelogin(cdp)) {
+        boxDeadline = Date.now() + 20000;
+        continue;
+       }
+      }
       unloginHits++;
       if (unloginHits >= 2) {
        put('check', {id: 'douyin-check', connected: true, loggedIn: false, platformId: '', username: '', error: '登录态已过期', at: now()});
@@ -1130,7 +1243,16 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
       const r = el.getBoundingClientRect();
       return { tag: el.tagName, cls: String(el.className || '').slice(0, 80), ce: el.getAttribute('contenteditable'), rect: [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)], html: el.outerHTML.replace(/\\s+/g, ' ').slice(0, 260) };
      });
-     return { href: location.href, title: document.title, editables };
+     return { href: location.href, title: document.title, editables,
+       search: location.pathname.startsWith('/search/') ? {
+        ready: document.readyState,
+        text: (document.body?.innerText || '').slice(0, 900),
+        videos: document.querySelectorAll('a[href*="/video/"]').length,
+        waterfall: document.querySelectorAll('[id*="waterfall_item_"]').length,
+        scriptsWithAwemeIds: Array.from(document.scripts).filter(el => el.textContent.includes('aweme_id')).length,
+        frames: Array.from(document.querySelectorAll('iframe'), el => ({origin: (() => { try { return new URL(el.src).origin; } catch { return ''; } })(), title: el.title})),
+        loginControls: Array.from(document.querySelectorAll('button, [role="button"], a, div, span')).filter(el => ['一键登录', 'One-click login'].includes((el.innerText || '').trim()) && el.getBoundingClientRect().width > 0).slice(-8).map(el => { const r = el.getBoundingClientRect(); return {tag: el.tagName, width: r.width, height: r.height, hit: el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))}; })
+       } : null };
     })()`,
     awaitPromise: true,
     returnByValue: true
@@ -1206,6 +1328,22 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
   }, {visible: true, minimized: true, account});
  }
 
+ async function setWindowVisibility({visible = true, account = null} = {}) {
+  return withPage(async cdp => {
+   const winRes = await cdp.send('Browser.getWindowForTarget').catch(() => null);
+   const windowId = winRes?.windowId;
+   if (Number.isInteger(windowId)) {
+    await cdp.send('Browser.setWindowBounds', {windowId, bounds: {windowState: 'normal'}}).catch(() => {});
+    const bounds = visible
+     ? {left: 80, top: 40, width: 1360, height: 860, windowState: 'normal'}
+     : {left: -3200, top: -3200, width: 1536, height: 864, windowState: 'normal'};
+    await cdp.send('Browser.setWindowBounds', {windowId, bounds}).catch(() => {});
+   }
+   if (visible) await cdp.send('Page.bringToFront').catch(() => {});
+   return {ok: true, visible, windowId: windowId ?? null};
+  }, {visible: true, minimized: !visible, account});
+ }
+
  async function closeAll() {
   for (const slot of ['default', 'slot-1', 'slot-2', 'slot-3']) {
    const sp = resolveSandboxSpec(root, 'douyin', {slot});
@@ -1237,6 +1375,7 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
   readThread,
   diagnosePage,
   handle2FA,
+  setWindowVisibility,
   close,
   closeAll
  };

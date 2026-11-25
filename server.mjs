@@ -305,6 +305,8 @@ async function executeRemoteAction(action,payload={}){
  if(action==='delete-account')return route('POST','/api/accounts/delete',payload);
  if(action==='probe-proxy')return route('POST','/api/accounts/probe-proxy',payload);
  if(action==='open-sandbox')return route('POST','/api/accounts/open-sandbox',payload);
+ if(action==='show-sandbox')return route('POST','/api/accounts/show-sandbox',payload);
+ if(action==='hide-sandbox')return route('POST','/api/accounts/hide-sandbox',payload);
  if(action==='seeding-create')return route('POST','/api/seeding/create',payload);
  if(action==='seeding-cancel')return route('POST','/api/seeding/cancel',payload);
  if(action==='seeding-run-step')return route('POST','/api/seeding/run-step',payload);
@@ -656,6 +658,15 @@ if(method==='GET'&&url==='/api/state'){const s=settings();feedback.sync();return
   if(!xhsEdge)throw Error('本机小红书独立沙箱执行器未启用');
   const r=await xhsEdge.getLoginQrcode({account:acc});
   return {ok:true,platform:'xiaohongshu',...r,account:get(acc.id)};
+ }
+ if(method==='POST'&&(url==='/api/accounts/show-sandbox'||url==='/api/accounts/hide-sandbox')){
+  const visible=url==='/api/accounts/show-sandbox';
+  const acc=b.id?get(b.id):null;
+  must(acc,'请先选择账号');
+  const isDy=acc.platform==='douyin'||String(acc.platformId||'').startsWith('dy:');
+  if(isDy&&douyin?.setWindowVisibility)return douyin.setWindowVisibility({visible,account:acc});
+  if(!isDy&&xhsEdge?.setWindowVisibility)return xhsEdge.setWindowVisibility({visible,account:acc});
+  throw Error('当前平台暂不支持窗口拉回/隐藏');
  }
  if(method==='POST'&&url==='/api/tasks'){const lead=get(b.leadId),account=get(b.accountId);must(lead?.userId&&account?.platformId,'线索或账号不存在');must(!isBlocked(lead.userId),'该用户已停止触达');must(!all('task').some(t=>t.userId===lead.userId&&t.status!=='已取消'&&t.status!=='已完成'),'该用户已有进行中的任务');return put('task',{id:randomUUID(),leadId:lead.id,userId:lead.userId,accountId:account.id,status:'待处理',createdAt:now()})}
  if(method==='POST'&&url==='/api/event'){must(b.eventId&&b.taskId,'缺少事件ID或任务ID');if(get(b.eventId))return {ok:true,duplicate:true};const t=get(b.taskId);must(t?.leadId,'任务不存在');must(['评论成功','私信成功','发送失败','结果未知','收到回复','有效咨询','预约试听','已成交','已拒绝'].includes(b.action),'动作无效');const l=get(t.leadId);must(!(isBlocked(l.userId)&&['评论成功','私信成功'].includes(b.action)),'该用户已停止触达');const related=b.relatedEventId?get(b.relatedEventId):null;if(b.relatedEventId)must(related?.taskId===t.id&&['评论成功','私信成功'].includes(related.action),'请选择同一任务的成功触达记录');const e={id:b.eventId,relatedEventId:related?.id||'',channel:related?(related.action==='私信成功'?'dm':'comment'):(b.action==='私信成功'?'dm':b.action==='评论成功'?'comment':''),taskId:t.id,accountId:t.accountId,leadId:t.leadId,action:b.action,note:String(b.note||''),at:now(),source:'人工回填'};db.exec('BEGIN');try{put('event',e);if(['已拒绝','已成交'].includes(b.action)){for(const other of all('lead').filter(x=>x.userId===l.userId))put('lead',{...other,status:b.action});for(const task of all('task').filter(x=>x.userId===l.userId))put('task',{...task,status:'已完成'})}else{put('lead',{...l,status:b.action});put('task',{...t,status:'跟进中'})}db.exec('COMMIT')}catch(e){db.exec('ROLLBACK');throw e}return e}
