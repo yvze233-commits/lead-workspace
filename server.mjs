@@ -36,12 +36,25 @@ import packageInfo from './package.json' with {type:'json'};
 import http from 'node:http';
 import os from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
-import { mkdirSync,readFileSync,readdirSync,statSync,existsSync } from 'node:fs';
+import { mkdirSync,readFileSync,readdirSync,statSync,existsSync,chmodSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 const root=path.dirname(fileURLToPath(import.meta.url));
 const dir=process.env.DATA_DIR||path.join(root,'data'); mkdirSync(dir,{recursive:true});
+// 自动解除微信接收目录（xwechat_files / WeChat Files）自动打上的只读属性，防止 SQLite 报 readonly database
+if(process.platform==='win32'&&process.env.NODE_ENV!=='test'){
+ try{
+  for(const ext of ['','-wal','-shm','-journal']){
+   const f=path.join(dir,'leads.db'+ext);
+   if(existsSync(f))try{chmodSync(f,0o666);}catch{}
+  }
+  if(/wechat|xwechat/i.test(root)){
+   execFileSync('attrib',['-R',path.join(dir,'*'),'/S','/D'],{windowsHide:true,timeout:5000});
+  }
+ }catch{}
+}
 const logger=createLogger({root,file:path.join(dir,'logs','app.log'),echo:process.env.NODE_ENV!=='test'});
 if(process.env.NODE_ENV!=='test'){logger.captureConsole('server');logger.captureProcess('server');}
 const db=new DatabaseSync(path.join(dir,'leads.db'));

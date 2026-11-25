@@ -1,5 +1,6 @@
 @echo off
 cd /d "%~dp0"
+attrib -R "%~dp0*" /S /D >nul 2>&1
 set "WORKSPACE_NODE=%~dp0runtime\node\node.exe"
 if not exist "%WORKSPACE_NODE%" set "WORKSPACE_NODE=node"
 "%WORKSPACE_NODE%" -e "process.exit(Number(process.versions.node.split('.')[0]) >= 24 ? 0 : 1)" >nul 2>&1
