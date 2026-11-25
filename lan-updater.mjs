@@ -1,7 +1,8 @@
 // 局域网零依赖热更新引擎（LAN OTA Updater）
 // 原则：只同步业务代码（*.mjs、public/*、启动脚本），严禁触碰 data/、hub-data/、deployment/、runtime/。
 import {createHash} from 'node:crypto';
-import {existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync, renameSync} from 'node:fs';
+import {execFileSync} from 'node:child_process';
+import {existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync, renameSync, chmodSync, unlinkSync} from 'node:fs';
 import path from 'node:path';
 
 const ALLOWED_ROOT_FILES = new Set([
@@ -132,9 +133,15 @@ export async function applyRemoteUpdate({root, hubBaseUrl, token, deviceId = '',
   try {
    renameSync(tmp, dest);
   } catch {
+   try { if (process.platform === 'win32') execFileSync('attrib', ['-R', '-S', '-H', dest], {windowsHide: true, timeout: 3000}); } catch {}
    try { chmodSync(dest, 0o666); } catch {}
-   writeFileSync(dest, buf);
-   try { unlinkSync(tmp); } catch {}
+   try {
+    writeFileSync(dest, buf);
+   } catch {
+    try { unlinkSync(dest); } catch {}
+    renameSync(tmp, dest);
+   }
+   try { if (existsSync(tmp)) unlinkSync(tmp); } catch {}
   }
  }
 

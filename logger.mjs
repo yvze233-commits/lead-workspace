@@ -33,7 +33,7 @@ export function createLogger({root, file = path.join(root, 'data', 'logs', 'app.
     const text = redact(JSON.stringify(extra) ?? 'null');
     try { entry.extra = text.length <= 8000 ? JSON.parse(text) : {truncated: text.slice(0, 4000)}; } catch { entry.extra = {truncated: text.slice(0, 4000)}; }
    }
-   rotateLog(file);
+   try { rotateLog(file); } catch {}
    appendFileSync(file, JSON.stringify(entry) + '\n');
   } catch {} finally { writing = false; }
  }
