@@ -965,6 +965,8 @@ function accountWorkspace(){
    <td>${badge(a.status||'已登记')}</td>
    <td><div class="form-actions">
     <button type="button" class="primary" data-account-sandbox="${esc(a.id)}">打开沙箱扫码</button>
+    <button type="button" data-account-show="${esc(a.id)}">拉回桌面介入</button>
+    <button type="button" data-account-hide="${esc(a.id)}">藏回后台</button>
     ${a.proxyUrl?`<button type="button" data-account-probe="${esc(a.id)}">测 IP 属地</button>`:''}
     <button type="button" data-account-edit="${esc(a.id)}">配置人设/IP</button>
     <button type="button" data-account-delete="${esc(a.id)}">删除</button>
@@ -1605,6 +1607,16 @@ document.addEventListener('click',async e=>{
     }else{
      toast('代理出口检测失败：'+(res.error||'连接超时'));
     }
+   }finally{b.disabled=false;b.textContent=orig;}
+   return;
+  }
+  if(b.dataset.accountShow||b.dataset.accountHide){
+   const isShow=Boolean(b.dataset.accountShow);
+   const accId=b.dataset.accountShow||b.dataset.accountHide;
+   b.disabled=true;const orig=b.textContent;b.textContent=isShow?'拉回中…':'隐藏中…';
+   try{
+    await api(isShow?'accounts/show-sandbox':'accounts/hide-sandbox',{id:accId});
+    toast(isShow?'已把该账号的后台沙箱窗口拉回主屏幕正中央，可直接人工过验证码':'已把该账号沙箱窗口隐藏回屏幕外后台运行');
    }finally{b.disabled=false;b.textContent=orig;}
    return;
   }

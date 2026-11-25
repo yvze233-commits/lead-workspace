@@ -1128,6 +1128,22 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
   }, {visible: true, account});
  }
 
+ async function setWindowVisibility({visible = true, account = null} = {}) {
+  return withPage(async cdp => {
+   const winRes = await cdp.send('Browser.getWindowForTarget').catch(() => null);
+   const windowId = winRes?.windowId;
+   if (Number.isInteger(windowId)) {
+    await cdp.send('Browser.setWindowBounds', {windowId, bounds: {windowState: 'normal'}}).catch(() => {});
+    const bounds = visible
+     ? {left: 80, top: 40, width: 1360, height: 860, windowState: 'normal'}
+     : {left: -3200, top: -3200, width: 1440, height: 900, windowState: 'normal'};
+    await cdp.send('Browser.setWindowBounds', {windowId, bounds}).catch(() => {});
+   }
+   if (visible) await cdp.send('Page.bringToFront').catch(() => {});
+   return {ok: true, visible, windowId: windowId ?? null};
+  }, {visible: true, minimized: !visible, account});
+ }
+
  function close() {
   try { browserProc?.kill(); } catch {}
   browserProc = null;
@@ -1157,6 +1173,7 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
   feedDetail,
   readThread,
   replyComment,
+  setWindowVisibility,
   close,
   closeAll
  };
