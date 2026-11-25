@@ -72,7 +72,7 @@ function backup() {
 
 function runBackup() {
  try {backup();}
- catch (error) {appendFileSync(path.join(data, 'supervisor.log'), new Date().toISOString() + ' backup: ' + error.message + '\n');}
+ catch (error) {try {appendFileSync(path.join(data, 'supervisor.log'), new Date().toISOString() + ' backup: ' + error.message + '\n');} catch {}}
 }
 
 let browserOpened = false;
@@ -147,7 +147,7 @@ try {
   if (response.ok)health = await response.json();
  } catch {}
  if (health?.app === 'tikhub-leads')throw Error('工作台端口上已有实例，请先停止原工作台。');
- maintainWorkspace(root);
+ try { maintainWorkspace(root); } catch {}
  await ensureHubProcess();
  if (process.env.LEAD_XHS_ENGINE === 'mcp') {
   starting = startBundledExecutor(root, {autoDownload: true, allowFallbackPort: !process.env.LEAD_EXECUTOR_PORT, signal: startup.signal});

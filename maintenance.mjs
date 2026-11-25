@@ -9,9 +9,11 @@ export function maintainWorkspace(root){
  for(const file of [path.join(root,'data','supervisor.log'),path.join(root,'data','executor','service.log'),path.join(root,'data','logs','app.log')])rotateLog(file);
 }
 export function rotateLog(file){
-  if(!existsSync(file)||statSync(file).size<5*1024*1024)return;
-  if(existsSync(file+'.3'))unlinkSync(file+'.3');
-  for(let i=2;i>=1;i--)if(existsSync(file+'.'+i))renameSync(file+'.'+i,file+'.'+(i+1));
-  renameSync(file,file+'.1');
+  try{
+   if(!existsSync(file)||statSync(file).size<5*1024*1024)return;
+   if(existsSync(file+'.3'))try{unlinkSync(file+'.3');}catch{}
+   for(let i=2;i>=1;i--)if(existsSync(file+'.'+i))try{renameSync(file+'.'+i,file+'.'+(i+1));}catch{}
+   renameSync(file,file+'.1');
+  }catch{}
 }
 export function appendBoundedLog(file,chunk){rotateLog(file);appendFileSync(file,chunk);}
