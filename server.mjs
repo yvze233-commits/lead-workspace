@@ -335,8 +335,13 @@ async function executeRemoteAction(action,payload={}){
  if(action==='recover-nav-unknowns'){
   let recovered=0;
   for(const x of all('execution')){
-   if(x.status==='结果未知'&&/浏览器未连接|Page\.navigate/.test(String(x.error||''))){
-    put('execution',{...x,status:'发送前失败',verificationClosedAt:now()});
+   if(x.status==='结果未知'&&/浏览器未连接|Page\.navigate|执行期间服务重启/.test(String(x.error||''))){
+    put('execution',{...x,status:'发送前失败',error:'',retriedAt:now(),verificationClosedAt:now()});
+    const lead=x.leadId?get(x.leadId):null;
+    if(lead){
+     const wj=get('workflow:'+lead.userId);
+     if(wj&&wj.executionId===x.id)put('workflow-job',{...wj,status:'已取消',error:'',retryAllowed:false,updatedAt:now()});
+    }
     recovered++;
    }
   }
