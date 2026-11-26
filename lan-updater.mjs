@@ -80,6 +80,26 @@ export function buildCodeManifest(root) {
  };
 }
 
+// 自动轮询失败退避：25s → 60s → 180s（封顶），成功即重置；相同报错 dedupeMs 内只记 1 条日志，避免主控离线/TUN 抖动刷爆 logs 表
+export function createUpdateBackoff({steps = [25000, 60000, 180000], dedupeMs = 300000, clock = () => Date.now()} = {}) {
+ let failures = 0, nextAt = 0, lastMsg = '', lastLoggedAt = 0;
+ return {
+  shouldCheck() { return clock() >= nextAt; },
+  success() { failures = 0; nextAt = 0; lastMsg = ''; lastLoggedAt = 0; },
+  // 返回 true 表示本次失败需要写日志
+  failure(message) {
+   failures++;
+   nextAt = clock() + steps[Math.min(failures, steps.length) - 1];
+   const msg = String(message || '');
+   const t = clock();
+   if (msg === lastMsg && t - lastLoggedAt < dedupeMs) return false;
+   lastMsg = msg; lastLoggedAt = t;
+   return true;
+  },
+  state() { return {failures, nextCheckAt: nextAt ? new Date(nextAt).toISOString() : ''}; }
+ };
+}
+
 export function readAllowedUpdateFile(root, relPath) {
  const norm = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
  if (!isAllowedUpdatePath(norm)) throw Object.assign(Error('不允许访问的更新文件路径'), {statusCode: 403});

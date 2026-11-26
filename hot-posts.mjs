@@ -281,6 +281,9 @@ export function installHotPosts({all, get, put, now, enqueueAnalysis, executorSo
 
   const saved = get('hot-post:' + post.feedId) || {id: 'hot-post:' + post.feedId, feedId: post.feedId, createdAt: now()};
   const staggerMs = process.env.NODE_ENV === 'test' ? 0 : Math.floor(Math.random() * 180000);
+  // 单视频连续无新增评论自动降频：间隔 ×1 → ×2 → ×4 → ×8（封顶），一旦刷出新评论立即恢复原间隔，避免反复重进同一批老视频
+  const zeroStreak = added > 0 ? 0 : (saved.zeroStreak || 0) + 1;
+  const cooldownFactor = 2 ** Math.min(zeroStreak, 3);
   const updated = put('hot-post', {
    ...saved,
    platform: isDy ? 'douyin' : 'xhs',
@@ -291,7 +294,8 @@ export function installHotPosts({all, get, put, now, enqueueAnalysis, executorSo
    maxTeamComments: saved.maxTeamComments ?? post.maxTeamComments ?? 6,
    keyword: post.keyword || saved.keyword || '热帖蹲守',
    lastPolledAt: now(),
-   nextPollAt: new Date(Date.parse(now()) + config().intervalMinutes * 60000 + staggerMs).toISOString(),
+   nextPollAt: new Date(Date.parse(now()) + config().intervalMinutes * 60000 * cooldownFactor + staggerMs).toISOString(),
+   zeroStreak,
    lastNewLeads: added,
    totalNewLeads: (saved.totalNewLeads || 0) + added,
    lastError: ''
@@ -310,10 +314,15 @@ export function installHotPosts({all, get, put, now, enqueueAnalysis, executorSo
   try {
    const matchesLang = p => cfg.languageFilter === 'all' || p.language === 'all' || p.language === cfg.languageFilter;
    const allPosts = listPosts().filter(p => !p.muted && (p.platform === 'douyin' || p.xsecToken));
+   // 抖音遇到验证码中间页后整体暂停蹲守，等人工「拉回桌面介入」完成验证；手动「立即巡检」(force) 视为已处理并解除暂停
+   const dyPause = get('hot-posts-pause:douyin');
+   if (force && dyPause?.pausedUntil) put('config', {...dyPause, pausedUntil: '', clearedAt: now()});
+   let dyPaused = !force && !!dyPause?.pausedUntil && Date.parse(dyPause.pausedUntil) > Date.parse(now());
    const targets = feedId
     ? allPosts.filter(p => p.feedId === feedId)
-    : allPosts.filter(p => !p.teamFull && matchesLang(p) && (force || !p.nextPollAt || Date.parse(p.nextPollAt) <= Date.parse(now()))).slice(0, cfg.maxPostsPerRun);
+    : allPosts.filter(p => !p.teamFull && !(dyPaused && p.platform === 'douyin') && matchesLang(p) && (force || !p.nextPollAt || Date.parse(p.nextPollAt) <= Date.parse(now()))).slice(0, cfg.maxPostsPerRun);
    for (const post of targets) {
+    if (dyPaused && post.platform === 'douyin') continue;
     checked++;
     try {
      const r = await pollOne(post);
@@ -330,6 +339,11 @@ export function installHotPosts({all, get, put, now, enqueueAnalysis, executorSo
       nextPollAt: new Date(Date.parse(now()) + Math.min(3600000, cfg.intervalMinutes * 60000)).toISOString(),
       lastError: err.message
      });
+     if (post.platform === 'douyin' && err?.verificationRequired) {
+      dyPaused = true;
+      put('config', {id: 'hot-posts-pause:douyin', pausedUntil: new Date(Date.parse(now()) + 3600000).toISOString(), reason: err.message, feedId: post.feedId, at: now()});
+      log('warn', 'hot-posts', '抖音热帖蹲守遇到验证码，已暂停本轮及后续 60 分钟抖音蹲守，不再反复跳页。请在多账号沙箱点「拉回桌面介入」手动完成验证，再点「藏回后台」，然后点「立即巡检」恢复', {feedId: post.feedId, alert: 'DOUYIN_CAPTCHA'});
+     }
      if (feedId) throw err;
     }
    }
@@ -402,7 +416,7 @@ export function installHotPosts({all, get, put, now, enqueueAnalysis, executorSo
   toggle,
   configure,
   state: () => ({
-   hotPostsConfig: {...config(), polling},
+   hotPostsConfig: {...config(), polling, douyinPausedUntil: (p => p?.pausedUntil && Date.parse(p.pausedUntil) > Date.parse(now()) ? p.pausedUntil : '')(get('hot-posts-pause:douyin')), douyinPauseReason: get('hot-posts-pause:douyin')?.reason || ''},
    hotPosts: listPosts()
   })
  };

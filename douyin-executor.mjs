@@ -92,6 +92,11 @@ class CDPClient {
 }
 
 // 解析标准 JSON 或抖音流式分块（HTTP chunked stream）响应
+// 识别抖音「验证码中间页」/滑块/图片验证页（仅用于检测并暂停、提示人工处理，不做任何自动滑过）
+export function isDouyinVerifyPage(text) {
+ return /验证码中间页|请完成下列验证|拖动滑块|完成拼图|Verify to continue|captcha/i.test(String(text || ''));
+}
+
 export function parseDouyinJsonChunks(rawText) {
  const text = String(rawText || '').trim();
  if (!text) return [];
@@ -793,7 +798,7 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
    const denied = res => res?.verify || [401, 403, 429].includes(res?.status);
    const requestBase = 'device_platform=webapp&aid=6383&channel=channel_pc_web&aweme_id=' + encodeURIComponent(videoId);
    const detail = await get('/aweme/v1/web/aweme/detail/?' + requestBase);
-   if (denied(detail)) throw Error('抖音拒绝读取视频详情或要求验证，请在抖音页面确认');
+   if (denied(detail)) throw Object.assign(Error('抖音拒绝读取视频详情或要求验证，请在抖音页面确认'), {verificationRequired: true});
    try {
     const aweme = JSON.parse(detail?.text || '{}')?.aweme_detail;
     if (aweme) {
@@ -818,7 +823,7 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
    let needsPage = false;
    for (let page = 0; page < 3 && comments.length < maxComments; page++) {
     const res = await get('/aweme/v1/web/comment/list/?' + requestBase + `&cursor=${cursor}&count=20&item_type=0`);
-    if (denied(res)) throw Error('抖音拒绝读取评论或要求验证，请在抖音页面确认');
+    if (denied(res)) throw Object.assign(Error('抖音拒绝读取评论或要求验证，请在抖音页面确认'), {verificationRequired: true});
     if (!res?.text?.trim()) {
      needsPage = !comments.length;
      break;
@@ -876,6 +881,13 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
     } finally {
      offFinished();
      offResponse();
+    }
+    if (!comments.length) {
+     // 回退打开视频页后若被抖音拦到「验证码中间页」，立即抛出 verificationRequired，交给上层暂停并提示人工处理（绝不自动滑块）
+     const pageTxt = await cdp.send('Runtime.evaluate', {expression: `(document.title + ' ' + (document.body?.innerText || '')).replace(/\\s+/g, ' ').slice(0, 300)`, returnByValue: true}).catch(() => null);
+     if (isDouyinVerifyPage(pageTxt?.result?.value)) {
+      throw Object.assign(Error('抖音弹出图片/滑块验证码（验证码中间页），请在多账号沙箱点「拉回桌面介入」手动完成后再「藏回后台」'), {verificationRequired: true, code: 'DOUYIN_CAPTCHA'});
+     }
     }
    }
    return {note: noteInfo, comments, has_more: false};

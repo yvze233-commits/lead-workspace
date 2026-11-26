@@ -28,7 +28,7 @@ import {installMatrixSeeding} from './matrix-seeding.mjs';
 import {getWhitelistConfig,getTeamRoster,parseWhitelistInput,isWhitelistedUser,mergeTeamRoster} from './whitelist.mjs';
 import {createHubBridge,detectLanIps} from './hub-bridge.mjs';
 import {createLanDiscovery} from './lan-discovery.mjs';
-import {buildCodeManifest,applyRemoteUpdate} from './lan-updater.mjs';
+import {buildCodeManifest,applyRemoteUpdate,createUpdateBackoff} from './lan-updater.mjs';
 import {createLogger} from './logger.mjs';
 import {createNetworkDoctor,summarizeDiagnosis} from './network-doctor.mjs';
 import {installLogShipper} from './log-shipper.mjs';
@@ -255,6 +255,7 @@ if(process.env.NODE_ENV!=='test'){
 // 局域网热更新（LAN OTA）：分机检测到主控机发布新代码指纹后自动增量拉取并在空闲时 1 秒热重启生效
 const localManifestInit=(()=>{try{return buildCodeManifest(root);}catch{return {bundleHash:'',fileCount:0,version:packageInfo.version};}})();
 const updaterState={bundleHash:localManifestInit.bundleHash,updating:false,pendingRestart:false,lastCheckAt:'',lastUpdatedAt:'',lastError:'',updatedFiles:[]};
+const updaterBackoff=createUpdateBackoff();
 function isWorkspaceBusy(){
  return all('collection').some(j=>j.status==='运行中')||all('execution').some(x=>x.status==='发送中')||activeAICalls>0;
 }
@@ -277,7 +278,7 @@ async function checkAndApplyLanUpdate({manual=false}={}){
  try{
   const hubBaseUrl=String(rc.url).replace(/\/api\/ingest\/?$/,'');
   const res=await applyRemoteUpdate({root,hubBaseUrl,token:rc.token,deviceId:rc.deviceId||'',log:logger.log});
-  updaterState.bundleHash=res.bundleHash||updaterState.bundleHash;
+  updaterState.bundleHash=res.bundleHash||updaterState.bundleHash;updaterBackoff.success();
   if(res.updated>0){
    updaterState.lastUpdatedAt=now();
    updaterState.updatedFiles=res.files||[];
@@ -288,7 +289,8 @@ async function checkAndApplyLanUpdate({manual=false}={}){
   return {...res,restarting:false,pendingRestart:false};
  }catch(e){
   updaterState.lastError=e.message;
-  logger.warn('updater','局域网热更新检查失败：'+e.message);
+  const shouldLog=updaterBackoff.failure(e.message);
+  if(manual||shouldLog)logger.warn('updater','局域网热更新检查失败：'+e.message+(manual?'':`（自动检查已退避，连续失败 ${updaterBackoff.state().failures} 次，相同报错 5 分钟内只记 1 条）`));
   if(manual)throw e;
   return {ok:false,error:e.message};
  }finally{
@@ -398,6 +400,7 @@ async function pollRemoteHubCommands(){
 if(process.env.NODE_ENV!=='test'&&!hubBridge.isMaster()){
  setInterval(()=>{
   if(updaterState.pendingRestart){triggerHotRestartIfIdle();return;}
+  if(!updaterBackoff.shouldCheck())return;
   checkAndApplyLanUpdate({manual:false}).catch(()=>{});
  },25000).unref();
  setInterval(()=>{

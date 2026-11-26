@@ -109,7 +109,7 @@ export function installCampaigns({all,get,put,now,collector,isBlocked=()=>false}
    for(const c of all('campaign').filter(c=>c.autoTopUp&&!c.paused)){
     const j=get(c.collectionId);
     if(!j||j.sourceExhausted||busyPlats.has(j.provider==='douyin'?'douyin':'xhs'))continue;
-    if(!['已完成','完成 · AI 部分失败'].includes(j.status)||j.pages>=3||j.requests>=j.maxRequests||!hasCapacity(c))continue;
+    if(!['已完成','完成 · AI 部分失败'].includes(j.status)||(j.provider==='executor'||j.provider==='douyin'?j.pages>=6:(j.pages>=3||j.requests>=j.maxRequests))||!hasCapacity(c))continue;
     const leads=all('lead').filter(l=>campaignIds(l).includes(j.id)&&!isBlocked(l.userId));
     const waitingForAnalysis=leads.some(l=>!l.analysis&&analysisJobs.get(l.id)?.status!=='失败');
     const actionable=leads.some(l=>isCommentReplyTarget(l)&&hasCourseIntent(l)&&l.feedId&&(l.platform==='douyin'||l.xsecToken)&&
