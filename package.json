@@ -3,9 +3,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "start": "node supervisor.mjs",
-    "test": "node --test independent-verification.test.mjs delivery-fixes.test.mjs bundled-executor.test.mjs installation.test.mjs release-audit.test.mjs insights.test.mjs auto-review.test.mjs tests.mjs analysis-queue.test.mjs automation.test.mjs collection-plan.test.mjs collector.test.mjs executor.test.mjs executor-collector-pacing.test.mjs feedback.test.mjs hub.test.mjs metrics.test.mjs operations.test.mjs overhaul.test.mjs schedules.test.mjs workflow.test.mjs task-flow.test.mjs product-ui.test.mjs",
-    "hub": "node hub.mjs"
+    "start": "node src/supervisor.mjs",
+    "test": "node --test tests/independent-verification.test.mjs tests/delivery-fixes.test.mjs tests/bundled-executor.test.mjs tests/installation.test.mjs tests/release-audit.test.mjs tests/insights.test.mjs tests/auto-review.test.mjs tests/tests.mjs tests/analysis-queue.test.mjs tests/automation.test.mjs tests/collection-plan.test.mjs tests/collector.test.mjs tests/executor.test.mjs tests/executor-collector-pacing.test.mjs tests/feedback.test.mjs tests/hub.test.mjs tests/metrics.test.mjs tests/operations.test.mjs tests/overhaul.test.mjs tests/schedules.test.mjs tests/workflow.test.mjs tests/task-flow.test.mjs tests/product-ui.test.mjs",
+    "hub": "node src/hub.mjs"
   },
   "engines": {
     "node": ">=24"
