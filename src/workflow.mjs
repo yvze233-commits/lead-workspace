@@ -235,10 +235,17 @@ export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,publish
   if(!Number.isInteger(activeStartHour)||activeStartHour<0||activeStartHour>23||!Number.isInteger(activeEndHour)||activeEndHour<0||activeEndHour>23)throw Error('活跃时段小时需为 0–23 的整数');
   return put('config',{id:'workflow-config',enabled:b.enabled===true,accountId,dailyDraftLimit:limit,commentExperience:experience,minIntervalSeconds,maxIntervalSeconds,maxCommentsPerFeed,activeHoursEnabled,activeStartHour,activeEndHour});
  }
+ function isNonRetryableError(err){
+  return /已停用|旧账号已移除|已取消该条|无法找到目标评论或回复按钮|已停止触达|没有明确的选课意向/.test(String(err||''));
+ }
+ function isRepeatedDomFailure(taskId,err){
+  if(!taskId||!/无法找到|未找到.*评论输入框/.test(String(err||'')))return false;
+  return all('execution').filter(e=>e.taskId===taskId&&e.status==='发送前失败').length>=3;
+ }
  function clearFailedExecutions(taskId){
   if(!taskId)return;
   for(const x of all('execution').filter(e=>e.taskId===taskId&&e.status==='发送前失败'&&!e.retriedAt)){
-   put('execution',{...x,retriedAt:now(),error:''});
+   put('execution',{...x,retriedAt:now()});
   }
  }
  function retry(id){
@@ -249,13 +256,16 @@ export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,publish
   return put('workflow-job',{...j,retryAllowed:true,status:'排队中',attempts:0,prepareFailures:0,nextAttemptAt:'',error:''});
  }
  function retryFailed({campaignId=''}={}){
-  let count=0;
+  let count=0,skipped=0;
   for(const j of all('workflow-job')){
    const lead=get(j.leadId);
    if(campaignId&&lead&&lead.collectionId!==campaignId&&!(lead.collectionIds||[]).includes(campaignId))continue;
    const hasActive=all('execution').some(x=>x.taskId===j.taskId&&!['已取消','发送前失败'].includes(x.status));
    if(hasActive)continue;
    if(['发送前失败','失败','等待重试','预算暂停'].includes(j.status)||j.error){
+    const latestFail=all('execution').filter(e=>e.taskId===j.taskId&&e.status==='发送前失败').sort((a,b)=>String(b.finishedAt||b.createdAt||'').localeCompare(String(a.finishedAt||a.createdAt||'')))[0];
+    const reason=j.error||latestFail?.error||'';
+    if(isNonRetryableError(reason)||isRepeatedDomFailure(j.taskId,reason)){skipped++;continue;}
     clearFailedExecutions(j.taskId);
     put('workflow-job',{...j,retryAllowed:true,status:'排队中',attempts:0,prepareFailures:0,nextAttemptAt:'',error:''});
     count++;
@@ -264,14 +274,15 @@ export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,publish
   for(const x of all('execution').filter(e=>e.status==='发送前失败'&&!e.retriedAt)){
    const lead=get(x.leadId);
    if(campaignId&&x.campaignId!==campaignId&&lead?.collectionId!==campaignId&&!(lead?.collectionIds||[]).includes(campaignId))continue;
-   put('execution',{...x,retriedAt:now(),error:''});
+   if(isNonRetryableError(x.error)||isRepeatedDomFailure(x.taskId,x.error)){skipped++;continue;}
+   put('execution',{...x,retriedAt:now()});
    const j=lead?get('workflow:'+lead.userId):null;
    if(j&&!all('execution').some(e=>e.taskId===j.taskId&&!['已取消','发送前失败'].includes(e.status))){
     put('workflow-job',{...j,retryAllowed:true,status:'排队中',attempts:0,prepareFailures:0,nextAttemptAt:'',error:''});
     count++;
    }
   }
-  return {ok:true,retried:count};
+  return {ok:true,retried:count,skipped};
  }
  return {tick,state:()=>{reconcile();const c=config(),p=pace();return {workflow:{...c,running,inActiveHours:inActiveHours(c),lastPublishedAt:p.lastPublishedAt||'',nextPublishAt:isPaceCooling(c)?p.nextPublishAt:'',jobs:all('workflow-job')}}},configure,retry,retryFailed};
 }

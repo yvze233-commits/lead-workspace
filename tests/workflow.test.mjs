@@ -34,3 +34,24 @@ test('同账号单帖限额：默认/设为1时同一篇帖子只发1条，自�
  const feeds=all('execution').map(x=>x.feedId).sort();
  assert.deepEqual(feeds,['feed-A','feed-B'],'同一账号在 feed-A 下最多只应评 1 条，并自动去评 feed-B');
 });
+test('批量重试保留原失败原因并跳过停用账号/找不到目标评论的死循环任务',()=>{
+ const rows=new Map(),get=id=>structuredClone(rows.get(id)?.body),all=k=>[...rows.values()].filter(x=>x.kind===k).map(x=>structuredClone(x.body)),put=(kind,body)=>{rows.set(body.id,{kind,body:structuredClone(body)});return body;};
+ put('lead',{id:'l1',userId:'u1',content:'求推荐'});
+ put('lead',{id:'l2',userId:'u2',content:'求推荐'});
+ put('lead',{id:'l3',userId:'u3',content:'求推荐'});
+ put('workflow-job',{id:'workflow:u1',leadId:'l1',userId:'u1',taskId:'t1',status:'发送前失败',error:'临时网络抖动'});
+ put('workflow-job',{id:'workflow:u2',leadId:'l2',userId:'u2',taskId:'t2',status:'发送前失败',error:'账号「2号」已停用，已取消该条待发评论'});
+ put('workflow-job',{id:'workflow:u3',leadId:'l3',userId:'u3',taskId:'t3',status:'发送前失败',error:'无法找到目标评论或回复按钮（commentId: 123）'});
+ put('execution',{id:'e1',taskId:'t1',leadId:'l1',status:'发送前失败',error:'临时网络抖动'});
+ put('execution',{id:'e2',taskId:'t2',leadId:'l2',status:'发送前失败',error:'账号「2号」已停用，已取消该条待发评论'});
+ put('execution',{id:'e3',taskId:'t3',leadId:'l3',status:'发送前失败',error:'无法找到目标评论或回复按钮（commentId: 123）'});
+ const w=installWorkflow({all,get,put,now:()=>'2026-11-26T08:00:00Z',isBlocked:()=>false,draft:async()=>({content:'ok'}),prepare:async()=>({})});
+ const res=w.retryFailed();
+ assert.equal(res.retried,1);
+ assert.equal(res.skipped,4);
+ assert.equal(get('workflow:u1').status,'排队中');
+ assert.equal(get('e1').error,'临时网络抖动','重试后应保留历史失败原因，不得擦空');
+ assert.ok(get('e1').retriedAt);
+ assert.equal(get('workflow:u2').status,'发送前失败','已停用账号不应被批量重试');
+ assert.equal(get('workflow:u3').status,'发送前失败','找不到目标评论不应死循环批量重试');
+});

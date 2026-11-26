@@ -336,7 +336,7 @@ async function executeRemoteAction(action,payload={}){
   let recovered=0;
   for(const x of all('execution')){
    if(x.status==='结果未知'&&/浏览器未连接|Page\.navigate|执行期间服务重启/.test(String(x.error||''))){
-    put('execution',{...x,status:'发送前失败',error:'',retriedAt:now(),verificationClosedAt:now()});
+    put('execution',{...x,status:'发送前失败',error:x.error||'未知状态已恢复释放',retriedAt:now(),verificationClosedAt:now()});
     const lead=x.leadId?get(x.leadId):null;
     if(lead){
      const wj=get('workflow:'+lead.userId);
