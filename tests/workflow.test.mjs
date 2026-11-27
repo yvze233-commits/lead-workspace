@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {installWorkflow} from '../src/workflow.mjs';
+import {installCampaigns} from '../src/campaigns.mjs';
 test('自动准备：预算、重复调用、停止触达、目标回复及审核前不发送',async()=>{
  const rows=new Map(),get=id=>structuredClone(rows.get(id)?.body),all=kind=>[...rows.values()].filter(x=>x.kind===kind).map(x=>structuredClone(x.body)),put=(kind,body)=>{rows.set(body.id,{kind,body:structuredClone(body)});return body;};
  let drafts=0,prepared=0;
@@ -54,4 +55,32 @@ test('批量重试保留原失败原因并跳过停用账号/找不到目标评�
  assert.ok(get('e1').retriedAt);
  assert.equal(get('workflow:u2').status,'发送前失败','已停用账号不应被批量重试');
  assert.equal(get('workflow:u3').status,'发送前失败','找不到目标评论不应死循环批量重试');
+});
+
+test('pending 未扫码占位账号不得抢占自动路由，且 reconcile 同步待发送预检报错',async()=>{
+ const rows=new Map(),get=id=>structuredClone(rows.get(id)?.body),all=k=>[...rows.values()].filter(x=>x.kind===k).map(x=>structuredClone(x.body)),put=(kind,body)=>{rows.set(body.id,{kind,body:structuredClone(body)});return body;};
+ put('account',{id:'acc-real',platform:'douyin',platformId:'2986720447695383',enabled:true});
+ put('account',{id:'acc-pending',platform:'douyin',platformId:'dy:pending-834ec218',enabled:true});
+ put('lead',{id:'l1',platform:'douyin',userId:'u1',feedId:'v1',commentId:'c1',sourceType:'comment',content:'求推荐日语网课',noteAuthorId:'au',analysis:{value:'可跟进',intent:'高',demandType:'寻找机构'}});
+ const w=installWorkflow({all,get,put,now:()=>'2026-11-26T08:40:00Z',isBlocked:()=>false,draft:async()=>({content:'自然回复'}),prepare:async b=>{const t=get(b.taskId);return put('execution',{id:'e1',taskId:b.taskId,leadId:t.leadId,accountId:t.accountId,feedId:'v1',autoPublish:true,status:'待发送',error:'抖音未登录，请扫码'});}});
+ w.configure({enabled:true,accountId:'acc-real',dailyDraftLimit:0});
+ await w.tick();
+ w.state();
+ const tasks=all('task');
+ assert.equal(tasks.length,1);
+ assert.equal(tasks[0].accountId,'acc-real','不得把任务分配给 dy:pending-* 未扫码占位账号');
+ assert.equal(get('workflow:u1').status,'等待自动发布');
+ assert.equal(get('workflow:u1').error,'抖音未登录，请扫码','待发送阶段的预检报错应同步到 workflow-job');
+});
+
+test('campaigns.tick 允许本机抖音/小红书采集在 requests 满额或 pages>=3 时继续自动补采（上限 6 页）',async()=>{
+ const rows=new Map(),get=id=>structuredClone(rows.get(id)?.body),all=k=>[...rows.values()].filter(x=>x.kind===k).map(x=>structuredClone(x.body)),put=(kind,body)=>{rows.set(body.id,{kind,body:structuredClone(body)});return body;};
+ put('config',{id:'workflow-config',enabled:true,accountId:'acc-dy'});
+ put('account',{id:'acc-dy',platform:'douyin',platformId:'2986720447695383',enabled:true});
+ put('collection',{id:'col-1',provider:'douyin',keyword:'日语网课',status:'已完成',pages:3,requests:20,maxRequests:20});
+ put('campaign',{id:'campaign:col-1',collectionId:'col-1',targetCount:5,paused:false,autoTopUp:true,createdAt:'2026-11-26T08:00:00Z'});
+ let extended=0;
+ const campaigns=installCampaigns({all,get,put,now:()=>'2026-11-26T08:40:00Z',collector:{async route(url){if(url==='/api/collect-extend')extended++;return {ok:true};}}});
+ await campaigns.tick();
+ assert.equal(extended,1,'本机免费通道在 pages=3 且 requests=maxRequests 时仍应自动触发补采');
 });

@@ -1,4 +1,5 @@
 @echo off
+setlocal
 cd /d "%~dp0"
 attrib -R "%~dp0*" /S /D >nul 2>&1
 set "WORKSPACE_NODE=%~dp0runtime\node\node.exe"
@@ -6,10 +7,14 @@ if not exist "%WORKSPACE_NODE%" set "WORKSPACE_NODE=node"
 "%WORKSPACE_NODE%" -e "process.exit(Number(process.versions.node.split('.')[0]) >= 24 ? 0 : 1)" >nul 2>&1
 if errorlevel 1 (
   echo Node.js 24 or newer is required. Install Node.js, then reopen this launcher.
-  pause
+  if not "%LEAD_NON_INTERACTIVE%"=="1" pause
   exit /b 1
 )
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$c=Get-NetTCPConnection -LocalPort 8770,8780 -State Listen -ErrorAction SilentlyContinue; if($c){$c|Select-Object -ExpandProperty OwningProcess -Unique|ForEach-Object{$p=Get-Process -Id $_ -ErrorAction SilentlyContinue; if($p -and $p.ProcessName -eq 'node'){Stop-Process -Id $_ -Force -ErrorAction SilentlyContinue}}; Start-Sleep -Milliseconds 400}" >nul 2>&1
-if exist "%~dp0data\supervisor.json" del /f /q "%~dp0data\supervisor.json" >nul 2>&1
 "%WORKSPACE_NODE%" "%~dp0src\supervisor.mjs"
-pause
+set "EXIT_CODE=%errorlevel%"
+if not "%EXIT_CODE%"=="0" (
+  echo.
+  echo 工作台异常退出（退出码 %EXIT_CODE%），如提示端口占用请先双击 stop.cmd 后重试。
+  if not "%LEAD_NON_INTERACTIVE%"=="1" pause
+)
+exit /b %EXIT_CODE%

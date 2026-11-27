@@ -10,7 +10,8 @@ import dns from 'node:dns/promises';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import {existsSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync} from 'node:fs';
+import {fileURLToPath} from 'node:url';
 
 export const PLATFORM_HOSTS = {
  xhs: ['www.xiaohongshu.com', 'edith.xiaohongshu.com', 'fe-static.xhscdn.com', 'sns-webpic-qc.xhscdn.com'],
@@ -255,7 +256,9 @@ export function summarizeDiagnosis(report) {
  return list.map(i => `【${i.level === 'error' ? '异常' : '提示'}】${i.title}`).join('；');
 }
 
-function backupFile(root) { return path.join(root, 'data', 'network-backup.json'); }
+const workspaceRoot=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
+const workspaceData=root=>process.env.DATA_DIR||path.join(root,'data');
+function backupFile(root) { return path.join(workspaceData(root), 'network-backup.json'); }
 function saveBackup(root, entry) {
  const file = backupFile(root);
  let list = [];
@@ -268,7 +271,7 @@ function saveBackup(root, entry) {
 /**
  * 用户级自动修复（无需管理员）。只修改“确定已失效”的配置，并把原值写入 data/network-backup.json。
  */
-export async function repairNetwork({root, report, fetcher = fetch} = {}) {
+export async function repairNetwork({root = workspaceRoot, report, fetcher = fetch} = {}) {
  const actions = [];
  const current = report || await diagnoseNetwork({fetcher});
  const codes = new Set(current.issues.map(i => i.code));
@@ -292,7 +295,7 @@ export async function repairNetwork({root, report, fetcher = fetch} = {}) {
    if (!target || !isLocalHost(target.host) || await tcpAlive(target.host, target.port)) continue;
    saveBackup(root, {type: 'env', key, value});
    const r = await run('reg.exe', ['delete', 'HKCU\\Environment', '/v', key, '/f']);
-   actions.push({action: `删除失效的用户环境变量 ${key}=${value}`, ok: r.ok});
+   actions.push({action: `删除失效的用户环境变量 ${key}`, ok: r.ok});
   }
  }
  if (codes.has('STALE_SYSTEM_PROXY') || codes.has('STALE_PAC')) {
@@ -303,10 +306,16 @@ export async function repairNetwork({root, report, fetcher = fetch} = {}) {
  if (codes.has('DNS_POLLUTED') || codes.has('DNS_FAKE_IP_ACTIVE') || codes.has('ADAPTER_DNS_HIJACKED') || codes.has('STALE_SYSTEM_PROXY') || codes.has('PROXY_RUNNING')) {
   const r = await run('ipconfig.exe', ['/flushdns']);
   actions.push({action: '刷新系统 DNS 缓存', ok: r.ok});
-  if (root) {
-   const dohOk = enableProfileSecureDns(path.join(root, 'data', 'douyin-profile'));
-   if (dohOk) actions.push({action: '已为内置浏览器启用阿里/腾讯 DoH 安全 DNS（绕过 198.18 污染）', ok: true});
+  const profiles=[];
+  for(const data of new Set([path.resolve(workspaceData(root)),path.resolve(root,'data')])){
+   profiles.push(...['douyin-profile','xhs-profile'].map(name=>path.join(data,name)));
+   const sandboxes=path.join(data,'profiles');
+   if(existsSync(sandboxes))for(const entry of readdirSync(sandboxes,{withFileTypes:true})){
+    if(entry.isDirectory()&&/^(?:xhs|douyin)-slot-\d+$/.test(entry.name))profiles.push(path.join(sandboxes,entry.name));
+   }
   }
+  const repaired=profiles.filter(profile=>existsSync(profile)&&enableProfileSecureDns(profile));
+  if(repaired.length)actions.push({action:`已为 ${repaired.length} 个内置浏览器配置启用阿里/腾讯 DoH 安全 DNS`,ok:true});
  }
  const after = actions.length ? await diagnoseNetwork({fetcher}) : current;
  return {actions, report: after, needsAdmin: after.issues.some(i => i.fix === 'admin')};

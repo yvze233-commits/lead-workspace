@@ -4,7 +4,7 @@ $root = Split-Path -Parent $PSScriptRoot
 $outBase = Join-Path $root 'release'
 New-Item -ItemType Directory -Force -Path $outBase | Out-Null
 
-$nodeExe = (Get-Command node -ErrorAction Stop).Source
+$nodeExe = (Get-Command node.exe -CommandType Application -ErrorAction Stop).Source
 
 function Build-Edition {
  param(
@@ -94,8 +94,8 @@ function Build-Edition {
 
 2. 让运营电脑快速接入（无需账号系统）
    - 打开左侧「团队与日志」页，即可看到【6 位接入配对码】（默认 24 小时有效，可一键切换 7 天 / 长期有效 / 关闭接入）。
-   - 运营电脑在同一局域网打开【运营分机版】后，会自动发现本机并弹出输入框，输入 6 位配对码即可一键接入。
-   - 后续即使换了 Wi-Fi 或路由器重新分配了 IP，已配对的运营分机也会在 3 秒内自动发现主控机新 IP 并无感重连，无需手动改配置。
+   - 将主控机地址、接入码和签名指纹通过可信渠道交给运营同事。局域网发现提供地址提示。
+   - 主控机地址变化时，运营同事应核对新地址并重新配对。仍使用旧版共享凭证的分机也需重新配对。
    - 如需排查局域网内谁开了项目，点击「扫描局域网已开项目的电脑」即可一眼看到全部设备。
 
 3. 首次使用建议
@@ -113,10 +113,10 @@ function Build-Edition {
    - 双击【start.cmd】即可启动工作台并自动打开 http://127.0.0.1:8770 。
    - 双击【stop.cmd】安全关闭。
 
-2. 首次连接团队主控机（仅需一次，无需账号）
+2. 连接团队主控机
    - 确保本机与管理员电脑连接在同一个 Wi-Fi / 局域网内。
-   - 打开工作台顶部「接入团队主控机」卡片（系统会自动发现主控机地址），向管理员要一个 6 位数字配对码，填好本机设备名（如：小李运营机）点击「一键接入主控机」即可。
-   - 配对成功后，后续换局域网或主控机 IP 变动，本机会在 3 秒内自动发现并无感重连，无需再配。
+   - 在「接入团队主控机」卡片填写管理员确认的地址、端口、6 位配对码与签名指纹，再点击「一键接入主控机」。
+   - 主控机地址变化时，在「总部同步」核对新地址并重新配对。
 
 3. 首次使用建议
    - 小红书（持久化 Edge · 端口 9223）：在顶部状态栏点「扫码」或双击【启动小红书浏览器.cmd】扫码登录。
@@ -126,9 +126,10 @@ function Build-Edition {
  }
  Set-Content -Path (Join-Path $pkgDir '使用说明.txt') -Value $guide -Encoding UTF8
 
- Get-ChildItem -LiteralPath (Join-Path $pkgDir 'runtime') -Recurse -File | ForEach-Object {
+ $runtimeFiles = @(Get-ChildItem -LiteralPath (Join-Path $pkgDir 'runtime') -Recurse -File | ForEach-Object {
   [pscustomobject]@{ path=$_.FullName.Substring($pkgDir.Length+1); bytes=$_.Length; sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash }
- } | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $pkgDir 'runtime-manifest.json') -Encoding utf8
+ })
+ ConvertTo-Json -InputObject $runtimeFiles -Depth 3 | Set-Content -LiteralPath (Join-Path $pkgDir 'runtime-manifest.json') -Encoding utf8
 
  Compress-Archive -Path $pkgDir -DestinationPath $zipPath -CompressionLevel Optimal -Force
  $zipHash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash

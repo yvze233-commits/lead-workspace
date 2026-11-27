@@ -5,8 +5,8 @@ import {readFileSync} from 'node:fs';
 const script=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
 function render(kind,state,scope=''){
  const source=script.slice(script.indexOf('function productTable('),script.indexOf("document.addEventListener('submit',e=>{if(e.target.id!=='product-filter')"));
- const context={state,executionScope:'',dashboardExecutionId:'',campaignScope:scope,esc:x=>String(x??'').replaceAll('<','&lt;').replaceAll('"','&quot;'),time:x=>String(x),title:x=>'<h1>'+x+'</h1>',name:x=>x||'未分配',executionResult:x=>x.status,originalNoteUrl:x=>x.url||'',customerSignal:x=>x.signals[0],customerAnalysisLabel:x=>x?.value||'未分析'};
- vm.createContext(context);vm.runInContext(source,context);return vm.runInContext(kind==='home'?'productHome()':`productDataPage('${kind}')`,context);
+ const context={URL,state,executionScope:'',dashboardExecutionId:'',campaignScope:scope,esc:x=>String(x??'').replaceAll('<','&lt;').replaceAll('"','&quot;'),time:x=>String(x),title:x=>'<h1>'+x+'</h1>',name:x=>x||'未分配',executionResult:x=>x.status,originalNoteUrl:x=>x.url||'',customerSignal:x=>x.signals[0],customerAnalysisLabel:x=>x?.value||'未分析'};
+ vm.createContext(context);vm.runInContext(script.slice(script.indexOf('function safeHttpUrl('),script.indexOf('const labels='))+source,context);return vm.runInContext(kind==='home'?'productHome()':`productDataPage('${kind}')`,context);
 }
 test('采集表保留原文并转义，不生成外部恶意链接',()=>{
  const html=render('sources',{leads:[{id:'1',name:'用户',content:'<script>alert(1)</script>',url:'javascript:alert(1)',createdAt:'today'}]});
@@ -21,14 +21,51 @@ test('发布记录展示核验详情与原帖入口',()=>{
  const html=render('deliveries',{leads:[{id:'l',url:'https://www.xiaohongshu.com/explore/abc',content:'求老师'}],executions:[{id:'e',leadId:'l',content:'回复',status:'结果未知',createdAt:'today'}]});
  assert.ok(html.includes('data-publication-detail="e"'));assert.ok(html.includes('target="_blank"'));assert.ok(html.includes('正在自动读取平台评论'));
 });
+
+test('P0-15 热帖仅生成 HTTP(S) 链接，二维码限定为栅格图片 Base64',()=>{
+ const start=script.indexOf('const esc='),end=script.indexOf('const labels=');
+ const context=vm.createContext({URL});
+ vm.runInContext(script.slice(start,end),context);
+ const run=(fn,value)=>{context.value=value;return vm.runInContext(fn+'(value)',context);};
+ for(const url of ['javascript:void(0)','data:text/plain,fixture','//example.org/test','https://user:pass@example.org/test'])assert.equal(run('hotPostLink',url),'');
+ assert.match(run('hotPostLink','https://example.org/?a=1&b=2'),/href="https:\/\/example\.org\/\?a=1&amp;b=2"/);
+ for(const image of ['data:image/svg+xml;base64,YQ==','https://example.org/code.png','data:image/png;base64,YQ=="'])assert.equal(run('qrImageUrl',image),'');
+ assert.equal(run('qrImageUrl','data:image/png;base64,YQ=='),'data:image/png;base64,YQ==');
+ assert.equal(run('qrImageUrl','data:image/png;base64,YQ==\n'),'data:image/png;base64,YQ==');
+ assert.equal(run('qrImageUrl','data:image/jpg;base64,YQ=='),'data:image/jpg;base64,YQ==');
+ assert.equal(run('esc','"<marker>'), '&quot;&lt;marker&gt;');
+});
+
+test('P0-15 浏览器总控凭证只进入 Authorization 请求头',async()=>{
+ let onSubmit;
+ const element={hidden:true,elements:{token:{value:'fixture-admin'}},addEventListener:(_event,handler)=>{onSubmit=handler;}};
+ const requests=[];
+ const source=readFileSync(new URL('../public/hub-auth.js',import.meta.url),'utf8').replaceAll('export ','');
+ const output={};
+ const context=vm.createContext({document:{querySelector:()=>element},Headers,output,fetch:async(path,options)=>{
+  requests.push({path,auth:options.headers.get('Authorization')});
+  return {status:requests.length===1?403:200};
+ }});
+ vm.runInContext(source+'\noutput.fetch=hubFetch;output.bind=bindHubLogin;',context);
+ await output.fetch('/api/logs?limit=10');
+ assert.equal(element.hidden,false);
+ let reload=0;
+ output.bind(()=>reload++);
+ onSubmit({preventDefault(){}});
+ await output.fetch('/api/logs?limit=10');
+ assert.equal(element.elements.token.value,'');
+ assert.equal(reload,1);
+ assert.deepEqual(requests,[{path:'/api/logs?limit=10',auth:null},{path:'/api/logs?limit=10',auth:'Bearer fixture-admin'}]);
+});
 // Execute the application module against a minimal DOM contract, without a browser or network.
 test('所有新主页面在空数据下可渲染，保留主要表单入口',async()=>{
- const elements=new Map();const el=key=>{if(!elements.has(key))elements.set(key,{innerHTML:'',textContent:'',dataset:{},style:{},value:'',querySelectorAll:()=>[],setAttribute(){}});return elements.get(key);};
+ const elements=new Map();const el=key=>{if(!elements.has(key))elements.set(key,{innerHTML:'',textContent:'',dataset:{},style:{},value:'',querySelectorAll:()=>[],setAttribute(){},addEventListener(){}});return elements.get(key);};
  const fixture={accounts:[],leads:[],customers:[],executions:[],campaigns:[],collections:[],followups:[],feedback:[],tasks:[],events:[],calls:[],schedules:[],analysisJobs:[],settings:{},tikhub:{},executor:{},workflow:{jobs:[]},analysisConfig:{},automation:{exceptions:[]},reporting:{},health:{queues:{analysis:{}},backups:[]}};
- const context={console,URL,Intl,Date,crypto,FormData,setInterval(){},setTimeout(){},clearTimeout(){},sessionStorage:{setItem(){}},fetch:async()=>({ok:true,json:async()=>fixture}),document:{addEventListener(){},querySelector:el,querySelectorAll:()=>[]}};
+ const context={console,URL,Intl,Date,crypto,FormData,afterRender(){},setInterval(){},setTimeout(){},clearTimeout(){},sessionStorage:{getItem:()=> 'feedback',setItem(){}},fetch:async()=>({ok:true,json:async()=>fixture}),document:{addEventListener(){},querySelector:el,querySelectorAll:()=>[]}};
  vm.createContext(context);
  const source=script.replace(/^import .*;\r?\n/gm,'').replace("refresh().catch(e=>toast(e.message));",'');
  vm.runInContext(source,context);
+ assert.equal(vm.runInContext('page',context),'feedback');
  context.fixture=fixture;vm.runInContext('state=fixture;',context);
  const expectations={overview:'最近任务',team:'hub-shared-form',hotposts:'hot-post-pin-form',sources:'脚本采集批次',customers:'客户工作台',deliveries:'发布记录',feedback:'互动收件箱',collect:'campaign-goal',accounts:'account-form',executor:'execution-prepare-form',health:'处理队列',ai:'接口与服务',automation:'当前执行规则',reports:'模型调用',tasks:'跟进记录',sync:'reporting-form',leads:'采集数据'};
  // campaignWorkspace is imported separately; retain its real renderer in this contract.
@@ -52,6 +89,30 @@ test('所有新主页面在空数据下可渲染，保留主要表单入口',asy
  assert.ok(!clientTeam.includes('client-config-box'));
  vm.runInContext(`state=fixture;`,context);
  for(const tab of ['rules','publish','budget','monitor','schedule']){vm.runInContext(`page='automation';settingsTab='${tab}';render();`,context);assert.ok(!el('#content').innerHTML.includes('NaN'),tab);}
+});
+
+test('前端保留 JSON 错误详情，非 JSON 响应给出可读提示',async()=>{
+ const context=vm.createContext({fetch:async()=>context.response});
+ vm.runInContext(script.slice(script.indexOf('async function api('),script.indexOf('let toastTimer')),context);
+ context.response=new Response('<html>Gateway unavailable</html>',{status:502});
+ await assert.rejects(vm.runInContext("api('state')",context),/HTTP 502/);
+ context.response=new Response('<html>Invalid response</html>');
+ await assert.rejects(vm.runInContext("api('state')",context),/不是有效的 JSON/);
+ context.response=Response.json({error:'保存失败'},{status:400});
+ await assert.rejects(vm.runInContext("api('state')",context),/保存失败/);
+});
+
+test('写后刷新不复用旧轮询，迟到响应不能覆盖新状态',async()=>{
+ const requests=[],rendered=[];
+ const context=vm.createContext({api:()=>new Promise(resolve=>requests.push(resolve)),canRenderBackground:()=>true,render:()=>rendered.push(vm.runInContext('state.revision',context))});
+ vm.runInContext('let state={};'+script.slice(script.indexOf('let refreshInFlight'),script.indexOf('function canRenderBackground()')),context);
+ const poll=vm.runInContext('refresh({background:true})',context);
+ assert.equal(vm.runInContext('refresh({background:true})',context),poll);
+ const afterWrite=vm.runInContext('refresh()',context);
+ assert.equal(requests.length,2);
+ requests[1]({revision:2});await afterWrite;
+ requests[0]({revision:1});await poll;
+ assert.deepEqual(rendered,[2]);
 });
 
 test('任务创建网格闭合，记录区不会被嵌入预算侧栏',async()=>{

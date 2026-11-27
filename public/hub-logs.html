@@ -34,6 +34,10 @@ details summary{cursor:pointer;color:var(--rose)}pre{white-space:pre-wrap;word-b
   <a class="btn btn-primary" id="open-master" href="http://127.0.0.1:8770">🎛️ 进入 8770 一体化总控台 →</a>
  </div>
 </div>
+<form id="hub-login" hidden style="margin:12px 0;padding:14px 16px;border:1px solid #f59e0b;border-radius:10px;background:#fffbeb;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+ <label style="font-weight:600">总控台管理员凭证 <input type="password" name="token" required autocomplete="off" placeholder="粘贴 HUB_ADMIN_TOKEN"></label>
+ <button type="submit" class="btn btn-primary">登录</button>
+</form>
 <section><h2>设备健康矩阵</h2><table id="devices"></table></section>
 <section>
  <div class="bar">
@@ -58,36 +62,54 @@ details summary{cursor:pointer;color:var(--rose)}pre{white-space:pre-wrap;word-b
  </form>
 </section>
 </main>
-<script>
+<script type="module">
+import {bindHubLogin,hubFetch} from "/hub-auth.js";
 const $=s=>document.querySelector(s),esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 $('#open-master').href=location.protocol+'//'+location.hostname+':8770';
-const key=new URLSearchParams(location.search).get('key')||'';const q=o=>{const p=new URLSearchParams(o);if(key)p.set('key',key);return p.toString();};
 const t=x=>x?new Date(x).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}):'—';
-async function getJson(path,params={}){const r=await fetch(path+'?'+q(params));if(!r.ok)throw Error(path+' HTTP '+r.status);return r.json();}
+async function getJson(path,params={}){const r=await hubFetch('/'+path+'?'+new URLSearchParams(params));if(!r.ok)throw Error(path+' HTTP '+r.status);return r.json();}
+const lastMarkup=new WeakMap();
+function updateResults(selector,html){
+ const target=$(selector);
+ if(lastMarkup.get(target)===html)return;
+ const opened=new Map([...target.querySelectorAll('details[open]')].map(details=>[details.dataset.id,details.querySelector('pre')?.scrollTop||0]));
+ const scrollContainers=[document.scrollingElement,target.closest('section')].filter(Boolean);
+ const positions=scrollContainers.map(el=>[el.scrollLeft,el.scrollTop]);
+ target.innerHTML=html;
+ lastMarkup.set(target,html);
+ for(const details of target.querySelectorAll('details'))if(opened.has(details.dataset.id)){
+  details.open=true;
+  const pre=details.querySelector('pre');if(pre)pre.scrollTop=opened.get(details.dataset.id);
+ }
+ scrollContainers.forEach((el,index)=>{[el.scrollLeft,el.scrollTop]=positions[index];});
+}
 async function loadDevices(){
  const rows=await getJson('api/devices');const sel=$('#device'),v=sel.value;
- sel.innerHTML='<option value="">全部</option>'+rows.map(r=>'<option value="'+esc(r.deviceId)+'">'+esc(r.deviceName||r.hostname||r.deviceId)+'</option>').join('');sel.value=v;
- $('#devices').innerHTML='<tr><th>设备</th><th>状态</th><th>版本</th><th>小红书登录</th><th>抖音登录</th><th>网络体检</th><th>队列</th><th>24h 错误/警告</th><th>最近错误</th></tr>'+rows.map(r=>{
+ updateResults('#device','<option value="">全部</option>'+rows.map(r=>'<option value="'+esc(r.deviceId)+'">'+esc(r.deviceName||r.hostname||r.deviceId)+'</option>').join(''));sel.value=rows.some(r=>r.deviceId===v)?v:'';
+ updateResults('#devices','<tr><th>设备</th><th>状态</th><th>版本</th><th>小红书登录</th><th>抖音登录</th><th>网络体检</th><th>队列</th><th>24h 错误/警告</th><th>最近错误</th></tr>'+rows.map(r=>{
   const b=r.body||{},online=Date.now()-Date.parse(r.receivedAt)<600000,xhs=b.xhs||{},dy=b.douyin||{},net=b.network||{};
-  return '<tr><td><b>'+esc(r.deviceName)+'</b><br><small>'+esc(r.hostname)+' · '+esc(r.deviceId.slice(0,8))+'</small></td><td class="'+(online?'ok':'bad')+'">'+(online?'在线':'离线')+'<br><small>'+t(r.receivedAt)+'</small></td><td>'+esc(r.version)+'</td>'+
+  return '<tr><td><b>'+esc(r.deviceName)+'</b><br><small>'+esc(r.hostname)+' · '+esc(String(r.deviceId??'').slice(0,8))+'</small></td><td class="'+(online?'ok':'bad')+'">'+(online?'在线':'离线')+'<br><small>'+t(r.receivedAt)+'</small></td><td>'+esc(r.version)+'</td>'+
    '<td class="'+(xhs.loggedIn?'ok':'bad')+'">'+(xhs.loggedIn?'已登录 '+esc(xhs.username||''):'未登录')+'<br><small>'+esc(xhs.error||'')+'</small></td>'+
    '<td class="'+(dy.loggedIn?'ok':'dim')+'">'+(dy.loggedIn?'已登录 '+esc(dy.username||''):'未登录')+'<br><small>'+esc(dy.error||'')+'</small></td>'+
    '<td class="'+(net.ok===false?'bad':'ok')+'">'+(net.summary?esc(net.summary):'—')+'<br><small>'+t(net.at)+'</small></td>'+
-   '<td><small>'+esc(JSON.stringify(b.queues||{}))+'</small></td><td><span class="'+(r.errors24h?'bad':'')+'">'+r.errors24h+'</span> / '+r.warns24h+'</td><td>'+t(r.lastErrorAt)+'</td></tr>';}).join('');
+   '<td><small>'+esc(JSON.stringify(b.queues||{}))+'</small></td><td><span class="'+(r.errors24h?'bad':'')+'">'+esc(r.errors24h)+'</span> / '+esc(r.warns24h)+'</td><td>'+t(r.lastErrorAt)+'</td></tr>';}).join(''));
 }
 async function loadLogs(){
  const since=new Date(Date.now()-Number($('#range').value)).toISOString();
  const rows=await getJson('api/logs',Object.fromEntries(Object.entries({device:$('#device').value,level:$('#level').value,source:$('#source').value,q:$('#q').value.trim(),since,limit:500}).filter(([,v])=>v)));
- $('#logs').innerHTML='<tr><th style="width:150px">时间</th><th>设备</th><th>级别</th><th>来源</th><th>内容</th></tr>'+rows.map(r=>'<tr><td>'+t(r.at)+'</td><td>'+esc(r.deviceName)+'</td><td><span class="lv '+esc(r.level)+'">'+esc(r.level)+'</span></td><td>'+esc(r.source)+'</td><td class="msg">'+esc(r.msg)+(r.extra?'<details><summary>详情</summary><pre>'+esc(JSON.stringify(r.extra,null,2))+'</pre></details>':'')+'</td></tr>').join('');
+ updateResults('#logs','<tr><th style="width:150px">时间</th><th>设备</th><th>级别</th><th>来源</th><th>内容</th></tr>'+rows.map(r=>'<tr><td>'+t(r.at)+'</td><td>'+esc(r.deviceName)+'</td><td><span class="lv '+esc(r.level)+'">'+esc(r.level)+'</span></td><td>'+esc(r.source)+'</td><td class="msg">'+esc(r.msg)+(r.extra?'<details data-id="'+esc(r.id)+'"><summary>详情</summary><pre>'+esc(JSON.stringify(r.extra,null,2))+'</pre></details>':'')+'</td></tr>').join(''));
  $('#status').textContent='共 '+rows.length+' 条 · '+t(new Date());
 }
 async function loadDiag(){
  const rows=await getJson('api/diagnostics',$('#device').value?{device:$('#device').value}:{});
- $('#diag').innerHTML=rows.length?rows.map(r=>'<details><summary>'+t(r.receivedAt)+' · '+esc(r.deviceName)+'</summary><pre>'+esc(JSON.stringify(r.body,null,2))+'</pre></details>').join(''):'<p class="dim">暂无</p>';
+ updateResults('#diag',rows.length?rows.map(r=>'<details data-id="'+esc(r.id)+'"><summary>'+t(r.receivedAt)+' · '+esc(r.deviceName)+'</summary><pre>'+esc(JSON.stringify(r.body,null,2))+'</pre></details>').join(''):'<p class="dim">暂无</p>');
 }
+let sharedDirty=false,sharedRevision=0;
+$('#shared-form').oninput=()=>{sharedDirty=true;sharedRevision++;};
 async function loadShared(){
+ const revision=sharedRevision;
  const c=await getJson('api/shared-config');
- if(document.activeElement?.tagName!=='TEXTAREA'&&document.activeElement?.tagName!=='INPUT'){
+ if(!sharedDirty&&revision===sharedRevision&&!$('#shared-form').contains(document.activeElement)){
   $('#sh-team').value=(c.teamAccounts||[]).join('\n');
   $('#sh-ignored').value=(c.ignoredUsers||[]).join('\n');
   $('#sh-peer').value=(c.peerKeywords||[]).join('\n');
@@ -96,15 +118,25 @@ async function loadShared(){
 }
 $('#shared-form').onsubmit=async e=>{
  e.preventDefault();
+ sharedDirty=true;
+ const revision=++sharedRevision;
  try{
-  const r=await fetch('api/shared-config?'+q({}),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({teamAccounts:$('#sh-team').value,ignoredUsers:$('#sh-ignored').value,peerKeywords:$('#sh-peer').value,webhookUrl:$('#sh-webhook').value})});
+  const r=await hubFetch('/api/shared-config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({teamAccounts:$('#sh-team').value,ignoredUsers:$('#sh-ignored').value,peerKeywords:$('#sh-peer').value,webhookUrl:$('#sh-webhook').value})});
   if(!r.ok)throw Error('保存失败');
+  if(revision===sharedRevision){sharedDirty=false;sharedRevision++;}
   $('#sh-status').textContent='已保存（各电脑下次心跳自动生效）';
  }catch(err){$('#sh-status').textContent=err.message;}
 };
-async function load(){try{await loadDevices();await loadLogs();await loadDiag();await loadShared();}catch(e){$('#status').textContent=e.message;}}
+let loading=false,reloadPending=false;
+async function load(){
+ if(loading){reloadPending=true;return;}
+ loading=true;
+ try{await loadDevices();await loadLogs();await loadDiag();await loadShared();}
+ catch(e){$('#status').textContent=e.message;}
+ finally{loading=false;if(reloadPending){reloadPending=false;load();}}
+}
 $('#refresh').onclick=load;for(const id of ['device','level','source','range'])$('#'+id).onchange=load;$('#q').onkeydown=e=>{if(e.key==='Enter')load();};
-load();setInterval(()=>{if($('#auto').checked)load();},20000);
+bindHubLogin(load);load();setInterval(()=>{if($('#auto').checked&&!loading)load();},20000);
 </script>
 </body>
 </html>

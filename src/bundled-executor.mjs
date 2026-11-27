@@ -76,7 +76,8 @@ async function pickFreePort() {
 export async function startBundledExecutor(root, {port = Number(process.env.LEAD_EXECUTOR_PORT || 18060), autoDownload = false, allowFallbackPort = false, signal} = {}) {
  const paths = executorPaths(root);
  // Keep the complete package's integrity checks, including missing executables.
- const bundled = verifyRuntime(root);
+ const bundled = verifyRuntime(root) &&
+  existsSync(path.join(paths.cache, 'xiaohongshu-mcp', 'browser', '148.0.7778.215', 'browser', 'chrome.exe'));
  let executable = existsSync(paths.exe) ? paths.exe : null;
  if (!executable && autoDownload && process.platform === 'win32')executable = findInstalledExecutor();
  if (!executable && !autoDownload)return null;
@@ -107,9 +108,12 @@ export async function startBundledExecutor(root, {port = Number(process.env.LEAD
  const log = path.join(paths.data, 'service.log');
  const cleanEnv = await directEnv(process.env).catch(() => ({...process.env}));
  const noProxy = [cleanEnv.NO_PROXY, cleanEnv.no_proxy, '127.0.0.1,localhost,xiaohongshu.com,.xiaohongshu.com,xhscdn.com,.xhscdn.com,rednotecdn.com,.rednotecdn.com'].filter(Boolean).join(',');
- let child, timer, stopping = false, launchError;
+ let child, timer, stopping = false, launchError, stopPromise;
+ const nextDelay=restartBackoff();
 
  function launch() {
+  if(stopping)return;
+  const startedAt=Date.now();
   launchError = null;
   const visible = process.env.LEAD_BROWSER_VISIBLE === '1';
   child = spawn(executable, ['-headless=' + (visible ? 'false' : 'true'), '-port', '127.0.0.1:' + port], {
@@ -125,20 +129,23 @@ export async function startBundledExecutor(root, {port = Number(process.env.LEAD
   child.once('error', error => {launchError = error;});
   child.once('close', () => {
    child = null;
-   if (!stopping)timer = setTimeout(launch, 5000);
+   if (!stopping)timer = setTimeout(launch, nextDelay(startedAt));
   });
  }
 
- async function stop() {
+ const onAbort=()=>{stop().catch(error=>console.warn('关闭执行器失败：'+error.message));};
+ function stop() {
+  if(stopPromise)return stopPromise;
   stopping = true;
+  signal?.removeEventListener('abort',onAbort);
   clearTimeout(timer);
-  if (child?.pid) {
-   await new Promise(resolve => execFile('taskkill', ['/PID', String(child.pid), '/T', '/F'], {windowsHide: true}, () => resolve()));
-  }
+  const proc=child;
+  stopPromise=proc?.pid?new Promise(resolve=>execFile('taskkill',['/PID',String(proc.pid),'/T','/F'],{windowsHide:true,timeout:8000},()=>resolve())):Promise.resolve();
+  return stopPromise;
  }
 
  signal?.throwIfAborted();
- signal?.addEventListener('abort', stop, {once: true});
+ signal?.addEventListener('abort', onAbort, {once: true});
  launch();
  try {
   // Source installs let the upstream service download Chromium on first launch.
@@ -161,3 +168,4 @@ export async function startBundledExecutor(root, {port = Number(process.env.LEAD
   throw error;
  }
 }
+import {restartBackoff} from './service-lifecycle.mjs';

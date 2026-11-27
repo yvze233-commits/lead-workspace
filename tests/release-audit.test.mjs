@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import {validateLocalRequest} from '../src/http-guard.mjs';
 import {installAnalysisQueue} from '../src/analysis-queue.mjs';
 test('本机接口拒绝伪造Host、跨站请求和表单写入',()=>{
- const req={method:'POST',headers:{host:'127.0.0.1:8770','content-type':'application/json'}};
+ const req={method:'POST',headers:{host:'127.0.0.1:8770','content-type':'application/json'},socket:{remoteAddress:'127.0.0.1'}};
  assert.doesNotThrow(()=>validateLocalRequest(req));
  for(const headers of [{host:'evil.example:8770'},{origin:'https://evil.example'},{'sec-fetch-site':'cross-site'},{'content-type':'text/plain'}])assert.throws(()=>validateLocalRequest({...req,headers:{...req.headers,...headers}}));
- assert.doesNotThrow(()=>validateLocalRequest({method:'GET',headers:{host:'localhost:8770'}}));
+ assert.doesNotThrow(()=>validateLocalRequest({...req,method:'GET',headers:{host:'localhost:8770'}}));
 });
 test('待处理计数包含预算暂停的重新分析，保留历史判断且不重复计算',()=>{
  const rows=new Map(),d={all:k=>[...rows.values()].filter(r=>r.k===k).map(r=>r.b),get:id=>rows.get(id)?.b,put:(k,b)=>rows.set(b.id,{k,b}),now:()=>new Date().toISOString(),configured:()=>false,analyze:async()=>{}};

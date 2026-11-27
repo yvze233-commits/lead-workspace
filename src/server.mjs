@@ -1,9 +1,9 @@
 import {bootstrapConfig} from './bootstrap-config.mjs';
-import {validateLocalRequest} from './http-guard.mjs';
+import {isLoopbackAddress, validateLocalRequest} from './http-guard.mjs';
 import {saveAdminConfig} from './admin-config.mjs';
 import {installAutoReview,reviewVersion} from './auto-review.mjs';
 import {commentInstruction,commentVersion,commentProfile,assertCommentStyle,recentComments,detectCommentScenario,buildPersonaGuide,CHONGYA_BUSINESS_BRIEF} from './comment-style.mjs';
-import {normalizeAccountProfile,probeAccountProxy,parseProxyUrl} from './account-sandbox.mjs';
+import {normalizeAccountProfile,probeAccountProxy,parseProxyUrl,closeLocalProxyBridges} from './account-sandbox.mjs';
 import {evidenceVersion} from './contact-policy.mjs';
 import {installCampaigns} from './campaigns.mjs';
 import {installCoordination} from './coordination.mjs';
@@ -27,18 +27,25 @@ import {installHotPosts} from './hot-posts.mjs';
 import {installMatrixSeeding} from './matrix-seeding.mjs';
 import {getWhitelistConfig,getTeamRoster,parseWhitelistInput,isWhitelistedUser,mergeTeamRoster} from './whitelist.mjs';
 import {createHubBridge,detectLanIps} from './hub-bridge.mjs';
+import {configureSqlite, immediateTransaction} from './storage-utils.mjs';
+import {hubKeyFingerprint, verifyHubPayload} from './hub-signing.mjs';
+import {pairWithHub} from './lan-pairing.mjs';
+import {validatedReportingUrl,isLocalOrLan} from './reporting-url.mjs';
 import {createLanDiscovery} from './lan-discovery.mjs';
 import {buildCodeManifest,applyRemoteUpdate} from './lan-updater.mjs';
-import {createLogger} from './logger.mjs';
+import {createLogger,redact} from './logger.mjs';
+import {sanitizeReport} from './report-redaction.mjs';
+import {onServiceShutdown,listenForShutdown} from './service-lifecycle.mjs';
 import {createNetworkDoctor,summarizeDiagnosis} from './network-doctor.mjs';
 import {installLogShipper} from './log-shipper.mjs';
 import packageInfo from '../package.json' with {type:'json'};
 import http from 'node:http';
+import {lookup} from 'node:dns/promises';
 import os from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
-import { mkdirSync,readFileSync,readdirSync,statSync,existsSync,chmodSync } from 'node:fs';
+import { mkdirSync,readFileSync,writeFileSync,readdirSync,statSync,existsSync,chmodSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash,randomBytes,randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
@@ -56,11 +63,42 @@ if(process.platform==='win32'&&process.env.NODE_ENV!=='test'){
  }catch{}
 }
 const logger=createLogger({root,file:path.join(dir,'logs','app.log'),echo:process.env.NODE_ENV!=='test'});
+const lastWarning=new Map();
+const warnBackground=source=>error=>{
+ const at=Date.now();
+ if(at-(lastWarning.get(source)||0)<60000)return;
+ lastWarning.set(source,at);
+ logger.warn(source,'后台操作失败：'+redact(sanitizeReport(String(error?.message||error))));
+};
+const backgroundTimers=new Set();
+function backgroundInterval(work,delay){
+ const timer=setInterval(work,delay);
+ backgroundTimers.add(timer);
+ return timer;
+}
+function backgroundTimeout(work,delay){
+ const timer=setTimeout(()=>{backgroundTimers.delete(timer);work();},delay);
+ backgroundTimers.add(timer);
+ return timer;
+}
 if(process.env.NODE_ENV!=='test'){logger.captureConsole('server');logger.captureProcess('server');}
 const db=new DatabaseSync(path.join(dir,'leads.db'));
+configureSqlite(db);
 db.exec(`CREATE TABLE IF NOT EXISTS records(id TEXT PRIMARY KEY,kind TEXT NOT NULL,body TEXT NOT NULL);`);
-const all=kind=>db.prepare('SELECT body FROM records WHERE kind=?').all(kind).map(r=>JSON.parse(r.body));
-const get=id=>{if(id===undefined||id===null||id==='')return null;const r=db.prepare('SELECT body FROM records WHERE id=?').get(String(id));return r?JSON.parse(r.body):null};
+let stateRows=null;
+const selectRecords=db.prepare('SELECT body FROM records WHERE kind=?');
+const all=kind=>{
+ if(stateRows?.has(kind))return stateRows.get(kind).slice();
+ const rows=selectRecords.all(kind).map(r=>JSON.parse(r.body));
+ stateRows?.set(kind,rows);
+ return stateRows?rows.slice():rows;
+};
+function withStateRows(fn){
+ stateRows=new Map();
+ try{return fn();}finally{stateRows=null;}
+}
+const selectRecord=db.prepare('SELECT body FROM records WHERE id=?');
+const get=id=>{if(id===undefined||id===null||id==='')return null;const r=selectRecord.get(String(id));return r?JSON.parse(r.body):null};
 // 全链路关键状态变化自动写入结构化日志（采集、AI判客、话术自纠、发送与核验、客户追问、登录检查），100% 完整上报总部
 const watchedKinds=new Set(['execution','collection','campaign','check','analysis-job','lead','comment-rejection','event','followup','account']);
 function auditChange(kind,prev,x){
@@ -98,9 +136,39 @@ function auditChange(kind,prev,x){
   else if(kind==='analysis-job'&&x.status==='失败'&&prev?.status!=='失败')logger.log('warn','analysis','AI 分析失败：'+x.error,{leadId:x.leadId,attempts:x.attempts});
  }catch{}
 }
-const put=(kind,x)=>{const prev=watchedKinds.has(kind)?get(x.id):null;db.prepare('INSERT INTO records VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body').run(x.id,kind,JSON.stringify(x));if(watchedKinds.has(kind))auditChange(kind,prev,x);return x};
+const put=(kind,x)=>{const prev=watchedKinds.has(kind)?get(x.id):null;db.prepare('INSERT INTO records VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body').run(x.id,kind,JSON.stringify(x));if(watchedKinds.has(kind))auditChange(kind,prev,x);stateRows?.delete(kind);return x};
 db.exec('CREATE INDEX IF NOT EXISTS records_kind ON records(kind)');
+db.exec('CREATE INDEX IF NOT EXISTS records_kind_id ON records(kind,id)');
 const hubBridge=createHubBridge({root,dataDir:dir,get,put,now:()=>new Date().toISOString()});
+const hubSwitchCooldown=new Map();
+async function verifyAndHotSwitchHub(hub){
+ const rc=get('reporting-config')||{};
+ if(!rc.enabled||!rc.token||!rc.hubId||!rc.hubPublicKey||!rc.deviceId)return;
+ if(hub.hubId!==rc.hubId)return;
+ const nextBase=`http://${hub.ip}:${hub.port}`;
+ const nextUrl=`${nextBase}/api/ingest`;
+ if(rc.url===nextUrl)return;
+ const lastTry=hubSwitchCooldown.get(nextBase)||0;
+ if(Date.now()-lastTry<15000)return;
+ hubSwitchCooldown.set(nextBase,Date.now());
+ try{
+  const nonce=randomUUID();
+  const r=await fetch(`${nextBase}/api/pair/key`,{
+   headers:{'X-Device-Id':rc.deviceId,'X-Hub-Nonce':nonce},
+   redirect:'error',
+   signal:AbortSignal.timeout(4000)
+  });
+  if(!r.ok)return;
+  const payload=await r.json();
+  if(payload.publicKey!==rc.hubPublicKey)return;
+  if(!verifyHubPayload(rc.hubPublicKey,'pair-key',rc.deviceId,nonce,payload))return;
+  const fresh=get('reporting-config')||{};
+  if(fresh.hubId!==hub.hubId||fresh.hubPublicKey!==rc.hubPublicKey||fresh.url===nextUrl)return;
+  put('config',{...fresh,url:nextUrl,logUrl:`${nextBase}/api/logs`});
+  logger.info('lan',`主控机地址变更已通过 Ed25519 验签，自动热切换至 ${nextBase}`);
+  reporting?.flush?.({retryNow:true}).catch(()=>{});
+ }catch{}
+}
 const lanDiscovery=createLanDiscovery({
  role:hubBridge.isMaster()?'master':'client',
  hubId:hubBridge.isMaster()?hubBridge.ensureHubId():'',
@@ -119,17 +187,7 @@ const lanDiscovery=createLanDiscovery({
    dyLoggedIn:Boolean(get('douyin-check')?.loggedIn)
   };
  },
- onHubFound:hub=>{
-  const rc=get('reporting-config');
-  if(!rc?.hubId||rc.hubId!==hub.hubId||!rc.token)return;
-  const nextUrl=`http://${hub.ip}:${hub.port}/api/ingest`;
-  const nextLogUrl=`http://${hub.ip}:${hub.port}/api/logs`;
-  if(rc.url!==nextUrl||rc.logUrl!==nextLogUrl){
-   put('config',{...rc,id:'reporting-config',url:nextUrl,logUrl:nextLogUrl,enabled:true,updatedAt:now()});
-   logger.info('lan',`检测到主控机切换至新局域网 IP，已自动热切换上报地址：${nextUrl}`);
-   try{reporting.flush({force:true}).catch(()=>{});logShipper.flush({force:true}).catch(()=>{});}catch{}
-  }
- },
+ onHubFound:hub=>{verifyAndHotSwitchHub(hub).catch(()=>{});},
  log:logger.log
 });
 if(process.env.NODE_ENV!=='test')lanDiscovery.start();
@@ -211,18 +269,18 @@ const executor=installExecutor({all,get,put,now,isBlocked,coordinator,douyinExec
   campaigns.assertSend(x);
  }
 },onLead:id=>analysisQueue.enqueue(id),independentRead:x=>readIndependentReply(x,{apiKey:get('tikhub-config')?.apiKey})});
-const analysisQueue=installAnalysisQueue({all,get,put,now,autoBacklog:true,eligible:lead=>campaigns.eligible(lead),configured:()=>!!(settings().apiKey&&settings().model),analyze:leadId=>route('POST','/api/ai',{leadId,scene:'classify',fromQueue:true})});
-if(process.env.NODE_ENV!=='test')setInterval(()=>analysisQueue.tick().catch(()=>{}),15000).unref();
+const analysisQueue=installAnalysisQueue({all,get,put,now,autoBacklog:true,onError:warnBackground('analysis-queue'),eligible:lead=>campaigns.eligible(lead),configured:()=>!!(settings().apiKey&&settings().model),analyze:leadId=>route('POST','/api/ai',{leadId,scene:'classify',fromQueue:true})});
+if(process.env.NODE_ENV!=='test')backgroundInterval(()=>analysisQueue.tick().catch(warnBackground('analysis-queue')),15000).unref();
 const collector=installCollector({all,get,put,enqueueAnalysis:(id,options)=>analysisQueue.enqueue(id,{...options,automatic:true}),aiRoute:(...args)=>route(...args),now,executorSource:{searchFeeds:executor.searchFeeds,feedDetail:executor.feedDetail},douyinSource:{searchVideos:douyin.searchVideos,videoComments:douyin.videoComments}});
 const campaigns=installCampaigns({all,get,put,now,collector,isBlocked});
-if(process.env.NODE_ENV!=='test')setInterval(()=>collector.recover().then(()=>campaigns.tick()).catch(e=>console.error('采集恢复或补采失败：'+e.message)),15000).unref();
-const schedules=installSchedules({all,get,put,now,collector:{route:(_url,b)=>campaigns.start(b)}});
-if(process.env.NODE_ENV!=='test')setInterval(()=>schedules.tick().catch(()=>{}),15000).unref();
+if(process.env.NODE_ENV!=='test')backgroundInterval(()=>collector.recover().then(()=>campaigns.tick()).catch(e=>console.error('采集恢复或补采失败：'+e.message)),15000).unref();
+const schedules=installSchedules({all,get,put,now,collector:{route:(_url,b)=>campaigns.start(b),platformFor:collector.platformFor}});
+if(process.env.NODE_ENV!=='test')backgroundInterval(()=>schedules.tick().catch(warnBackground('schedules')),15000).unref();
 const automation=installAutomation({all,get,put,now,executor});
 if(process.env.NODE_ENV!=='test'){
  const monitor=()=>automation.tick().catch(error=>console.error('评论结果读取失败：'+error.message));
  setImmediate(monitor);
- setInterval(monitor,5000).unref();
+ backgroundInterval(monitor,5000).unref();
 }
 const feedback=installFeedback({all,get,put,now});
 const notifier=installNotifier({all,get,put,now,log:logger.log});
@@ -231,14 +289,14 @@ async function shareHotPostToHub(post){
  const rc=get('reporting-config')||{};
  let shareUrl='',headers={'Content-Type':'application/json'};
  if(rc.enabled&&rc.url&&rc.token){
-  shareUrl=String(rc.url).replace(/\/api\/ingest\/?$/,'/api/hot-posts/share');
+  try{shareUrl=validatedReportingUrl(rc.url,{allowInsecureHttp:rc.allowInsecureHttp===true}).href.replace(/\/api\/ingest\/?$/,'/api/hot-posts/share');}catch{return;}
   headers.Authorization='Bearer '+rc.token;
  }else if(hubBridge.isMaster()){
   shareUrl=`http://127.0.0.1:${Number(process.env.HUB_PORT||8780)}/api/hot-posts/share`;
  }
  if(!shareUrl)return;
  try{
-  const r=await fetch(shareUrl,{method:'POST',headers,body:JSON.stringify({deviceId:rc.deviceId||'',deviceName:rc.deviceName||os.hostname(),post}),signal:AbortSignal.timeout(8000)});
+  const r=await fetch(shareUrl,{method:'POST',headers,body:JSON.stringify({deviceId:rc.deviceId||'',deviceName:rc.deviceName||os.hostname(),post}),redirect:'error',signal:AbortSignal.timeout(8000)});
   if(r.ok){
    const data=await r.json().catch(()=>({}));
    if(data.teamRoster)mergeTeamRoster({get,put,now},data.teamRoster);
@@ -248,35 +306,67 @@ async function shareHotPostToHub(post){
 const hotPosts=installHotPosts({all,get,put,now,enqueueAnalysis:(id,options)=>analysisQueue.enqueue(id,{...options,automatic:true}),executorSource:{feedDetail:executor.feedDetail},douyinSource:{videoComments:douyin.videoComments},onShare:shareHotPostToHub,log:logger.log});
 const matrixSeeding=installMatrixSeeding({all,get,put,now,xhsExec:xhsEdge,douyinExec:douyin,log:logger.log});
 if(process.env.NODE_ENV!=='test'){
- setInterval(()=>{feedback.sync();notifier.tick().catch(()=>{});},10000).unref();
- setInterval(()=>hotPosts.poll().catch(e=>logger.warn('hot-posts','热帖定时巡检失败：'+e.message)),60000).unref();
+ backgroundInterval(()=>{feedback.sync();notifier.tick().catch(warnBackground('notifier'));},10000).unref();
+ backgroundInterval(()=>hotPosts.poll().catch(e=>logger.warn('hot-posts','热帖定时巡检失败：'+e.message)),60000).unref();
  matrixSeeding.start();
 }
 // 局域网热更新（LAN OTA）：分机检测到主控机发布新代码指纹后自动增量拉取并在空闲时 1 秒热重启生效
 const localManifestInit=(()=>{try{return buildCodeManifest(root);}catch{return {bundleHash:'',fileCount:0,version:packageInfo.version};}})();
 const updaterState={bundleHash:localManifestInit.bundleHash,updating:false,pendingRestart:false,lastCheckAt:'',lastUpdatedAt:'',lastError:'',updatedFiles:[]};
 function isWorkspaceBusy(){
- return all('collection').some(j=>j.status==='运行中')||all('execution').some(x=>x.status==='发送中')||activeAICalls>0;
+ return all('collection').some(j=>j.status==='运行中')||all('execution').some(x=>x.status==='发送中')||matrixSeeding.isBusy()||activeAICalls>0;
 }
+let restartScheduled=false;
 function triggerHotRestartIfIdle(){
- if(!updaterState.pendingRestart||isWorkspaceBusy())return false;
+ if(!updaterState.pendingRestart||restartScheduled||isWorkspaceBusy())return false;
  logger.info('updater','当前无运行中任务，正在执行局域网热更新自动重启...');
- setTimeout(()=>process.exit(75),600);
+ restartScheduled=true;
+ backgroundTimeout(()=>{restartScheduled=false;if(!isWorkspaceBusy())shutdownWorkspace(75);},600);
  return true;
+}
+async function ensureHubPublicKey(rc){
+ if(rc.hubPublicKey)return rc.hubPublicKey;
+ if(!rc.url||!rc.deviceId||!rc.token)return '';
+ try{
+  const hubBaseUrl=validatedReportingUrl(rc.url,{allowInsecureHttp:rc.allowInsecureHttp===true}).href.replace(/\/api\/ingest\/?$/,'').replace(/\/$/,'');
+  const nonce=randomUUID();
+  const r=await fetch(`${hubBaseUrl}/api/pair/key`,{
+   headers:{'X-Device-Id':rc.deviceId,'X-Hub-Nonce':nonce},
+   redirect:'error',
+   signal:AbortSignal.timeout(5000)
+  });
+  if(!r.ok)return '';
+  const data=await r.json();
+  if(!data?.publicKey||!verifyHubPayload(data.publicKey,'pair-key',rc.deviceId,nonce,data))return '';
+  if(rc.hubFingerprint){
+   const expected=String(rc.hubFingerprint).replace(/[^a-f0-9]/gi,'').toLowerCase();
+   const actual=hubKeyFingerprint(data.publicKey).replace(/[^a-f0-9]/gi,'').toLowerCase();
+   if(expected&&actual!==expected)return '';
+  }
+  const latest=get('reporting-config')||{};
+  put('config',{...latest,hubPublicKey:data.publicKey});
+  logger.info('lan','已为受管/旧版分机自动钉扎主控机签名公钥（TOFU）');
+  return data.publicKey;
+ }catch{return '';}
 }
 async function checkAndApplyLanUpdate({manual=false}={}){
  if(hubBridge.isMaster())return {ok:true,updated:0,message:'本机为主控机，无需从远端拉取更新'};
  if(updaterState.updating)return {ok:false,busy:true,message:'正在同步更新中，请稍候'};
  const rc=get('reporting-config')||{};
  if(!rc.enabled||!rc.url||!rc.token){
-  if(manual)throw Error('尚未连接主控机，请先输入 6 位配对码接入');
+  if(manual)throw Error('尚未连接主控机，请使用配对码接入');
+  return {ok:false,skipped:true};
+ }
+ const pubKey=rc.hubPublicKey||await ensureHubPublicKey(rc);
+ if(!pubKey){
+  if(manual)throw Error('尚未获取主控机签名公钥，请确认主控机在线或重新配对');
   return {ok:false,skipped:true};
  }
  // 直接向局域网主控机查询 2KB 清单比对 SHA-256，不依赖上报增量触发，空闲分机也能 25 秒内必定收到热更新
  updaterState.updating=true;updaterState.lastCheckAt=now();updaterState.lastError='';
  try{
   const hubBaseUrl=String(rc.url).replace(/\/api\/ingest\/?$/,'');
-  const res=await applyRemoteUpdate({root,hubBaseUrl,token:rc.token,deviceId:rc.deviceId||'',log:logger.log});
+  const res=await applyRemoteUpdate({root,hubBaseUrl,token:rc.token,deviceId:rc.deviceId||'',publicKey:pubKey,allowInsecureHttp:rc.allowInsecureHttp===true,log:logger.log});
   updaterState.bundleHash=res.bundleHash||updaterState.bundleHash;
   if(res.updated>0){
    updaterState.lastUpdatedAt=now();
@@ -331,7 +421,7 @@ async function executeRemoteAction(action,payload={}){
  }
  if(action==='workflow-run')return route('POST','/api/workflow/run',payload);
  if(action==='workflow-config')return route('POST','/api/workflow/config',payload);
- if(action==='retry-failed'){const r=workflow.retryFailed(payload||{});setImmediate(()=>workflow.tick().catch(()=>{}));return r;}
+ if(action==='retry-failed'){const r=workflow.retryFailed(payload||{});setImmediate(()=>workflow.tick().catch(warnBackground('workflow')));return r;}
  if(action==='recover-nav-unknowns'){
   let recovered=0;
   for(const x of all('execution')){
@@ -350,8 +440,8 @@ async function executeRemoteAction(action,payload={}){
   return {ok:true,recovered,retried};
  }
  if(action==='reset-browsers'){
-  await xhsEdge?.closeAll?.().catch(()=>{});
-  await douyin?.closeAll?.().catch(()=>{});
+  await xhsEdge?.closeAll?.().catch(warnBackground('xhs-browser'));
+  await douyin?.closeAll?.().catch(warnBackground('douyin-browser'));
   return {ok:true};
  }
  if(action==='inspect-state'){
@@ -367,16 +457,20 @@ let pollingRemoteCmd=false;
 async function pollRemoteHubCommands(){
  if(pollingRemoteCmd||hubBridge.isMaster())return;
  const rc=get('reporting-config')||{};
- if(!rc.url||!rc.deviceId)return;
+ if(!rc.enabled||!rc.url||!rc.deviceId||!rc.token)return;
  pollingRemoteCmd=true;
  try{
-  const hubBaseUrl=String(rc.url).replace(/\/api\/ingest\/?$/,'');
-  const headers={'X-Device-Id':rc.deviceId};
-  if(rc.token)headers.Authorization='Bearer '+rc.token;
-  const r=await fetch(`${hubBaseUrl}/api/remote-commands?deviceId=${encodeURIComponent(rc.deviceId)}`,{headers,signal:AbortSignal.timeout(5000)});
+  const pubKey=rc.hubPublicKey||await ensureHubPublicKey(rc);
+  if(!pubKey)return;
+  const hubBaseUrl=validatedReportingUrl(rc.url,{allowInsecureHttp:rc.allowInsecureHttp===true}).href.replace(/\/api\/ingest\/?$/,'').replace(/\/$/,'');
+  const nonce=randomUUID();
+  const headers={'X-Device-Id':rc.deviceId,'X-Hub-Nonce':nonce,Authorization:'Bearer '+rc.token};
+  const r=await fetch(`${hubBaseUrl}/api/remote-commands`,{headers,redirect:'error',signal:AbortSignal.timeout(5000)});
   if(!r.ok)return;
-  const data=await r.json().catch(()=>({}));
-  for(const cmd of data.commands||[]){
+  const data=await r.json();
+  if(!verifyHubPayload(pubKey,'remote-commands',rc.deviceId,nonce,data)||!Array.isArray(data.commands))return;
+  for(const cmd of data.commands){
+   if(cmd.deviceId!==rc.deviceId)continue;
    let status='done',result={};
    try{
     result=await executeRemoteAction(cmd.action,cmd.payload||{});
@@ -385,32 +479,32 @@ async function pollRemoteHubCommands(){
     result={error:err.message};
    }
    await fetch(`${hubBaseUrl}/api/remote-commands/result`,{
-    method:'POST',
+    method:'POST',redirect:'error',
     headers:{...headers,'Content-Type':'application/json'},
     body:JSON.stringify({id:cmd.id,deviceId:rc.deviceId,status,result}),
     signal:AbortSignal.timeout(10000)
-   }).catch(()=>{});
-   reporting.flush({force:true}).catch(()=>{});
-   logShipper.flush({force:true}).catch(()=>{});
+   }).then(response=>{if(!response.ok)throw Error('HTTP '+response.status);}).catch(warnBackground('remote-command-result'));
+   reporting.flush({force:true}).catch(warnBackground('reporting'));
+   logShipper.flush({force:true}).catch(warnBackground('log-shipper'));
   }
- }catch{}finally{pollingRemoteCmd=false;}
+ }catch(error){warnBackground('remote-command')(error);}finally{pollingRemoteCmd=false;}
 }
 if(process.env.NODE_ENV!=='test'&&!hubBridge.isMaster()){
- setInterval(()=>{
+ backgroundInterval(()=>{
   if(updaterState.pendingRestart){triggerHotRestartIfIdle();return;}
-  checkAndApplyLanUpdate({manual:false}).catch(()=>{});
+  checkAndApplyLanUpdate({manual:false}).catch(warnBackground('updater'));
  },25000).unref();
- setInterval(()=>{
-  pollRemoteHubCommands().catch(()=>{});
+ backgroundInterval(()=>{
+  pollRemoteHubCommands().catch(warnBackground('remote-command'));
  },4000).unref();
 }
 const customers=installCustomers({all,get,put,now});
 const reporting=installReporting({all,get,put,now,managedDeployment:process.env.NODE_ENV!=='test'&&process.env.LEAD_IGNORE_DEPLOYMENT_CLIENT!=='1'});
-if(process.env.NODE_ENV!=='test'){const reportTimer=setInterval(()=>reporting.flush(),30000);reportTimer.unref();}
+if(process.env.NODE_ENV!=='test'){const reportTimer=backgroundInterval(()=>reporting.flush().catch(warnBackground('reporting')),30000);reportTimer.unref();}
 // 日志集中上报：默认沿用总部接收地址（/lead-ingest → /lead-logs），可在 deployment/client.json 里用 logUrl 单独指定
 const managedClient=(()=>{try{const f=path.join(root,'deployment','client.json');return process.env.NODE_ENV!=='test'&&process.env.LEAD_IGNORE_DEPLOYMENT_CLIENT!=='1'&&existsSync(f)?JSON.parse(readFileSync(f,'utf8').replace(/^\uFEFF/,'')):null;}catch{return null;}})();
 const logShipper=installLogShipper({root,dataDir:dir,get,put,now,version:packageInfo.version,
- config:()=>{const c=get('reporting-config')||{};const useManagedLog=managedClient?.logUrl&&c.url===managedClient.url;return {...c,logUrl:process.env.LEAD_LOG_URL||(useManagedLog?managedClient.logUrl:'')||c.logUrl||''};},
+ config:()=>{const c=get('reporting-config')||{};const useManagedLog=managedClient?.logUrl&&c.url===managedClient.url;return {...c,logUrl:process.env.LEAD_LOG_URL||c.logUrl||(useManagedLog?managedClient.logUrl:'')||''};},
  heartbeat:()=>{const xhs=get('executor-check')||{},dy=get('douyin-check')||{},net=networkDoctor.last(),h=health();return {
   uptimeSeconds:h.uptimeSeconds,queues:h.queues,
   xhs:{connected:xhs.connected,loggedIn:xhs.loggedIn,username:xhs.username,platformId:xhs.platformId,error:xhs.error,at:xhs.at},
@@ -421,17 +515,17 @@ const logShipper=installLogShipper({root,dataDir:dir,get,put,now,version:package
   reporting:{status:get('reporting-outbox')?.status||'',error:get('reporting-outbox')?.error||''}
  };}});
 if(process.env.NODE_ENV!=='test'){
- setTimeout(()=>{reporting.flush().catch(()=>{});logShipper.flush({force:true}).catch(()=>{});},3500).unref();
- setInterval(()=>logShipper.flush().catch(()=>{}),30000).unref();
+ backgroundTimeout(()=>{reporting.flush().catch(warnBackground('reporting'));logShipper.flush({force:true}).catch(warnBackground('log-shipper'));},3500).unref();
+ backgroundInterval(()=>logShipper.flush().catch(warnBackground('log-shipper')),30000).unref();
  // 启动后做一次网络体检（结果进日志与心跳，管理员可远程看到哪台电脑网络有问题）
- setTimeout(()=>networkDoctor.diagnose().then(()=>logShipper.flush({force:true})).catch(e=>logger.warn('network','网络体检失败：'+e.message)),5000).unref();
- setInterval(()=>networkDoctor.diagnose({force:true}).catch(()=>{}),30*60000).unref();
+ backgroundTimeout(()=>networkDoctor.diagnose().then(()=>logShipper.flush({force:true})).catch(e=>logger.warn('network','网络体检失败：'+e.message)),5000).unref();
+ backgroundInterval(()=>networkDoctor.diagnose({force:true}).catch(warnBackground('network')),30*60000).unref();
  logger.info('server','工作台启动 v'+packageInfo.version);
 }
 
-if(process.env.NODE_ENV!=='test')setInterval(()=>executor.maintain().catch(()=>{}),15000).unref();
+if(process.env.NODE_ENV!=='test')backgroundInterval(()=>executor.maintain().catch(warnBackground('executor')),15000).unref();
 const autoReview=installAutoReview({all,get,put,now,configured:()=>!!(settings().apiKey&&settings().model),review:async x=>{const l=get(x.leadId);const leadCtx=l?{name:l.name,platform:l.platform,content:l.content,context:l.context,analysis:l.analysis}:null;const result=await ai('audit',{draftComment:x.content,lead:leadCtx});return {...JSON.parse(result.content.replace(/^```(?:json)?\s*|\s*```$/g,'')),model:result.model};}});
-if(process.env.NODE_ENV!=='test')setInterval(()=>autoReview.tick().catch(()=>{}),15000).unref();
+if(process.env.NODE_ENV!=='test')backgroundInterval(()=>autoReview.tick().catch(warnBackground('auto-review')),15000).unref();
 const automatic={automatic:true};
 const workflow=installWorkflow({all,get,put,now,isBlocked,canPrepare:campaigns.canPrepare,eligible:campaigns.eligible,selectCampaign:campaigns.selectCampaign,draft:(leadId,accountId)=>route('POST','/api/ai',{leadId,scene:'comment'},{...automatic,commentAccountId:accountId}),prepare:b=>executor.route('/api/executor/prepare',b,automatic),publish:id=>executor.route('/api/executor/send',{id},automatic)});
 
@@ -457,13 +551,13 @@ if(process.env.NODE_ENV!=='test'){
  if(!all('account').some(a=>a.enabled!==false)){
   setImmediate(()=>bindFirstLogin().catch(error=>console.error('自动绑定账号失败：'+error.message)));
  }
- setInterval(()=>{
+ backgroundInterval(()=>{
   if(Date.now()<watchLoginUntil&&!get('workflow-config')?.accountId&&!all('account').some(a=>a.enabled!==false))bindFirstLogin().catch(error=>console.error('自动绑定账号失败：'+error.message));
   workflow.tick().catch(error=>console.error('自动评论任务失败：'+error.message));
  },15000).unref();
 }
 async function route(method,url,b,{automatic:automaticComment=false,commentAccountId}={}){
- if(method==='POST'&&url==='/api/admin/config')return saveAdminConfig({body:b,settings:settings(),tikhub:get('tikhub-config')||{},put,now,busy:activeAICalls>0||all('analysis-job').some(j=>j.status==='分析中')||all('collection').some(j=>j.status==='运行中')||workflow.state().workflow.running,transaction:fn=>{db.exec('BEGIN');try{fn();db.exec('COMMIT');}catch(e){db.exec('ROLLBACK');throw e;}}});
+ if(method==='POST'&&url==='/api/admin/config')return saveAdminConfig({body:b,settings:settings(),tikhub:get('tikhub-config')||{},put,now,busy:activeAICalls>0||all('analysis-job').some(j=>j.status==='分析中')||all('collection').some(j=>j.status==='运行中')||workflow.state().workflow.running,transaction:fn=>{db.exec('BEGIN');try{db.prepare('DELETE FROM records WHERE kind=? AND id<>?').run('admin-config-backup','admin-config-backup:previous');fn();db.exec('COMMIT');}catch(e){db.exec('ROLLBACK');throw e;}}});
  if(method==='POST'&&url==='/api/accounts/bind-login'){
   const a=bindLogin(await checkLogin(),b.operator);
   return {ok:true,accountId:a.id,name:a.name};
@@ -498,6 +592,7 @@ async function route(method,url,b,{automatic:automaticComment=false,commentAccou
  }
  if(method==='POST'&&url==='/api/hub/logs'){if(!hubBridge.isMaster())throw Object.assign(Error('仅主控机可操作'),{statusCode:403});return {logs:hubBridge.queryLogs(b)};}
  if(method==='POST'&&url==='/api/hub/prune-offline'){if(!hubBridge.isMaster())throw Object.assign(Error('仅主控机可操作'),{statusCode:403});return hubBridge.pruneOfflineDevices();}
+ if(method==='POST'&&url==='/api/hub/issue-client-config'){if(!hubBridge.isMaster())throw Object.assign(Error('仅主控机可操作'),{statusCode:403});return hubBridge.issueClientConfig({deviceId:b.deviceId,deviceName:b.deviceName});}
  if(method==='POST'&&url==='/api/hub/pair-code'){
   if(!hubBridge.isMaster())throw Object.assign(Error('仅主控机可操作'),{statusCode:403});
   if(b.action==='close')return hubBridge.closePairCode();
@@ -528,26 +623,34 @@ async function route(method,url,b,{automatic:automaticComment=false,commentAccou
  if(method==='POST'&&url==='/api/lan/pair'){
   const code=String(b.code||'').replace(/[\s-]+/g,'').trim();
   must(/^\d{6}$/.test(code),'请输入 6 位数字配对码');
+  must(!hubBridge.isMaster(),'仅运营分机可接入远程主控机');
   const host=String(b.hubIp||'').trim();
-  const port=Number(b.hubPort||8780);
-  must(host&&/^[a-zA-Z0-9.:-]+$/.test(host),'缺少有效的主控机局域网地址');
+  const port=Number(b.hubPort??8780);
+  must((/^[\w.-]+$/.test(host)||host==='::1'||host==='[::1]')&&Number.isInteger(port)&&port>=1&&port<=65535,'缺少有效的主控机局域网地址或端口');
+  const target=validatedReportingUrl(`http://${host==='::1'?'[::1]':host}:${port}`);
+  if(/\.local\.?$/i.test(target.hostname)){
+   const addresses=await lookup(target.hostname,{all:true,family:4});
+   must(addresses.length&&addresses.every(({address})=>isLocalOrLan(address)),'主控机域名必须解析到有效的局域网地址');
+   target.hostname=addresses[0].address;
+  }
+  const base=target.origin;
   const devName=String(b.deviceName||get('reporting-config')?.deviceName||os.hostname()).trim().slice(0,60);
   const rcOld=get('reporting-config')||{};
-  const deviceId=rcOld.deviceId||randomUUID();
-  const resp=await fetch(`http://${host}:${port}/api/pair`,{
-   method:'POST',
-   headers:{'Content-Type':'application/json'},
-   body:JSON.stringify({code,deviceId,deviceName:devName}),
-   signal:AbortSignal.timeout(8000)
-  });
-  const data=await resp.json().catch(()=>({}));
-  if(!resp.ok||!data.ok)throw Error(data.error||`主控机拒绝配对（HTTP ${resp.status}）`);
-  const ingestUrl=`http://${host}:${port}/api/ingest`;
-  const logUrl=`http://${host}:${port}/api/logs`;
-  put('config',{...rcOld,id:'reporting-config',role:'client',hubId:data.hubId||'',deviceId,deviceName:devName,url:ingestUrl,logUrl,token:data.token,enabled:true,coordinationEnabled:true,updatedAt:now()});
+  const fingerprint=String(b.hubFingerprint||'').replace(/[\s:-]/g,'').toLowerCase();
+  if(fingerprint)must(/^[a-f0-9]{64}$/.test(fingerprint),'主控机签名指纹格式无效（应为 64 位十六进制）');
+  const sameHub=!!rcOld.hubPublicKey&&(!fingerprint||hubKeyFingerprint(rcOld.hubPublicKey)===fingerprint);
+  const deviceId=(sameHub||!rcOld.hubPublicKey)&&b.newDevice!==true?rcOld.deviceId||randomUUID():randomUUID();
+  const data=await pairWithHub({base,deviceId,deviceName:devName,code,fingerprint,previousToken:sameHub||!rcOld.hubPublicKey?rcOld.token:undefined});
+  const ingestUrl=base+'/api/ingest',logUrl=base+'/api/logs';
+  if(!sameHub||rcOld.deviceId!==deviceId){
+   put('reporting-baseline',{id:'reporting-baseline',revision:0,data:{}});
+   const outbox=get('reporting-outbox');
+   if(outbox)put('report-outbox',{...outbox,recoveryBlocked:false,nextAttemptAt:null});
+  }
+  put('config',{...rcOld,id:'reporting-config',role:'client',hubId:data.hubId||'',hubPublicKey:data.publicKey,deviceId,deviceName:devName,url:ingestUrl,logUrl,token:data.token,enabled:true,coordinationEnabled:true,pairedAt:now(),updatedAt:now()});
   logger.info('lan',`已通过 6 位配对码接入主控机 ${host}:${port}`);
-  reporting.flush({force:true}).catch(()=>{});
-  logShipper.flush({force:true}).catch(()=>{});
+  reporting.flush({force:true}).catch(warnBackground('reporting'));
+  logShipper.flush({force:true}).catch(warnBackground('log-shipper'));
   return {ok:true,hubId:data.hubId||'',url:ingestUrl,deviceName:devName};
  }
  if(method==='GET'&&url==='/api/network/diagnose')return networkDoctor.diagnose({force:true});
@@ -567,10 +670,10 @@ async function route(method,url,b,{automatic:automaticComment=false,commentAccou
  if(method==='POST'&&url==='/api/schedules/save')return schedules.save(b);
  if(method==='POST'&&url==='/api/workflow/config')return workflow.configure(b);
  if(method==='POST'&&url==='/api/workflow/run'){await workflow.tick();return {ok:true};}
- if(method==='POST'&&url==='/api/workflow/retry'){await executor.maintain().catch(()=>{});return workflow.retry(b.id);}
- if(method==='POST'&&url==='/api/workflow/retry-failed'){await executor.maintain().catch(()=>{});const r=workflow.retryFailed(b||{});await workflow.tick();return r;}
+ if(method==='POST'&&url==='/api/workflow/retry'){await executor.maintain().catch(warnBackground('executor'));return workflow.retry(b.id);}
+ if(method==='POST'&&url==='/api/workflow/retry-failed'){await executor.maintain().catch(warnBackground('executor'));const r=workflow.retryFailed(b||{});await workflow.tick();return r;}
  if(method==='POST'&&url==='/api/automation/config')return automation.configure(b);
- if(method==='POST'&&url==='/api/automation/run'){const r=await automation.tick(true);await notifier.tick().catch(()=>{});return r;}
+ if(method==='POST'&&url==='/api/automation/run'){const r=await automation.tick(true);await notifier.tick().catch(warnBackground('notifier'));return r;}
  if(method==='POST'&&url==='/api/notifications/config')return notifier.configure(b);
  if(method==='POST'&&url==='/api/notifications/test')return notifier.sendTest(b);
  if(method==='POST'&&url==='/api/hot-posts/config')return hotPosts.configure(b);
@@ -605,9 +708,34 @@ async function route(method,url,b,{automatic:automaticComment=false,commentAccou
  if(method==='POST'&&url==='/api/collection-plan'){must(typeof b.goal==='string'&&b.goal.trim()&&b.goal.length<=2000,'请输入不超过2000字的目标');const result=await ai('plan',{goal:b.goal,capabilities});let parsed;try{parsed=JSON.parse(result.content.replace(/^```(?:json)?\s*|\s*```$/g,''))}catch{throw Error('AI计划格式错误，请重试')}const plan={...validatePlan(parsed),includeAuthors:false};put('plan',{id:randomUUID(),...plan,model:result.model,at:result.at});return {plan,capabilities}}
  if(method==='POST'&&(url==='/api/collect'||url==='/api/collect-stop'||url==='/api/collect-resume'||url==='/api/collect-extend'||url==='/api/tikhub/config'||url==='/api/collector/config'))return collector.route(url,b);
 if(method==='GET'&&url==='/api/health')return {app:'tikhub-leads',version:packageInfo.version,workspace:root};
-if(method==='GET'&&url==='/api/state'){const s=settings();feedback.sync();return {version:packageInfo.version,...campaigns.state(),health:health(),...feedback.state(),...schedules.state(),...workflow.state(),...automation.state(),...reporting.state(),customers:customers.state(),...executor.state(),...douyin.state(),...logShipper.state(),...notifier.state(),...hotPosts.state(),...matrixSeeding.state(),hub:hubBridge.state(),lan:lanDiscovery.state(),updater:{...updaterState,remoteRelease:getTeamRoster(get).sharedConfig?.updateRelease||null},network:networkDoctor.last(),whitelist:{...getWhitelistConfig(get),syncedAccounts:getTeamRoster(get).accounts,syncedContactedCount:getTeamRoster(get).contactedUserIds.length,sharedConfig:getTeamRoster(get).sharedConfig||{}},...collector.state(),analysisConfig:analysisQueue.configuration(),analysisJobs:analysisQueue.state(),analysisHistory:all('analysis-history'),metrics:metrics({leads:all('lead'),events:all('event'),accounts:all('account'),executions:all('execution')}),leads:all('lead'),accounts:all('account'),tasks:all('task'),events:all('event'),calls:all('calls'),settings:{...s,apiKey:undefined,hasKey:!!s.apiKey}}}
+if(method==='GET'&&url==='/api/state')return withStateRows(()=>{const {_deployment, ...s}=settings();feedback.sync();const roster=getTeamRoster(get);return {version:packageInfo.version,...campaigns.state(),health:health(),...feedback.state(),...schedules.state(),...workflow.state(),...automation.state(),...reporting.state(),customers:customers.state(),...executor.state(),...douyin.state(),...logShipper.state(),...notifier.state(),...hotPosts.state(),...matrixSeeding.state(),hub:hubBridge.state(),lan:lanDiscovery.state(),updater:{...updaterState,remoteRelease:roster.sharedConfig?.updateRelease||null},network:networkDoctor.last(),whitelist:{...getWhitelistConfig(get),syncedAccounts:roster.accounts,syncedContactedCount:roster.contactedUserIds.length,sharedConfig:roster.sharedConfig||{}},...collector.state(),analysisConfig:analysisQueue.configuration(),analysisJobs:analysisQueue.state(),analysisHistory:all('analysis-history'),metrics:metrics({leads:all('lead'),events:all('event'),accounts:all('account'),executions:all('execution')}),leads:all('lead'),accounts:all('account'),tasks:all('task'),events:all('event'),calls:all('calls'),settings:{...s,apiKey:undefined,hasKey:!!s.apiKey}}});
+ if(method==='GET'&&url==='/api/state/records'){
+  const kind=String(b.kind||'');
+  must(['lead','account','task','event','calls','execution','analysis-history'].includes(kind),'无效的数据类型');
+  const limit=b.limit===undefined?100:Number(b.limit),after=String(b.after||'');
+  must(Number.isInteger(limit)&&limit>=1&&limit<=500&&after.length<=200,'无效的分页参数');
+  const rows=db.prepare('SELECT id,body FROM records WHERE kind=? AND id>? ORDER BY id LIMIT ?').all(kind,after,limit+1);
+  return {items:rows.slice(0,limit).map(r=>JSON.parse(r.body)),next:rows.length>limit?rows[limit-1].id:null};
+ }
+
  if(method==='POST'&&url==='/api/settings'){const old=settings();must(typeof b.baseUrl==='string'&&typeof b.model==='string','缺少模型配置');const u=new URL(b.baseUrl);must(['http:','https:'].includes(u.protocol),'接口地址无效');put('settings',{id:'settings',baseUrl:b.baseUrl,model:b.model,business:String(b.business||''),apiKey:b.clearKey?'':b.apiKey||old.apiKey});return {ok:true}}
- if(method==='POST'&&url==='/api/leads'){const rows=Array.isArray(b)?b:[b];must(rows.length<=500,'每批最多 500 条');for(const x of rows)must(x.userId&&x.content&&x.sourceId,'每条线索需要用户ID、来源ID和原文');let added=0;for(const x of rows){if(all('lead').some(l=>l.sourceId===String(x.sourceId)))continue;put('lead',{id:randomUUID(),userId:String(x.userId),name:String(x.name||x.userId),sourceId:String(x.sourceId),content:String(x.content),context:String(x.context||''),url:String(x.url||''),createdAt:now(),status:'待处理',analysis:null});added++}return {added}}
+ if(method==='POST'&&url==='/api/leads'){
+  const rows=Array.isArray(b)?b:[b];
+  must(rows.length<=500,'每批最多 500 条');
+  for(const x of rows)must(x?.userId&&x.content&&x.sourceId,'每条线索需要用户ID、来源ID和原文');
+  return immediateTransaction(db,()=>{
+   const sourceIds=new Set(all('lead').map(l=>l.sourceId));
+   let added=0;
+   for(const x of rows){
+    const sourceId=String(x.sourceId);
+    if(sourceIds.has(sourceId))continue;
+    sourceIds.add(sourceId);
+    put('lead',{id:randomUUID(),userId:String(x.userId),name:String(x.name||x.userId),sourceId,content:String(x.content),context:String(x.context||''),url:String(x.url||''),createdAt:now(),status:'待处理',analysis:null});
+    added++;
+   }
+   return {added};
+  });
+ }
  if(method==='POST'&&url==='/api/accounts'){must(b.operator&&b.platformId,'请填写运营和平台账号ID');must(!all('account').some(x=>x.platformId===b.platformId),'该账号已登记');return put('account',normalizeAccountProfile({id:randomUUID(),operator:b.operator,platform:b.platform==='douyin'?'douyin':'xiaohongshu',platformId:b.platformId,name:b.name||b.platformId,slot:b.slot||'default',language:b.language||'all',persona:b.persona||'student',personaBio:b.personaBio||'',proxyUrl:b.proxyUrl||'',region:b.region||'auto',strictProxy:b.strictProxy,status:'已登记 · 登录待验证'}))}
  if(method==='POST'&&url==='/api/accounts/save'){
   const old=b.id?get(b.id):null;
@@ -651,7 +779,7 @@ if(method==='GET'&&url==='/api/state'){const s=settings();feedback.sync();return
   const acc=b.id?get(b.id):null;
   must(acc,'请先保存账号配置');
   if(acc.proxyUrl&&acc.strictProxy!==false){
-   const check=await probeAccountProxy(acc);
+   const check=await probeAccountProxy(acc,{lightweight:true});
    put('account',{...acc,lastProxyCheck:check,updatedAt:now()});
    if(!check.ok)throw Error(`专属家宽代理不可达（${check.error||'连接失败'}），已阻止启动浏览器以防暴露国内 IP`);
   }
@@ -674,7 +802,7 @@ if(method==='GET'&&url==='/api/state'){const s=settings();feedback.sync();return
   throw Error('当前平台暂不支持窗口拉回/隐藏');
  }
  if(method==='POST'&&url==='/api/tasks'){const lead=get(b.leadId),account=get(b.accountId);must(lead?.userId&&account?.platformId,'线索或账号不存在');must(!isBlocked(lead.userId),'该用户已停止触达');must(!all('task').some(t=>t.userId===lead.userId&&t.status!=='已取消'&&t.status!=='已完成'),'该用户已有进行中的任务');return put('task',{id:randomUUID(),leadId:lead.id,userId:lead.userId,accountId:account.id,status:'待处理',createdAt:now()})}
- if(method==='POST'&&url==='/api/event'){must(b.eventId&&b.taskId,'缺少事件ID或任务ID');if(get(b.eventId))return {ok:true,duplicate:true};const t=get(b.taskId);must(t?.leadId,'任务不存在');must(['评论成功','私信成功','发送失败','结果未知','收到回复','有效咨询','预约试听','已成交','已拒绝'].includes(b.action),'动作无效');const l=get(t.leadId);must(!(isBlocked(l.userId)&&['评论成功','私信成功'].includes(b.action)),'该用户已停止触达');const related=b.relatedEventId?get(b.relatedEventId):null;if(b.relatedEventId)must(related?.taskId===t.id&&['评论成功','私信成功'].includes(related.action),'请选择同一任务的成功触达记录');const e={id:b.eventId,relatedEventId:related?.id||'',channel:related?(related.action==='私信成功'?'dm':'comment'):(b.action==='私信成功'?'dm':b.action==='评论成功'?'comment':''),taskId:t.id,accountId:t.accountId,leadId:t.leadId,action:b.action,note:String(b.note||''),at:now(),source:'人工回填'};db.exec('BEGIN');try{put('event',e);if(['已拒绝','已成交'].includes(b.action)){for(const other of all('lead').filter(x=>x.userId===l.userId))put('lead',{...other,status:b.action});for(const task of all('task').filter(x=>x.userId===l.userId))put('task',{...task,status:'已完成'})}else{put('lead',{...l,status:b.action});put('task',{...t,status:'跟进中'})}db.exec('COMMIT')}catch(e){db.exec('ROLLBACK');throw e}return e}
+ if(method==='POST'&&url==='/api/event'){must(b.eventId&&b.taskId,'缺少事件ID或任务ID');if(get(b.eventId))return {ok:true,duplicate:true};const t=get(b.taskId);must(t?.leadId,'任务不存在');must(['评论成功','私信成功','发送失败','结果未知','收到回复','有效咨询','预约试听','已成交','已拒绝'].includes(b.action),'动作无效');const l=get(t.leadId);must(l?.userId,'线索不存在');must(!(isBlocked(l.userId)&&['评论成功','私信成功'].includes(b.action)),'该用户已停止触达');const related=b.relatedEventId?get(b.relatedEventId):null;if(b.relatedEventId)must(related?.taskId===t.id&&['评论成功','私信成功'].includes(related.action),'请选择同一任务的成功触达记录');const e={id:b.eventId,relatedEventId:related?.id||'',channel:related?(related.action==='私信成功'?'dm':'comment'):(b.action==='私信成功'?'dm':b.action==='评论成功'?'comment':''),taskId:t.id,accountId:t.accountId,leadId:t.leadId,action:b.action,note:String(b.note||''),at:now(),source:'人工回填'};db.exec('BEGIN');try{put('event',e);if(['已拒绝','已成交'].includes(b.action)){for(const other of all('lead').filter(x=>x.userId===l.userId))put('lead',{...other,status:b.action});for(const task of all('task').filter(x=>x.userId===l.userId))put('task',{...task,status:'已完成'})}else{put('lead',{...l,status:b.action});put('task',{...t,status:'跟进中'})}db.exec('COMMIT')}catch(e){db.exec('ROLLBACK');throw e}return e}
  if(method==='POST'&&url==='/api/ai'){const l=get(b.leadId);must(l?.userId,'线索不存在');must(b.fromQueue||!all('analysis-job').some(x=>x.leadId===l.id&&x.status==='分析中'),'该线索正在队列中分析');if(b.scene==='classify'&&!b.fromQueue)return {queued:analysisQueue.enqueue(l.id,{force:true})?1:0};if(b.scene==='comment')executor.checkLead(l);
   const profile=automaticComment&&b.scene==='comment'?commentProfile(get('workflow-config'),commentAccountId):null;
   const activeCommentAccId=profile?commentAccountId:(b.scene==='comment'?all('task').find(t=>t.leadId===l.id&&!['已取消','已完成'].includes(t.status))?.accountId||get('workflow-config')?.accountId:'');
@@ -685,7 +813,12 @@ if(method==='GET'&&url==='/api/state'){const s=settings();feedback.sync();return
   const experience=(['寻找机构','比较课程'].includes(l.analysis?.demandType)||activeCommentAcc?.personaBio)?profileWithAcc?.experience:'';
   const manualProfile=!profileWithAcc&&b.scene==='comment'?commentProfile(get('workflow-config'),activeCommentAccId,activeCommentAcc):null;
   const voice=b.scene!=='comment'?{}:{commentExperience:profileWithAcc?experience||'':(manualProfile?.experience||''),recentComments:recentComments(all('execution'),activeCommentAccId,{limit:8}),scenarioGuide,personaGuide,replyTargetReminder:'注意：你回复的对象是 lead.content（评论者本人），不是原帖博主（lead.context 仅作背景参考）。请严格按照 personaGuide 中的账号人设口吻回复。'};
-  const context=profileWithAcc?{lead:{content:l.content,context:l.context,analysis:l.analysis},...voice}:{lead:{...l,xsecToken:undefined},...voice,history:all('event').filter(x=>all('lead').some(other=>other.id===x.leadId&&other.userId===l.userId)),customer:((c)=>c&&({...c,signals:c.signals.map(({id,content,context,analysis,sourcePublishedAt})=>({id,content,context,analysis,sourcePublishedAt}))}))(customers.state().find(c=>c.userId===l.userId))};
+  const context=profileWithAcc?{lead:{content:l.content,context:l.context,analysis:l.analysis},...voice}:withStateRows(()=>{
+   const customer=customers.state(l.userId)[0];
+   const leadIds=new Set(customer?.signals.map(signal=>signal.id)||[]);
+   const signals=customer?.signals.map(({id,content,context,analysis,sourcePublishedAt})=>({id,content,context,analysis,sourcePublishedAt}));
+   return {lead:{...l,xsecToken:undefined},...voice,history:all('event').filter(event=>leadIds.has(event.leadId)),customer:customer&&{...customer,signals}};
+  });
   const recentForStyle=automaticComment?recentComments(all('execution'),commentAccountId):[];
   if(profileWithAcc){const previous=all('comment-rejection').filter(r=>r.leadId===l.id&&r.profileVersion===profileWithAcc.version).at(-1);if(previous)context.previousRejection={content:previous.content,reason:previous.reason,correction:'重新生成，不重复被拒绝的表达。个人经历只能原样使用 commentExperience，不得增加任何第一人称经历。'};}
   let result=await ai(b.scene,context);
@@ -714,13 +847,90 @@ if(method==='GET'&&url==='/api/state'){const s=settings();feedback.sync();return
  if(method==='POST'&&url==='/api/review'){const l=get(b.leadId);must(l?.userId,'线索不存在');must(['高','中','低','无','未知'].includes(b.intent),'意向无效');put('review',{id:randomUUID(),leadId:l.id,before:l.analysis,after:b.intent,reason:String(b.reason||''),at:now()});const value=['高','中'].includes(b.intent)?'可跟进':b.intent==='低'?'潜在':b.intent==='无'?'无效':(l.analysis?.value||'待复核');return put('lead',{...l,analyzedAt:l.analyzedAt||now(),analysis:{...l.analysis,intent:b.intent,value,reason:b.reason||'人工修正'},reviewed:true})}
  throw Error('接口不存在');
 }
-export const server=http.createServer(async(req,res)=>{res.setHeader('X-Content-Type-Options','nosniff');try{validateLocalRequest(req);res.setHeader('Cache-Control','no-store');if(req.url.startsWith('/api/')){let raw='';for await(const chunk of req){raw+=chunk;if(raw.length>2e6)throw Error('请求内容过大')}const result=await route(req.method,req.url,raw?JSON.parse(raw):{});res.writeHead(200,{'Content-Type':'application/json'});res.end(JSON.stringify(result));}else{must(req.method==='GET','请求方法无效');const files={'/':'index.html','/app.js':'app.js','/style.css':'style.css','/campaign-view.js':'campaign-view.js','/insights.js':'insights.js','/motion.js':'motion.js','/logo.jpg':'logo.jpg','/miku-hero.png':'miku-hero.png','/miku-silhouette.png':'miku-silhouette.png'};const file=files[req.url];if(!file){res.writeHead(404);return res.end('Not found')}res.setHeader('Content-Type',file.endsWith('.html')?'text/html; charset=utf-8':file.endsWith('.css')?'text/css':file.endsWith('.jpg')?'image/jpeg':file.endsWith('.png')?'image/png':'text/javascript');res.end(readFileSync(path.join(root,'public',file)))}}catch(e){res.writeHead(e.statusCode||400,{'Content-Type':'application/json'});res.end(JSON.stringify({error:e.message}))}});
-if(process.env.NODE_ENV!=='test'){
- const port=Number(process.env.PORT||8770),bindHost=process.env.LEAD_BIND_HOST||'127.0.0.1';
- const advertised=bindHost==='0.0.0.0'?String(process.env.LEAD_ALLOWED_HOSTS||'127.0.0.1').split(',').map(x=>x.trim()).filter(Boolean):[bindHost];
- server.listen(port,bindHost,()=>console.log('线索工作台 '+advertised.map(host=>'http://'+host+':'+port).join(' · ')));
+const staticFiles={
+ '/':'index.html','/app.js':'app.js','/style.css':'style.css','/campaign-view.js':'campaign-view.js','/insights.js':'insights.js','/motion.js':'motion.js',
+ '/logo.webp':'logo.webp','/miku-hero.webp':'miku-hero.webp','/miku-silhouette.webp':'miku-silhouette.webp',
+ '/logo.jpg':'logo.webp','/miku-hero.png':'miku-hero.webp','/miku-silhouette.png':'miku-silhouette.webp'
+};
+const staticTypes={'.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8','.webp':'image/webp'};
+const staticCache=new Map();
+function staticAsset(file){
+ const filename=path.join(root,'public',file);
+ const {mtimeMs,ctimeMs,size}=statSync(filename);
+ const version=`${mtimeMs}:${ctimeMs}:${size}`;
+ let asset=staticCache.get(file);
+ if(asset?.version!==version){
+  const body=readFileSync(filename);
+  asset={version,body,etag:'"'+createHash('sha256').update(body).digest('base64url')+'"'};
+  staticCache.set(file,asset);
+ }
+ return asset;
 }
 
+export const server=http.createServer(async(req,res)=>{
+ res.setHeader('X-Content-Type-Options','nosniff');
+ res.setHeader('Cache-Control','no-store');
+ try{
+  validateLocalRequest(req);
+  const url=new URL(req.url,'http://localhost');
+  if(url.pathname.startsWith('/api/')){
+   const chunks=[];
+   let size=0;
+   for await(const chunk of req){
+    size+=chunk.length;
+    if(size>2e6)throw Error('请求内容过大');
+    chunks.push(chunk);
+   }
+   const body=Object.fromEntries(url.searchParams);
+   const result=await route(req.method,url.pathname,size?JSON.parse(Buffer.concat(chunks).toString('utf8')):body);
+   res.writeHead(200,{'Content-Type':'application/json'});
+   return res.end(JSON.stringify(result));
+  }
+  must(req.method==='GET'||req.method==='HEAD','请求方法无效');
+  const file=Object.hasOwn(staticFiles,url.pathname)?staticFiles[url.pathname]:null;
+  if(!file){res.writeHead(404);return res.end('Not found');}
+  const {body,etag}=staticAsset(file),extension=path.extname(file);
+  res.setHeader('Content-Type',staticTypes[extension]);
+  res.setHeader('Cache-Control',extension==='.webp'?'private, max-age=3600':'private, no-cache');
+  res.setHeader('ETag',etag);
+  if(req.headers['if-none-match']?.split(',').some(tag=>tag.trim()==='*'||tag.trim().replace(/^W\//,'')===etag)){
+   res.writeHead(304);return res.end();
+  }
+  res.setHeader('Content-Length',body.length);
+  res.end(req.method==='HEAD'?undefined:body);
+ }catch(e){
+  if(e.statusCode===401)res.setHeader('WWW-Authenticate','Basic realm="Lead Workspace", charset="UTF-8"');
+  res.writeHead(e.statusCode||400,{'Content-Type':'application/json'});
+  res.end(JSON.stringify({error:e.message}));
+ }
+});
+const shutdownWorkspace=onServiceShutdown(async code=>{
+ for(const timer of backgroundTimers){clearTimeout(timer);clearInterval(timer);}
+ backgroundTimers.clear();
+ matrixSeeding.stop();
+ lanDiscovery.stop();
+ await new Promise(resolve=>server.close(resolve));
+ if(code!==75){xhsEdge?.close();douyin.close();}
+ await closeLocalProxyBridges();
+ hubBridge.close();
+ db.close();
+});
+if(process.env.NODE_ENV!=='test'){
+ const lan=process.env.LEAD_LAN==='1',port=Number(process.env.PORT||8770);
+ const bindHost=process.env.LEAD_BIND_HOST||(lan?'0.0.0.0':'127.0.0.1');
+ if(lan&&!process.env.LEAD_ADMIN_TOKEN){
+  const tokenFile=path.join(dir,'lan-admin-token.txt');
+  let generated='';
+  try{if(existsSync(tokenFile))generated=readFileSync(tokenFile,'utf8').trim();}catch{}
+  if(!generated){generated=randomBytes(16).toString('hex');try{writeFileSync(tokenFile,generated);}catch{}}
+  process.env.LEAD_ADMIN_TOKEN=generated;
+  console.log('未配置 LEAD_ADMIN_TOKEN，已自动生成并持久化局域网访问密码（见 data/lan-admin-token.txt）：'+generated);
+ }
+ if(!lan&&bindHost!=='localhost'&&!isLoopbackAddress(bindHost))throw Error('非回环监听必须启用 LEAD_LAN=1 并设置管理员凭证');
+ const advertised=bindHost==='0.0.0.0'?String(process.env.LEAD_ALLOWED_HOSTS||'127.0.0.1').split(',').map(x=>x.trim()).filter(Boolean):[bindHost];
+ listenForShutdown(shutdownWorkspace);
+ server.listen(port,bindHost,()=>console.log('线索工作台 '+advertised.map(host=>'http://'+(host.includes(':')?'['+host+']':host)+':'+port).join(' · ')));
+}
 
 server.on('error',e=>{if(e.code==='EADDRINUSE'){console.error('本机端口已被占用，请勿重复启动。');process.exit(98);}console.error('服务启动失败：'+e.message);process.exit(1);});
 

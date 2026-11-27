@@ -4,6 +4,11 @@ import {mkdtempSync, mkdirSync, writeFileSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
+import {once} from 'node:events';
+import {createServer} from 'node:net';
+import dgram from 'node:dgram';
+import {pairWithHub} from '../src/lan-pairing.mjs';
+import {hubKeyFingerprint,hubPublicKey,loadHubSigningKey} from '../src/hub-signing.mjs';
 import {detectWorkspaceRole, createHubBridge} from '../src/hub-bridge.mjs';
 
 function makeTmp(prefix) {
@@ -34,7 +39,7 @@ test('deployment/role.json 物理锁定主控机与运营分机角色', () => {
   writeFileSync(path.join(dir, 'deployment', 'client.json'), JSON.stringify({url: 'http://192.168.1.2:8780/api/ingest'}));
   assert.equal(detectWorkspaceRole(dir), 'master', '主控包即使存在 client.json 也必须锁死为 master');
  } finally {
-  rmSync(dir, {recursive: true, force: true});
+  rmSync(dir, {recursive: true, force: true, maxRetries: 8, retryDelay: 150});
  }
 });
 
@@ -62,7 +67,7 @@ test('6 位配对码支持默认 24 小时、长期有效与一键关闭', () =>
   assert.equal(closed.active, false);
   assert.equal(closed.code, '');
  } finally {
-  rmSync(dir, {recursive: true, force: true});
+  rmSync(dir, {recursive: true, force: true, maxRetries: 8, retryDelay: 150});
  }
 });
 
@@ -84,37 +89,35 @@ test('hub.mjs /api/pair 端到端配对校验与防暴力破解锁定', async ()
   });
   await waitForHealth(`http://127.0.0.1:${hubPort}/api/dashboard`);
 
-  // 正确配对码放行并返回 hubId 与 token
-  const okRes = await fetch(`http://127.0.0.1:${hubPort}/api/pair`, {
-   method: 'POST',
-   headers: {'Content-Type': 'application/json'},
-   body: JSON.stringify({code: pc.code, deviceId: 'dev-1', deviceName: '运营分机A'})
-  });
-  assert.equal(okRes.status, 200);
-  const okJson = await okRes.json();
-  assert.equal(okJson.ok, true);
-  assert.equal(okJson.hubId, hubId);
-  assert.ok(okJson.token && okJson.token.length >= 16);
-
-  // 连续 5 次错误配对码后，第 6 次触发 429 锁定
-  for (let i = 0; i < 5; i++) {
-   const bad = await fetch(`http://127.0.0.1:${hubPort}/api/pair`, {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({code: '000000'})
-   });
-   assert.equal(bad.status, 401);
-  }
-  const locked = await fetch(`http://127.0.0.1:${hubPort}/api/pair`, {
-   method: 'POST',
-   headers: {'Content-Type': 'application/json'},
-   body: JSON.stringify({code: '000000'})
-  });
-  assert.equal(locked.status, 429);
+  const base=`http://127.0.0.1:${hubPort}`;
+  const fingerprint=hubKeyFingerprint(hubPublicKey(loadHubSigningKey(path.join(dir,'hub-data'))));
+  const pair=(deviceId,code=pc.code,extra={})=>pairWithHub({base,deviceId,deviceName:'运营分机',code,fingerprint,...extra});
+  let sent=0;
+  await assert.rejects(pair('bad-fingerprint',pc.code,{fingerprint:'0'.repeat(64),fetcher:(url,opts)=>{
+   if(opts.method==='POST')sent++;
+   return fetch(url,opts);
+  }}),/指纹或签名不匹配/);
+  assert.equal(sent,0);
+  const one=await pair('dev-1',pc.code,{fetcher:(url,opts)=>{
+   if(opts.method==='POST'){
+    assert.ok(JSON.parse(opts.body).sealed);
+    assert.equal(Object.hasOwn(JSON.parse(opts.body),'code'),false);
+   }
+   return fetch(url,opts);
+  }});
+  const two=await pair('dev-2');
+  assert.equal(one.hubId,hubId);
+  assert.match(one.token,/^[0-9a-f]{64}$/);
+  assert.notEqual(one.token,two.token);
+  await assert.rejects(pair('dev-1'), {statusCode:409});
+  assert.equal((await pair('dev-1',pc.code,{previousToken:one.token})).token,one.token);
+  const badCode=pc.code==='000000'?'000001':'000000';
+  for(let i=0;i<5;i++)await assert.rejects(pair('dev-1',badCode), {statusCode:401});
+  await assert.rejects(pair('dev-1',badCode), {statusCode:429});
  } finally {
   child?.kill();
   await new Promise(r => setTimeout(r, 200));
-  rmSync(dir, {recursive: true, force: true});
+  rmSync(dir, {recursive: true, force: true, maxRetries: 8, retryDelay: 150});
  }
 });
 
@@ -152,6 +155,58 @@ test('运营分机调用主控管理接口强制返回 403', async () => {
  } finally {
   child?.kill();
   await new Promise(r => setTimeout(r, 200));
-  rmSync(dir, {recursive: true, force: true});
+  rmSync(dir, {recursive: true, force: true, maxRetries: 8, retryDelay: 150});
+ }
+});
+
+test('P0-09 分机收到匹配 hubId 的 UDP 地址提示后保留已配对的地址',async()=>{
+ const freePort=async()=>{
+  const listener=createServer().listen(0,'127.0.0.1');
+  await once(listener,'listening');
+  const port=listener.address().port;
+  await new Promise(resolve=>listener.close(resolve));
+  return port;
+ };
+ const dir=makeTmp('lead-beacon-'),hubDir=path.join(dir,'hub-data');
+ const sender=dgram.createSocket('udp4');
+ let master,client;
+ try{
+  mkdirSync(hubDir);
+  const code='123456',hubId='fixture-hub';
+  writeFileSync(path.join(hubDir,'hub-id.json'),JSON.stringify({hubId}));
+  writeFileSync(path.join(hubDir,'pair-code.json'),JSON.stringify({enabled:true,code}));
+  const fingerprint=hubKeyFingerprint(hubPublicKey(loadHubSigningKey(hubDir)));
+  const hubPort=await freePort(),appPort=await freePort();
+  const udpProbe=dgram.createSocket('udp4');
+  udpProbe.bind(0,'127.0.0.1');await once(udpProbe,'listening');
+  const udpPort=udpProbe.address().port;
+  await new Promise(resolve=>udpProbe.close(resolve));
+  const env={...process.env,NODE_ENV:'production',HUB_DATA_DIR:hubDir,HUB_PORT:String(hubPort),LEAD_IGNORE_DEPLOYMENT_CLIENT:'1'};
+  const base=`http://127.0.0.1:${appPort}`;
+  master=spawn(process.execPath,[path.resolve('src/hub.mjs')],{env:{...env,HUB_HOST:'127.0.0.1'},stdio:'ignore'});
+  client=spawn(process.execPath,[path.resolve('src/server.mjs')],{env:{...env,PORT:String(appPort),DATA_DIR:path.join(dir,'data'),LEAD_ROLE:'client',LEAD_LAN:'0',LEAD_NO_LAN_DISCOVERY:'0',LEAD_LAN_DISCOVERY_PORT:String(udpPort)},stdio:'ignore'});
+  await Promise.all([waitForHealth(base+'/api/health'),waitForHealth(`http://127.0.0.1:${hubPort}/api/dashboard`)]);
+  const response=await fetch(base+'/api/lan/pair',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code,hubIp:'127.0.0.1',hubPort,hubFingerprint:fingerprint})});
+  assert.equal(response.status,200,await response.text());
+  const beaconPort=hubPort===8781?8782:8781;
+  const packet=Buffer.from(JSON.stringify({app:'lead-workspace-lan-v1',type:'hub-beacon',hubId,hubName:'fixture discovery',hubPort:beaconPort}));
+  await new Promise((resolve,reject)=>sender.send(packet,udpPort,'127.0.0.1',error=>error?reject(error):resolve()));
+  const deadline=Date.now()+3000;
+  let state;
+  while(Date.now()<deadline){
+   state=await (await fetch(base+'/api/state')).json();
+   if(state.lan?.discoveredHubs.some(hub=>hub.port===beaconPort))break;
+   await new Promise(resolve=>setTimeout(resolve,50));
+  }
+  assert.ok(state.lan.discoveredHubs.some(hub=>hub.port===beaconPort));
+  assert.equal(state.reporting.url,`http://127.0.0.1:${hubPort}/api/ingest`);
+  assert.equal(state.reporting.logUrl,`http://127.0.0.1:${hubPort}/api/logs`);
+  assert.equal(state.reporting.paired,true);
+ }finally{
+  try{sender.close();}catch{}
+  await Promise.all([master,client].filter(proc=>proc&&proc.exitCode===null&&proc.signalCode===null).map(proc=>{
+   const exits=once(proc,'exit');proc.kill();return exits;
+  }));
+  rmSync(dir,{recursive:true,force:true});
  }
 });

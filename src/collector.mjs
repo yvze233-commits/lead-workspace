@@ -66,11 +66,17 @@ export function installCollector({all,get,put,aiRoute,enqueueAnalysis,now,fetche
    nextResumeAt:j.cancelRequested?null:now(),error:j.cancelRequested?'':'服务重启，等待从已保存响应继续'});
  }
  async function run(job,key){
+  let savedJob={...job};
   job.notes=0;job.cachedNotes=0;
   const useDouyin=job.provider==='douyin';
   const useExecutor=job.provider==='executor'||useDouyin;
   const cached=all('raw').filter(r=>r.jobId===job.id);let replay=false;
-  const save=()=>{job.cancelRequested=!!get(job.id)?.cancelRequested;return put('collection',job)};const seen=new Set();
+  const save=()=>{
+   const changes=Object.fromEntries(Object.entries(job).filter(([field,value])=>field!=='cancelRequested'&&!Object.is(value,savedJob[field])));
+   const saved=put('collection',{...(get(job.id)||job),...changes});
+   savedJob={...job};
+   return saved;
+  };const seen=new Set();
   async function paceDelay(){
    if(!useExecutor||replay)return;
    const c=collectorConfig(),min=Math.max(0,Number(c.minDelaySec)||0),max=Math.max(min,Number(c.maxDelaySec)||0);
@@ -81,6 +87,8 @@ export function installCollector({all,get,put,aiRoute,enqueueAnalysis,now,fetche
   async function request(endpoint,params,extra={}){
    if(get(job.id)?.cancelRequested)throw Error('已停止采集');
    const saved=cached.find(r=>r.endpoint===endpoint&&JSON.stringify(r.params)===JSON.stringify(params));replay=!!saved;if(saved)return useExecutor&&saved.response?.executorData?saved.response.executorData:payload(saved.response);
+   if(extra.pace&&job.requests<job.maxRequests)await paceDelay();
+   if(get(job.id)?.cancelRequested)throw Error('已停止采集');
    if(job.requests>=job.maxRequests)throw Error('已达到本次请求上限');job.requests++;save();
    if(useDouyin){
     if(!douyinSource)throw Error('未启用抖音本机 Edge 采集');
@@ -117,9 +125,10 @@ export function installCollector({all,get,put,aiRoute,enqueueAnalysis,now,fetche
     const collisionPatch=collision&&existing.status==='待处理'?{analysis:{demandType:'非目标',identity:'潜在学员',need:'团队已触达或白名单免打扰',intent:'无',value:'无效',evidence:String(content).slice(0,40),reason:'防撞车/白名单拦截：'+collision},analyzedAt:now(),model:'team-collision-guard'}:{};
     associate(existing,{content:String(content),context,...(changed?{analysis:null,analyzedAt:null,reviewed:false,comment:'',commentVersion:null}:{}),...collisionPatch,sourcePublishedAt:existing.sourcePublishedAt||sourceTime(item),lastSeenAt:now(),xsecToken:note.xsec_token||note.xsecToken||existing.xsecToken,noteAuthorId:noteAuthorId||existing.noteAuthorId,...(rank?{commentRank:rank}:{})});if(changed&&!collision&&enqueueAnalysis)enqueueAnalysis(existing.id,{force:true});return}
    const noteUrl=useDouyin?`https://www.douyin.com/video/${note.id||note.note_id}`:`https://www.xiaohongshu.com/explore/${note.id||note.note_id}`;
-   const lowValue=kind==='comment'&&isLowValueComment(content,{name:nick});
+   const context=[note.title||note.display_title,note.desc,parent].filter(Boolean).join('\n');
+   const lowValue=kind==='comment'&&isLowValueComment(content,{name:nick,context});
    const skipAI=lowValue||!!collision;
-   const l={id:randomUUID(),platform:useDouyin?'douyin':'xhs',userId,name:nick||userId,sourceId,content:String(content),context:[note.title||note.display_title,note.desc,parent].filter(Boolean).join('\n'),url:noteUrl,sourcePublishedAt:sourceTime(item),firstSeenAt:now(),createdAt:now(),status:'待处理',analysis:collision?{demandType:'非目标',identity:'潜在学员',need:'团队已触达或白名单免打扰',intent:'无',value:'无效',evidence:String(content).slice(0,40),reason:'防撞车/白名单拦截：'+collision}:lowValue?{demandType:'非目标',identity:'其他',need:'互动水词或非选课留言',intent:'无',value:'无效',evidence:String(content).slice(0,40),reason:'本地预筛：纯表情、打卡水词、求免费资料或同行引流，跳过 AI 计费'}:null,...(skipAI?{analyzedAt:now(),model:collision?'team-collision-guard':'local-prefilter'}:{}),keyword:job.keyword,collectionId:job.id,feedId:String(note.id||note.note_id),xsecToken:note.xsec_token||note.xsecToken||'',commentId:kind==='comment'?String(source):'',sourceType:kind,noteAuthorId,collectionGoal:job.goal,excludeCriteria:job.exclude,...(rank?{commentRank:rank}:{})};put('lead',l);job.added++;save();if(skipAI)return;
+   const l={id:randomUUID(),platform:useDouyin?'douyin':'xhs',userId,name:nick||userId,sourceId,content:String(content),context,url:noteUrl,sourcePublishedAt:sourceTime(item),firstSeenAt:now(),createdAt:now(),status:'待处理',analysis:collision?{demandType:'非目标',identity:'潜在学员',need:'团队已触达或白名单免打扰',intent:'无',value:'无效',evidence:String(content).slice(0,40),reason:'防撞车/白名单拦截：'+collision}:lowValue?{demandType:'非目标',identity:'其他',need:'互动水词或非选课留言',intent:'无',value:'无效',evidence:String(content).slice(0,40),reason:'本地预筛：纯表情、打卡水词、求免费资料或同行引流，跳过 AI 计费'}:null,...(skipAI?{analyzedAt:now(),model:collision?'team-collision-guard':'local-prefilter'}:{}),keyword:job.keyword,collectionId:job.id,feedId:String(note.id||note.note_id),xsecToken:note.xsec_token||note.xsecToken||'',commentId:kind==='comment'?String(source):'',sourceType:kind,noteAuthorId,collectionGoal:job.goal,excludeCriteria:job.exclude,...(rank?{commentRank:rank}:{})};put('lead',l);job.added++;save();if(skipAI)return;
    if(job.autoAI&&enqueueAnalysis){const paused=(job.aiQueued||0)>=job.maxAI;enqueueAnalysis(l.id,{paused,reason:paused?'首批分析已入队，剩余原文按每日预算自动处理':''});if(!paused)job.aiQueued=(job.aiQueued||0)+1;save();return;}
    if(job.autoAI&&job.analyzed+job.aiErrors<job.maxAI){try{await aiRoute('POST','/api/ai',{scene:'classify',leadId:l.id});job.analyzed++}catch(e){job.aiErrors++;job.lastAIError=e.message}save()}
   }
@@ -141,8 +150,7 @@ export function installCollector({all,get,put,aiRoute,enqueueAnalysis,now,fetche
      continue;}if(job.includeAuthors&&!job.commentersOnly)await add(note,note,'note');
      let cursor='',index=0,pageArea='UNFOLDED',completedPages=0,reachedEnd=false,cursorBroken=false;
      for(let cp=0;cp<job.commentPages;cp++){
-      if(cp===0&&job.notes>1)await paceDelay();
-      const comments=await request('get_note_comments',{note_id:id,cursor,index,pageArea,sort_strategy:job.commentSort},{xsecToken:note.xsec_token});
+      const comments=await request('get_note_comments',{note_id:id,cursor,index,pageArea,sort_strategy:job.commentSort},{xsecToken:note.xsec_token,pace:cp===0&&job.notes>1});
       if(useExecutor&&comments?.note){
        if(!authorIdOf(note)&&authorIdOf(comments.note))note.user_info=comments.note.user_info;
        if(!note.display_title&&comments.note.title)note.display_title=comments.note.title;
@@ -194,7 +202,21 @@ export function installCollector({all,get,put,aiRoute,enqueueAnalysis,now,fetche
   }
  }
  return {
-  state:()=>{const allLeads=all('lead'),jobByLead=new Map(all('analysis-job').map(a=>[a.leadId,a]));return {tikhub:{hasKey:!!config().apiKey,lastCall:get('tikhub-connection')||null},collectorConfig:collectorConfig(),collections:all('collection').map(j=>{const leads=allLeads.filter(l=>l.collectionId===j.id||l.collectionIds?.includes(j.id)),jobs=leads.map(l=>jobByLead.get(l.id)).filter(Boolean);return {...j,autoAnalyzed:j.analyzed,analyzed:leads.filter(l=>l.analysis).length,pending:leads.filter(l=>!l.analysis).length,aiErrors:jobs.length?jobs.filter(a=>a.status==='失败'&&!leads.find(l=>l.id===a.leadId)?.analysis).length:j.aiErrors};})};},
+  platformFor:requested=>platformOf(resolveProvider(requested)),
+  state:()=>{
+   const jobByLead=new Map(all('analysis-job').map(row=>[row.leadId,row])),counts=new Map();
+   for(const lead of all('lead'))for(const id of new Set([lead.collectionId,...(lead.collectionIds||[])])){
+    if(!id)continue;
+    if(!counts.has(id))counts.set(id,{analyzed:0,pending:0,aiErrors:0,hasJobs:false});
+    const count=counts.get(id),job=jobByLead.get(lead.id);
+    if(lead.analysis)count.analyzed++;else count.pending++;
+    if(job){count.hasJobs=true;if(job.status==='失败'&&!lead.analysis)count.aiErrors++;}
+   }
+   return {tikhub:{hasKey:!!config().apiKey,lastCall:get('tikhub-connection')||null},collectorConfig:collectorConfig(),collections:all('collection').map(job=>{
+    const count=counts.get(job.id);
+    return {...job,autoAnalyzed:job.analyzed,analyzed:count?.analyzed||0,pending:count?.pending||0,aiErrors:count?.hasJobs?count.aiErrors:job.aiErrors};
+   })};
+  },
   async recover(){
    for(const plat of ['xhs','douyin']){
     if(isPlatformBusy(plat))continue;

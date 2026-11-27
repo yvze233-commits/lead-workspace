@@ -1,7 +1,10 @@
 import {DatabaseSync} from 'node:sqlite';
 import {buildCodeManifest} from './lan-updater.mjs';
+import {DEFAULT_COMMAND_TIMEOUT,prepareHubStorage} from './hub-storage.mjs';
+import {hubKeyFingerprint, hubPublicKey, loadHubSigningKey} from './hub-signing.mjs';
+import {configureSqlite, immediateTransaction, safeJsonParse} from './storage-utils.mjs';
 import {existsSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
-import {randomBytes} from 'node:crypto';
+import {createHash, randomBytes} from 'node:crypto';
 import {hostname as osHostname, networkInterfaces} from 'node:os';
 import path from 'node:path';
 
@@ -25,7 +28,7 @@ function isRemoteUrl(rawUrl, localIps = []) {
  if (!rawUrl || typeof rawUrl !== 'string') return false;
  try {
   const h = new URL(rawUrl).hostname.toLowerCase();
-  if (!h || h === '127.0.0.1' || h === 'localhost' || h === '::1') return false;
+  if (!h || /^127\./.test(h) || h === 'localhost' || h === '[::1]') return false;
   if (localIps.includes(h)) return false;
   return true;
  } catch {
@@ -34,7 +37,7 @@ function isRemoteUrl(rawUrl, localIps = []) {
 }
 
 function readDbReportingConfig(root) {
- const dbPath = path.join(root, 'data', 'leads.db');
+ const dbPath = path.join(process.env.DATA_DIR || path.join(root, 'data'), 'leads.db');
  if (!existsSync(dbPath)) return null;
  let db;
  try {
@@ -86,25 +89,29 @@ export function ensureLocalHubSetup(root, {hubPort = Number(process.env.HUB_PORT
  if (existsSync(devicesFile)) {
   try {creds = cleanJson(readFileSync(devicesFile, 'utf8'));} catch {}
  }
- if (!creds._deployment || typeof creds._deployment !== 'string' || creds._deployment.length < 12) {
-  creds._deployment = randomBytes(24).toString('hex');
-  writeFileSync(devicesFile, JSON.stringify(creds, null, 2));
+ if (typeof creds._localMaster !== 'string' || !creds._localMaster) {
+  creds._localMaster = randomBytes(32).toString('hex');
+  writeFileSync(devicesFile, JSON.stringify(creds, null, 2), {mode:0o600});
  }
  const deployDir = path.join(root, 'deployment');
  const clientFile = path.join(deployDir, 'client.json');
- if (!existsSync(clientFile)) {
+ let client = {};
+ if (existsSync(clientFile)) client=safeJsonParse(readFileSync(clientFile,'utf8').replace(/^\uFEFF/,''));
+ if (!existsSync(clientFile) || (!isRemoteUrl(client.url, []) && (client.token!==creds._localMaster || client.deviceId!=='local-master'))) {
   mkdirSync(deployDir, {recursive: true});
   const hostName = osHostname() || '总控主机';
   writeFileSync(clientFile, JSON.stringify({
+   ...client,
    role: 'master',
-   deviceName: hostName + '-主控机',
-   url: `http://127.0.0.1:${hubPort}/api/ingest`,
-   logUrl: `http://127.0.0.1:${hubPort}/api/logs`,
-   token: creds._deployment,
+   deviceId: 'local-master',
+   deviceName: client.deviceName||hostName + '-主控机',
+   url: client.url||`http://127.0.0.1:${hubPort}/api/ingest`,
+   logUrl: client.logUrl||`http://127.0.0.1:${hubPort}/api/logs`,
+   token: creds._localMaster,
    enabled: true
-  }, null, 2));
+  }, null, 2), {mode:0o600});
  }
- return {role: 'master', isMaster: true, hubDir, token: creds._deployment, hubPort};
+ return {role: 'master', isMaster: true, hubDir, token: creds._localMaster, hubPort};
 }
 
 function readLocalAppLogs(dataDir, limit = 80) {
@@ -141,22 +148,28 @@ export function createHubBridge({root, dataDir, get, put, now}) {
 
  const hubDir = process.env.HUB_DATA_DIR || (isTest ? path.join(dataDir, 'hub-data') : path.join(root, 'hub-data'));
  let db = null;
- let token = '';
+ let signingFingerprint;
+ let manifestCache;
+
+ function localManifest() {
+  if(manifestCache&&Date.now()<manifestCache.until)return manifestCache.value;
+  let value=null;
+  try {
+   const {version,bundleHash,fileCount}=buildCodeManifest(root);
+   value={version,bundleHash,fileCount};
+  } catch {}
+  manifestCache={value,until:Date.now()+30000};
+  return value;
+ }
 
  function getDb() {
   if (db) return db;
   mkdirSync(hubDir, {recursive: true});
-  if (!isTest && isMaster()) {
-   token = ensureLocalHubSetup(root, {hubPort}).token;
-  } else {
-   const f = path.join(hubDir, 'devices.json');
-   if (existsSync(f)) {
-    try {token = cleanJson(readFileSync(f, 'utf8'))._deployment || '';} catch {}
-   }
-  }
+  if (!isTest && isMaster()) ensureLocalHubSetup(root, {hubPort});
   const dbPath = path.join(hubDir, 'hub.db');
   db = new DatabaseSync(dbPath);
-  try {db.exec('PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;');} catch {}
+  configureSqlite(db);
+  db.exec('CREATE TABLE IF NOT EXISTS device_tokens(deviceId TEXT PRIMARY KEY,tokenHash TEXT NOT NULL UNIQUE)');
   db.exec('CREATE TABLE IF NOT EXISTS devices(id TEXT PRIMARY KEY,revision INTEGER,body TEXT,receivedAt TEXT)');
   db.exec('CREATE TABLE IF NOT EXISTS customer_owners(userId TEXT PRIMARY KEY,deviceId TEXT NOT NULL,operationId TEXT NOT NULL,accountId TEXT,state TEXT NOT NULL,updatedAt TEXT NOT NULL)');
   db.exec('CREATE TABLE IF NOT EXISTS shared_config(id TEXT PRIMARY KEY,body TEXT NOT NULL)');
@@ -166,6 +179,7 @@ export function createHubBridge({root, dataDir, get, put, now}) {
   db.exec('CREATE TABLE IF NOT EXISTS heartbeats(deviceId TEXT PRIMARY KEY,deviceName TEXT,version TEXT,hostname TEXT,receivedAt TEXT NOT NULL,body TEXT)');
   db.exec('CREATE TABLE IF NOT EXISTS diagnostics(id INTEGER PRIMARY KEY AUTOINCREMENT,deviceId TEXT NOT NULL,deviceName TEXT,receivedAt TEXT NOT NULL,body TEXT)');
   db.exec('CREATE TABLE IF NOT EXISTS remote_commands(id TEXT PRIMARY KEY,deviceId TEXT NOT NULL,action TEXT NOT NULL,payload TEXT,status TEXT NOT NULL,result TEXT,createdAt TEXT NOT NULL,updatedAt TEXT NOT NULL)');
+  prepareHubStorage(db);
   return db;
  }
 
@@ -173,10 +187,15 @@ export function createHubBridge({root, dataDir, get, put, now}) {
   if (!isMaster()) throw Error('当前为员工分机模式，无总控台管理权限');
  }
 
+ function getSigningFingerprint() {
+  const key=loadHubSigningKey(hubDir);
+  return hubKeyFingerprint(hubPublicKey(key));
+ }
+
  function readSharedConfig() {
   assertMaster();
   const r = getDb().prepare("SELECT body FROM shared_config WHERE id='global'").get();
-  const c = r ? JSON.parse(r.body) : {};
+  const c = safeJsonParse(r?.body);
   return {
    teamAccounts: Array.isArray(c.teamAccounts) ? c.teamAccounts : [],
    ignoredUsers: Array.isArray(c.ignoredUsers) ? c.ignoredUsers : [],
@@ -189,19 +208,23 @@ export function createHubBridge({root, dataDir, get, put, now}) {
 
  function saveSharedConfig(b = {}) {
   assertMaster();
-  const old = readSharedConfig();
   const split = v => (Array.isArray(v) ? v : String(v || '').split(/[\r\n,，;；、]+/)).map(x => String(x || '').trim().slice(0, 120)).filter(Boolean).slice(0, 1000);
   const webhookUrl = String(b.webhookUrl || '').trim().slice(0, 500);
   if (webhookUrl && !/^https?:\/\//i.test(webhookUrl)) throw Error('Webhook 地址无效，需以 http:// 或 https:// 开头');
-  const cfg = {
-   teamAccounts: [...new Set(split(b.teamAccounts))],
-   ignoredUsers: [...new Set(split(b.ignoredUsers))],
-   peerKeywords: [...new Set(split(b.peerKeywords))],
-   webhookUrl,
-   updateRelease: b.updateRelease !== undefined ? b.updateRelease : old.updateRelease,
-   updatedAt: now()
-  };
-  getDb().prepare("INSERT OR REPLACE INTO shared_config VALUES('global',?)").run(JSON.stringify(cfg));
+  const d=getDb();
+  const cfg=immediateTransaction(d,()=>{
+   const old=readSharedConfig();
+   const config={
+    teamAccounts: b.teamAccounts===undefined?old.teamAccounts:[...new Set(split(b.teamAccounts))],
+    ignoredUsers: b.ignoredUsers===undefined?old.ignoredUsers:[...new Set(split(b.ignoredUsers))],
+    peerKeywords: b.peerKeywords===undefined?old.peerKeywords:[...new Set(split(b.peerKeywords))],
+    webhookUrl: b.webhookUrl===undefined?old.webhookUrl:webhookUrl,
+    updateRelease: b.updateRelease!==undefined?b.updateRelease:old.updateRelease,
+    updatedAt: now()
+   };
+   d.prepare("INSERT OR REPLACE INTO shared_config VALUES('global',?)").run(JSON.stringify(config));
+   return config;
+  });
   if (typeof get === 'function' && typeof put === 'function') {
    const currentRoster = get('team-roster') || {id: 'team-roster', accounts: [], contactedUserIds: [], contactedCommentIds: []};
    put('config', {...currentRoster, id: 'team-roster', sharedConfig: cfg, updatedAt: cfg.updatedAt});
@@ -219,8 +242,7 @@ export function createHubBridge({root, dataDir, get, put, now}) {
    note: String(note || '主控机一键推送最新代码更新').trim().slice(0, 200),
    publishedAt: now()
   };
-  const old = readSharedConfig();
-  saveSharedConfig({...old, updateRelease: release});
+  saveSharedConfig({updateRelease: release});
   return release;
  }
 
@@ -246,10 +268,10 @@ export function createHubBridge({root, dataDir, get, put, now}) {
    where.push('(msg LIKE ? OR extra LIKE ? OR deviceName LIKE ?)');
    args.push(q, q, q);
   }
-  const limit = Math.min(500, Math.max(1, Number(params.limit) || 120));
-  const rows = d.prepare('SELECT id,deviceId,deviceName,at,receivedAt,level,source,msg,extra FROM logs' + (where.length ? ' WHERE ' + where.join(' AND ') : '') + ' ORDER BY at DESC,id DESC LIMIT ' + limit).all(...args).map(r => ({
+  const limit = Math.min(500, Math.max(1, Math.trunc(Number(params.limit)) || 120));
+  const rows = d.prepare('SELECT id,deviceId,deviceName,at,receivedAt,level,source,msg,extra FROM logs' + (where.length ? ' WHERE ' + where.join(' AND ') : '') + ' ORDER BY at DESC,id DESC LIMIT ?').all(...args,limit).map(r => ({
    ...r,
-   extra: r.extra ? JSON.parse(r.extra) : undefined
+   extra: r.extra ? safeJsonParse(r.extra) : undefined
   }));
   if (!rows.length && !params.device && !params.level && !params.source && !params.q) {
    return readLocalAppLogs(dataDir, Math.min(limit, 80));
@@ -275,14 +297,12 @@ export function createHubBridge({root, dataDir, get, put, now}) {
   );
   const hbMap = new Map();
   for (const r of d.prepare('SELECT * FROM heartbeats ORDER BY receivedAt DESC').all()) {
-   let body = {};
-   try {body = JSON.parse(r.body || '{}');} catch {}
+   const body = safeJsonParse(r.body);
    hbMap.set(r.deviceId, {...r, body});
   }
   const devMap = new Map();
   for (const r of d.prepare('SELECT id,revision,body,receivedAt FROM devices ORDER BY receivedAt DESC').all()) {
-   let parsed = {};
-   try {parsed = JSON.parse(r.body || '{}');} catch {}
+   const parsed = safeJsonParse(r.body);
    devMap.set(r.id, {deviceId: r.id, revision: r.revision, receivedAt: r.receivedAt, payload: parsed});
   }
   const allIds = new Set([...hbMap.keys(), ...devMap.keys()]);
@@ -348,9 +368,8 @@ export function createHubBridge({root, dataDir, get, put, now}) {
   devices.sort((a, b) => Number(b.online) - Number(a.online) || String(b.receivedAt).localeCompare(String(a.receivedAt)));
 
   const diagnostics = d.prepare('SELECT id,deviceId,deviceName,receivedAt,body FROM diagnostics ORDER BY id DESC LIMIT 10').all().map(r => {
-   let body = {};
-   try {body = JSON.parse(r.body || '{}');} catch {}
-   return {id: r.id, deviceId: r.deviceId, deviceName: r.deviceName, receivedAt: r.receivedAt, note: body.note || '', network: body.network, recentFailures: body.recentFailures || []};
+   const body = safeJsonParse(r.body);
+   return {id: r.id, deviceId: r.deviceId, deviceName: r.deviceName, receivedAt: r.receivedAt, note: body.note || '', network: body.network, recentFailures: body.recentFailures || [], truncated:body.truncated===true};
   });
 
   const lockedCount = d.prepare('SELECT COUNT(*) c FROM customer_owners').get()?.c || 0;
@@ -360,9 +379,8 @@ export function createHubBridge({root, dataDir, get, put, now}) {
    role: 'client',
    deviceName: '运营分机-请改名',
    url: `http://${primaryHost}:${hubPort}/api/ingest`,
-   logUrl: `http://${primaryHost}:${hubPort}/api/logs`,
-   token: token || '请填入hub-data/devices.json中的_deployment密钥',
-   enabled: true
+   hubFingerprint: signingFingerprint ||= getSigningFingerprint(),
+   enabled: false
   }, null, 2);
 
   const avgLogRate = devices.length ? Math.round(devices.reduce((acc, x) => acc + (x.logUploadRate ?? 100), 0) / devices.length) : 100;
@@ -371,6 +389,7 @@ export function createHubBridge({root, dataDir, get, put, now}) {
    isMaster: true,
    role: 'master',
    hubId: ensureHubId(),
+   hubFingerprint: signingFingerprint,
    pairCode: getPairCode({autoCreate: true}),
    port: hubPort,
    lanIps,
@@ -395,7 +414,7 @@ export function createHubBridge({root, dataDir, get, put, now}) {
     warns24h: totalWarns24h
    },
    sharedConfig: readSharedConfig(),
-   localManifest: (() => { try { const m = buildCodeManifest(root); return {version: m.version, bundleHash: m.bundleHash, fileCount: m.fileCount}; } catch { return null; } })(),
+   localManifest: localManifest(),
    autoTeamAccounts: (() => {
     const map = new Map();
     const putA = (platformId, name, platform = 'xhs', deviceName = '') => {
@@ -509,7 +528,7 @@ export function createHubBridge({root, dataDir, get, put, now}) {
   return {ok: true, removed: offlineIds.length};
  }
 
- async function dispatchRemoteCommand({deviceId, action, payload = {}, timeoutMs = 28000} = {}) {
+ async function dispatchRemoteCommand({deviceId, action, payload = {}, timeoutMs = DEFAULT_COMMAND_TIMEOUT} = {}) {
   assertMaster();
   const devId = String(deviceId || '').trim();
   const act = String(action || '').trim();
@@ -517,10 +536,10 @@ export function createHubBridge({root, dataDir, get, put, now}) {
   const d = getDb();
   const id = 'cmd-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
   const at = now();
-  d.prepare('INSERT INTO remote_commands VALUES(?,?,?,?,?,?,?,?)').run(id, devId, act, JSON.stringify(payload || {}), 'pending', '{}', at, at);
-  const deadline = Date.now() + timeoutMs;
+  const deadline = Date.now() + (Number.isSafeInteger(timeoutMs)&&timeoutMs>0&&timeoutMs<=2147483647?timeoutMs:DEFAULT_COMMAND_TIMEOUT);
+  d.prepare('INSERT INTO remote_commands(id,deviceId,action,payload,status,result,createdAt,updatedAt,expiresAt) VALUES(?,?,?,?,?,?,?,?,?)').run(id, devId, act, JSON.stringify(payload || {}), 'pending', '{}', at, at,new Date(deadline).toISOString());
   while (Date.now() < deadline) {
-   await new Promise(r => setTimeout(r, 450));
+   await new Promise(r => setTimeout(r, Math.min(450,Math.max(0,deadline-Date.now()))));
    const row = d.prepare('SELECT * FROM remote_commands WHERE id=?').get(id);
    if (row && (row.status === 'done' || row.status === 'failed')) {
     let parsed = {};
@@ -529,8 +548,34 @@ export function createHubBridge({root, dataDir, get, put, now}) {
     return {ok: true, id, deviceId: devId, action: act, status: row.status, result: parsed};
    }
   }
+  d.prepare("UPDATE remote_commands SET status='timeout',updatedAt=? WHERE id=? AND status='pending'").run(now(),id);
   throw Error('等待分机响应超时（请确认该运营分机当前在线且已同步至最新热更新版本）');
  }
 
- return {state, queryLogs, saveSharedConfig, readSharedConfig, publishUpdate, pruneOfflineDevices, dispatchRemoteCommand, ensureHubId, getPairCode, rotatePairCode, closePairCode, isMaster};
+ function issueClientConfig({deviceId = '', deviceName = '运营分机'} = {}) {
+  assertMaster();
+  const d = getDb();
+  const devId = String(deviceId || '').trim() || ('client-' + randomBytes(6).toString('hex'));
+  const token = randomBytes(32).toString('hex');
+  const hash = createHash('sha256').update(token).digest('hex');
+  d.prepare('INSERT OR REPLACE INTO device_tokens(deviceId,tokenHash) VALUES(?,?)').run(devId, hash);
+  const lanIps = detectLanIps();
+  const primaryHost = lanIps[0] || '127.0.0.1';
+  const pubKey = hubPublicKey(loadHubSigningKey(hubDir));
+  const fp = hubKeyFingerprint(pubKey);
+  return {
+   role: 'client',
+   deviceId: devId,
+   deviceName: String(deviceName || '运营分机').slice(0, 100),
+   url: `http://${primaryHost}:${hubPort}/api/ingest`,
+   logUrl: `http://${primaryHost}:${hubPort}/api/logs`,
+   token,
+   hubId: ensureHubId(),
+   hubPublicKey: pubKey,
+   hubFingerprint: fp,
+   enabled: true
+  };
+ }
+
+ return {state, queryLogs, saveSharedConfig, readSharedConfig, publishUpdate, pruneOfflineDevices, dispatchRemoteCommand, issueClientConfig, ensureHubId, getPairCode, rotatePairCode, closePairCode, isMaster, close:()=>{db?.close();db=null;}};
 }

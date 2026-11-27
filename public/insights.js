@@ -1,4 +1,5 @@
-export const dateKey=value=>value?new Date(value).toLocaleDateString('en-CA',{timeZone:'Asia/Shanghai'}):'';
+const beijingDate=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai'});
+export const dateKey=value=>{const date=new Date(value);return value&&Number.isFinite(+date)?beijingDate.format(date):'';};
 export function demandType(customer){
  const a=customer.analysis;
  return ['寻找机构','比较课程','费用试听','学习方法','非目标'].includes(a?.demandType)?a.demandType:'尚未细分';

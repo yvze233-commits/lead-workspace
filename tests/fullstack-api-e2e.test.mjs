@@ -5,6 +5,8 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
 import net from 'node:net';
+import http from 'node:http';
+import {DatabaseSync} from 'node:sqlite';
 
 function pickPort() {
  return new Promise((resolve, reject) => {
@@ -34,7 +36,12 @@ test('全栈前后端 HTTP 数据交互与真实 Hub 联调验收', async () => 
  const tmpData = mkdtempSync(path.join(tmpdir(), 'lead-e2e-data-'));
  const tmpHub = mkdtempSync(path.join(tmpdir(), 'lead-e2e-hub-'));
  mkdirSync(path.join(tmpData, 'logs'), {recursive: true});
- writeFileSync(path.join(tmpHub, 'devices.json'), JSON.stringify({_deployment: 'e2e-shared-secret-token'}));
+ writeFileSync(path.join(tmpHub, 'devices.json'), JSON.stringify({'e2e-device': 'e2e-device-token','dev-A':'e2e-a-token','dev-B':'e2e-b-token'}));
+
+ const localDb=new DatabaseSync(path.join(tmpData,'leads.db'));
+ localDb.exec('CREATE TABLE records(id TEXT PRIMARY KEY,kind TEXT NOT NULL,body TEXT NOT NULL)');
+ localDb.prepare('INSERT INTO records VALUES(?,?,?)').run('reporting-config','config',JSON.stringify({id:'reporting-config',deviceId:'e2e-device'}));
+ localDb.close();
 
  const hubPort = await pickPort();
  const appPort = await pickPort();
@@ -59,7 +66,7 @@ test('全栈前后端 HTTP 数据交互与真实 Hub 联调验收', async () => 
   await waitReady(`${appBase}/api/health`);
 
   // 1. 静态前端资源全部 HTTP 200
-  for (const asset of ['/', '/app.js', '/style.css', '/motion.js', '/campaign-view.js', '/insights.js']) {
+  for (const asset of ['/?v=1', '/app.js?v=1', '/style.css', '/motion.js', '/campaign-view.js', '/insights.js']) {
    const r = await fetch(appBase + asset);
    assert.equal(r.status, 200, `静态资源 ${asset} 应返回 200`);
   }
@@ -75,7 +82,9 @@ test('全栈前后端 HTTP 数据交互与真实 Hub 联调验收', async () => 
   };
 
   // 2. 初始 /api/state 结构完整，前端依赖字段齐全
-  const st0 = await (await fetch(`${appBase}/api/state`)).json();
+  const st0 = await (await fetch(`${appBase}/api/state?v=1`)).json();
+  assert.equal(st0.settings._deployment,undefined);
+  assert.equal(st0._deployment,undefined);
   assert.ok(st0.metrics?.today);
   assert.equal(typeof st0.metrics.today.verifiedComments, 'number');
   assert.equal(typeof st0.metrics.today.historicalVerifiedComments, 'number');
@@ -100,7 +109,18 @@ test('全栈前后端 HTTP 数据交互与真实 Hub 联调验收', async () => 
   assert.equal(schRes.data.plan.refreshHours, 48);
 
   // 4. 白名单、通知配置、热帖置顶（抖音链接）往返校验
-  const wlRes = await post('whitelist/save', {teamAccounts: '小助手A,小助手B', ignoredUsers: '同行老王'});
+  const wlBody=Buffer.from(JSON.stringify({teamAccounts:'小助手A,小助手B',ignoredUsers:'同行老王'}));
+  const split=wlBody.indexOf(Buffer.from('小'))+1;
+  const wlRes=await new Promise((resolve,reject)=>{
+   const request=http.request(`${appBase}/api/whitelist/save?v=1`,{method:'POST',headers:{'Content-Type':'application/json',Origin:appBase}},response=>{
+    const chunks=[];
+    response.on('data',chunk=>chunks.push(chunk));
+    response.on('error',reject);
+    response.on('end',()=>{try{resolve({status:response.statusCode,data:JSON.parse(Buffer.concat(chunks).toString('utf8'))});}catch(error){reject(error);}});
+   });
+   request.on('error',reject);
+   request.write(wlBody.subarray(0,split),()=>setTimeout(()=>request.end(wlBody.subarray(split)),25));
+  });
   assert.equal(wlRes.status, 200);
   assert.deepEqual(wlRes.data.teamAccounts, ['小助手A', '小助手B']);
 
@@ -113,7 +133,7 @@ test('全栈前后端 HTTP 数据交互与真实 Hub 联调验收', async () => 
   // 5. 配置真实 Hub 上报并触发业务数据同步 + 日志同步 + 诊断包上传
   const repCfg = await post('reporting/config', {
    url: `${hubBase}/api/ingest`,
-   token: 'e2e-shared-secret-token',
+   token: 'e2e-device-token',
    deviceName: 'E2E验收机',
    enabled: true,
    coordinationEnabled: true
@@ -152,7 +172,7 @@ test('全栈前后端 HTTP 数据交互与真实 Hub 联调验收', async () => 
   // 6. 真实 Hub 两段式协调与安全释放联调（P0-03）
   const coordPost = body => fetch(`${hubBase}/api/ingest`, {
    method: 'POST',
-   headers: {'Content-Type': 'application/json', Authorization: 'Bearer e2e-shared-secret-token'},
+   headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + (body.deviceId==='dev-A'?'e2e-a-token':'e2e-b-token')},
    body: JSON.stringify(body)
   });
   assert.equal((await coordPost({action: 'reserve-customer', deviceId: 'dev-A', userId: 'cust-1', commentId: 'cm-1', operationId: 'op-1'})).status, 200);

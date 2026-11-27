@@ -1,14 +1,17 @@
 @echo off
+setlocal
 chcp 65001 >nul
 cd /d "%~dp0"
 set "PROFILE=%~dp0data\xhs-profile"
 if not exist "%PROFILE%" mkdir "%PROFILE%"
 
 set "BROWSER="
-if exist "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" set "BROWSER=C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
-if not defined BROWSER if exist "C:\Program Files\Microsoft\Edge\Application\msedge.exe" set "BROWSER=C:\Program Files\Microsoft\Edge\Application\msedge.exe"
-if not defined BROWSER if exist "C:\Program Files\Google\Chrome\Application\chrome.exe" set "BROWSER=C:\Program Files\Google\Chrome\Application\chrome.exe"
-if not defined BROWSER if exist "C:\Program Files (x86)\Google\Chrome\Application\chrome.exe" set "BROWSER=C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"
+for %%D in ("%ProgramFiles(x86)%" "%ProgramFiles%" "%LocalAppData%") do (
+  if not defined BROWSER if exist "%%~D\Microsoft\Edge\Application\msedge.exe" set "BROWSER=%%~D\Microsoft\Edge\Application\msedge.exe"
+)
+for %%D in ("%ProgramFiles%" "%ProgramFiles(x86)%" "%LocalAppData%") do (
+  if not defined BROWSER if exist "%%~D\Google\Chrome\Application\chrome.exe" set "BROWSER=%%~D\Google\Chrome\Application\chrome.exe"
+)
 if not defined BROWSER (
   echo 未找到 Edge 或 Chrome 浏览器，请确认已安装。
   pause

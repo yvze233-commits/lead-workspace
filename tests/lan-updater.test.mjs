@@ -1,22 +1,37 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync} from 'node:fs';
+import fs, {existsSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSync} from 'node:fs';
+import {syncBuiltinESMExports} from 'node:module';
+import {generateKeyPairSync} from 'node:crypto';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
+import {createServer} from 'node:net';
 import {spawn} from 'node:child_process';
-import {isAllowedUpdatePath, buildCodeManifest, applyRemoteUpdate} from '../src/lan-updater.mjs';
+import {isAllowedUpdatePath, buildCodeManifest, applyRemoteUpdate, readAllowedUpdateFile} from '../src/lan-updater.mjs';
+import {hubPublicKey,loadHubSigningKey,signHubPayload} from '../src/hub-signing.mjs';
 import {createHubBridge} from '../src/hub-bridge.mjs';
 
 function makeTmp(prefix) {
  return mkdtempSync(path.join(tmpdir(), prefix));
 }
 
-async function waitForHealth(url, timeoutMs = 8000) {
+function pickPort() {
+ return new Promise((resolve,reject)=>{
+  const listener=createServer();
+  listener.once('error',reject);
+  listener.listen(0,'127.0.0.1',()=>{
+   const {port}=listener.address();
+   listener.close(error=>error?reject(error):resolve(port));
+  });
+ });
+}
+
+async function waitForHealth(url, headers, timeoutMs = 8000) {
  const deadline = Date.now() + timeoutMs;
  while (Date.now() < deadline) {
   try {
-   const r = await fetch(url, {signal: AbortSignal.timeout(800)});
-   if (r.ok || r.status === 401 || r.status === 403) return true;
+   const r = await fetch(url, {headers,signal: AbortSignal.timeout(800)});
+   if (r.ok || r.status === 400) return true;
   } catch {}
   await new Promise(r => setTimeout(r, 150));
  }
@@ -42,6 +57,58 @@ test('isAllowedUpdatePath 严格隔离业务代码与本地隐私/配置目录',
  assert.equal(isAllowedUpdatePath('../secret.mjs'), false);
  assert.equal(isAllowedUpdatePath('public/nested/evil.js'), false);
  assert.equal(isAllowedUpdatePath('.env'), false);
+ for(const rel of ['C:module.mjs','C:\\module.mjs','src/file.mjs:stream','/src/module.mjs','src/CON.mjs','src/file?.mjs','public/.hidden.js']){
+  assert.equal(isAllowedUpdatePath(rel),false,rel);
+ }
+});
+
+test('P0-09/10 OTA 拒绝无效签名、旧清单和链接路径，写盘失败时恢复全部文件',async t=>{
+ const master=makeTmp('lead-ota-signed-'),client=makeTmp('lead-ota-rollback-');
+ const key=generateKeyPairSync('ed25519').privateKey,deviceId='rollback-test';
+ try{
+  for(const file of ['first.mjs','new-file.mjs','second.mjs'])writeFileSync(path.join(master,file),'// updated '+file);
+  for(const file of ['first.mjs','second.mjs'])writeFileSync(path.join(client,file),'// original '+file);
+  const manifest=buildCodeManifest(master);
+  let fileRequests=0,oldResponse;
+  const opts={root:client,hubBaseUrl:'http://127.0.0.1:8780',deviceId,token:'unique-token',publicKey:hubPublicKey(key)};
+  const respond=(url,options)=>{
+   const request=new URL(url);
+   if(request.pathname.endsWith('/manifest'))return Response.json(signHubPayload(key,'update-manifest',deviceId,options.headers['X-Hub-Nonce'],manifest));
+   fileRequests++;
+   return new Response(readAllowedUpdateFile(master,request.searchParams.get('path')));
+  };
+  await assert.rejects(applyRemoteUpdate({...opts,fetcher:async(url,options)=>{
+   oldResponse=await respond(url,options).json();
+   return Response.json({...oldResponse,version:'altered'});
+  }}),/签名校验失败/);
+  await assert.rejects(applyRemoteUpdate({...opts,fetcher:async()=>Response.json(oldResponse)}),/签名校验失败/);
+  await assert.rejects(applyRemoteUpdate({...opts,publicKey:undefined,fetcher:respond}),/缺少设备凭证或主控机签名公钥/);
+  assert.equal(fileRequests,0);
+
+  let symlinkCreated=false;
+  try{
+   symlinkSync(master,path.join(client,'src'),'junction');
+   symlinkCreated=true;
+  }catch(err){if(err?.code!=='EPERM')throw err;}
+  if(symlinkCreated){
+   assert.throws(()=>readAllowedUpdateFile(client,'src/first.mjs'),{statusCode:403});
+   const badManifest={...manifest,files:{'src/first.mjs':manifest.files['first.mjs']}};
+   await assert.rejects(applyRemoteUpdate({...opts,fetcher:async(_url,options)=>Response.json(signHubPayload(key,'update-manifest',deviceId,options.headers['X-Hub-Nonce'],badManifest))}),/链接或非普通/);
+   assert.equal(fileRequests,0);
+  }
+
+  const originalRename=fs.renameSync;
+  const stub=t.mock.method(fs,'renameSync',(from,to)=>{
+   if(from.endsWith('.new')&&path.basename(to)==='second.mjs')throw Error('simulated rename failure');
+   return originalRename(from,to);
+  });
+  syncBuiltinESMExports();
+  try{await assert.rejects(applyRemoteUpdate({...opts,fetcher:respond}),/simulated rename failure/);}
+  finally{stub.mock.restore();syncBuiltinESMExports();}
+  assert.equal(readFileSync(path.join(client,'first.mjs'),'utf8'),'// original first.mjs');
+  assert.equal(readFileSync(path.join(client,'second.mjs'),'utf8'),'// original second.mjs');
+  assert.equal(existsSync(path.join(client,'new-file.mjs')),false);
+ }finally{rmSync(client,{recursive:true,force:true});rmSync(master,{recursive:true,force:true});}
 });
 
 test('hub-bridge publishUpdate 持久化版本指纹供所有分机拉取', () => {
@@ -73,7 +140,7 @@ test('局域网增量热更新端到端：鉴权、增量同步、SHA-256 校验
  const masterDir = makeTmp('lead-ota-master-');
  const hubDataDir = makeTmp('lead-ota-hubdata-');
  const clientDir = makeTmp('lead-ota-client-');
- const port = 18890 + Math.floor(Math.random() * 400);
+ const port = await pickPort();
  let hubProc = null;
 
  try {
@@ -97,9 +164,11 @@ test('局域网增量热更新端到端：鉴权、增量同步、SHA-256 校验
   writeFileSync(path.join(clientDir, 'deployment', 'role.json'), JSON.stringify({role: 'client'}));
   writeFileSync(path.join(clientDir, 'data', 'leads.db'), 'CLIENT_LOCAL_DB_BYTES');
 
-  // 启动真实 hub.mjs（配置 HUB_ADMIN_TOKEN 确保未认证请求返回 401，配置 HUB_TOKEN 模拟已配对分机凭证）
+  // 启动真实 Hub 并准备独立设备凭证与预配对公钥
   const deviceId = 'dev-ota-001';
   const token = 'ota-secret-token-123';
+  writeFileSync(path.join(hubDataDir,'devices.json'),JSON.stringify({[deviceId]:token}));
+  const publicKey=hubPublicKey(loadHubSigningKey(hubDataDir));
   hubProc = spawn(process.execPath, [path.resolve('src/hub.mjs')], {
    cwd: process.cwd(),
    env: {
@@ -109,13 +178,12 @@ test('局域网增量热更新端到端：鉴权、增量同步、SHA-256 校验
     HUB_PORT: String(port),
     HUB_DATA_DIR: hubDataDir,
     HUB_CODE_ROOT: masterDir,
-    HUB_ADMIN_TOKEN: 'admin-secret-999',
-    HUB_TOKEN: token
+    HUB_ADMIN_TOKEN: 'admin-secret-999'
    },
    stdio: 'ignore'
   });
   const baseUrl = `http://127.0.0.1:${port}`;
-  await waitForHealth(`${baseUrl}/api/update/manifest`);
+  await waitForHealth(`${baseUrl}/api/update/manifest`, {Authorization:'Bearer '+token,'X-Device-Id':deviceId});
 
   // 1. 非法敏感路径必须 403
   const forbidden = await fetch(`${baseUrl}/api/update/file?path=${encodeURIComponent('deployment/role.json')}`, {
@@ -130,6 +198,7 @@ test('局域网增量热更新端到端：鉴权、增量同步、SHA-256 校验
     hubBaseUrl: baseUrl,
     token,
     deviceId,
+    publicKey,
     fetcher: async (url, opts) => {
      const r = await fetch(url, opts);
      if (String(url).includes('/api/update/file')) {
@@ -143,7 +212,7 @@ test('局域网增量热更新端到端：鉴权、增量同步、SHA-256 校验
   assert.equal(readFileSync(path.join(clientDir, 'server.mjs'), 'utf8'), '// old client server v1\n');
 
   // 3. 首次增量拉取：只应下载变更的 2 个文件（server.mjs 和 public/app.js），跳过 common.mjs 和 package.json
-  const res1 = await applyRemoteUpdate({root: clientDir, hubBaseUrl: baseUrl, token, deviceId});
+  const res1 = await applyRemoteUpdate({root: clientDir, hubBaseUrl: baseUrl, token, deviceId, publicKey});
   assert.equal(res1.ok, true);
   assert.equal(res1.updated, 2);
   assert.deepEqual([...res1.files].sort(), ['public/app.js', 'server.mjs']);
@@ -157,7 +226,7 @@ test('局域网增量热更新端到端：鉴权、增量同步、SHA-256 校验
   // 5. 指纹应与主控完全一致，且再次拉取幂等返回 updated: 0
   const masterManifest = buildCodeManifest(masterDir);
   assert.equal(res1.bundleHash, masterManifest.bundleHash);
-  const res2 = await applyRemoteUpdate({root: clientDir, hubBaseUrl: baseUrl, token, deviceId});
+  const res2 = await applyRemoteUpdate({root: clientDir, hubBaseUrl: baseUrl, token, deviceId, publicKey});
   assert.equal(res2.ok, true);
   assert.equal(res2.updated, 0);
  } finally {

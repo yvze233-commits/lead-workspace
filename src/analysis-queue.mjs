@@ -1,5 +1,5 @@
 import {leadPriorityScore} from './contact-policy.mjs';
-export function installAnalysisQueue({all,get,put,now,analyze,configured,autoBacklog=false,eligible=()=>true}) {
+export function installAnalysisQueue({all,get,put,now,analyze,configured,autoBacklog=false,eligible=()=>true,onError=console.warn}) {
   let running=false;
   const config=()=>({autoBacklog,...(get('analysis-config')||{id:'analysis-config',concurrency:2,dailyLimit:200})});
   const day=t=>new Date(t).toLocaleDateString('en-CA',{timeZone:'Asia/Shanghai'});
@@ -7,19 +7,21 @@ export function installAnalysisQueue({all,get,put,now,analyze,configured,autoBac
   for(const item of all('analysis-job')) {
     if(['排队中','分析中'].includes(item.status)) put('analysis-job',{...item,status:'排队中',error:'服务重启，恢复分析'});
   }
-  setImmediate(drain);
+  const scheduleDrain=()=>setImmediate(()=>{drain().catch(onError);});
+  scheduleDrain();
   const idFor=id=>'analysis:'+id;
   function pendingCounts(){
     const leads=all('lead'),jobs=all('analysis-job');
     const unanalysed=leads.filter(l=>!l.analysis).length;
-    const reanalysis=leads.filter(l=>l.analysis&&jobs.some(j=>j.leadId===l.id&&j.force&&j.status!=='已完成')).length;
+    const forced=new Set(jobs.filter(j=>j.force&&j.status!=='已完成').map(j=>j.leadId));
+    const reanalysis=leads.filter(l=>l.analysis&&forced.has(l.id)).length;
     return {unanalysed,reanalysis,pendingTotal:unanalysed+reanalysis};
   }
   function enqueue(leadId,{paused=false,reason='',force=false,automatic=false}={}) {
     const lead=get(leadId),old=get(idFor(leadId));
     if(!lead || (lead.analysis&&!force) || ['排队中','分析中'].includes(old?.status)) return false;
     put('analysis-job',{id:idFor(leadId),leadId,force,automatic,status:paused?'额度暂停':'排队中',error:reason,attempts:0,updatedAt:now()});
-    if(!paused) setImmediate(drain);
+    if(!paused) scheduleDrain();
     return true;
   }
   async function drain() {
@@ -45,7 +47,7 @@ export function installAnalysisQueue({all,get,put,now,analyze,configured,autoBac
   if(queued>=available)break;
   const j=get(idFor(l.id));
   if(l.analysis&&!l.analysis.demandType&&!l.autoDemandAt&&eligible(l)){if(enqueue(l.id,{force:true,automatic:true})){put('lead',{...get(l.id),autoDemandAt:now()});queued++;}continue;}
-  if(l.analysis?.value==='待复核'&&!l.autoReviewAt&&eligible(l)){put('lead',{...l,autoReviewAt:now()});if(enqueue(l.id,{force:true,automatic:true}))queued++;continue;}
+  if(l.analysis?.value==='待复核'&&!l.autoReviewAt&&eligible(l)){if(enqueue(l.id,{force:true,automatic:true})){put('lead',{...get(l.id),autoReviewAt:now()});queued++;}continue;}
   if(!l.analysis&&eligible(l)&&(!j||['额度暂停','配置暂停','日预算暂停'].includes(j.status))&&enqueue(l.id,{automatic:true}))queued++;
  }
 }return drain();},enqueue,state:()=>all('analysis-job').map(x=>get(x.leadId)?.analysis&&!x.force?{...x,status:'已完成',error:''}:x),resume({collectionId,userIds,leadIds,force=false,limit=30}={}){

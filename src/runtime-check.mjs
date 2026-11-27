@@ -2,13 +2,32 @@ import {existsSync,readFileSync,copyFileSync,statSync} from 'node:fs';
 import {createHash,randomBytes} from 'node:crypto';
 import path from 'node:path';
 export function verifyRuntime(root){
- const manifest=path.join(root,'runtime-manifest.json');if(!existsSync(manifest))return false;
- let rows;try{rows=JSON.parse(readFileSync(manifest,'utf8').replace(/^\uFEFF/,''));}catch{throw Error('运行时清单损坏，请重新解压完整包');}
- if(!Array.isArray(rows)||!rows.length)throw Error('运行时清单为空，请重新解压完整包');
- const required=['node/node.exe','executor/xiaohongshu-mcp.exe','browser-cache/xiaohongshu-mcp/browser/148.0.7778.215/browser/chrome.exe'];
- const prefix=path.resolve(root,'runtime')+path.sep;
- for(const r of rows){const file=path.resolve(root,r.path);if(!file.startsWith(prefix)||!existsSync(file))throw Error('运行时文件缺失，请重新解压完整包：'+r.path);if(statSync(file).size!==r.bytes||createHash('sha256').update(readFileSync(file)).digest('hex')!==String(r.sha256).toLowerCase())throw Error('运行时文件校验失败，请重新解压完整包：'+r.path);}
- for(const name of required)if(!rows.some(r=>path.resolve(root,r.path)===path.join(root,'runtime',...name.split('/'))))throw Error('运行时清单缺少必要组件：'+name);
+ const manifest = path.join(root, 'runtime-manifest.json');
+ if (!existsSync(manifest)) return false;
+ let rows;
+ try {
+  rows = JSON.parse(readFileSync(manifest, 'utf8').replace(/^\uFEFF/, ''));
+ } catch {
+  throw Error('运行时清单损坏，请重新解压完整包');
+ }
+ // Older portable packages serialized their sole runtime entry as an object.
+ if (rows && !Array.isArray(rows) && typeof rows === 'object') rows = [rows];
+ if (!Array.isArray(rows) || !rows.length) throw Error('运行时清单为空，请重新解压完整包');
+ const runtime = path.resolve(root, 'runtime');
+ const files = new Set();
+ for (const row of rows) {
+  if (typeof row?.path !== 'string') throw Error('运行时清单损坏，请重新解压完整包');
+  const file = path.resolve(root, row.path.replaceAll('\\', '/'));
+  if (!file.startsWith(runtime + path.sep) || !existsSync(file)) {
+   throw Error('运行时文件缺失，请重新解压完整包：' + row.path);
+  }
+  if (statSync(file).size !== row.bytes || createHash('sha256').update(readFileSync(file)).digest('hex') !== String(row.sha256).toLowerCase()) {
+   throw Error('运行时文件校验失败，请重新解压完整包：' + row.path);
+  }
+  files.add(file);
+ }
+ // Node is common to all editions. Legacy MCP and browser cache are verified when shipped.
+ if (!files.has(path.join(runtime, 'node', 'node.exe'))) throw Error('运行时清单缺少必要组件：node/node.exe');
  return true;
 }
 export function connectionToken(file){

@@ -63,8 +63,8 @@ export function buildTeamAccountKeys({all, get}) {
 }
 
 /** 判断某个评论者/发帖人是否是团队自己的账号 */
-export function isTeamAccount({all, get}, {userId = '', name = ''} = {}) {
- const keys = buildTeamAccountKeys({all, get});
+export function isTeamAccount({all, get, teamKeys}, {userId = '', name = ''} = {}) {
+ const keys = teamKeys||buildTeamAccountKeys({all, get});
  const uid = norm(userId), nick = norm(name);
  return (!!uid && keys.has(uid)) || (!!nick && !GENERIC_NAMES.has(String(name).trim()) && keys.has(nick));
 }
@@ -78,9 +78,9 @@ export function isWhitelistedUser({all, get}, {userId = '', name = ''} = {}) {
 }
 
 /** 检查某条评论的子回复列表（sub_comments）中是否已经有团队任一账号回复过 */
-export function findTeamReplyInSubComments({all, get}, subComments = []) {
+export function findTeamReplyInSubComments({all, get, teamKeys}, subComments = []) {
  if (!Array.isArray(subComments) || !subComments.length) return '';
- const keys = buildTeamAccountKeys({all, get});
+ const keys = teamKeys||buildTeamAccountKeys({all, get});
  if (!keys.size) return '';
  for (const sub of subComments) {
   const u = sub.user_info || sub.userInfo || sub.user || {};
@@ -96,16 +96,42 @@ export function findTeamReplyInSubComments({all, get}, subComments = []) {
  * 检查某个目标客户（userId）或目标评论（commentId）是否已被本机其他账号或团队其他电脑触达/锁定。
  * 返回空字符串表示未撞车；返回非空字符串表示撞车原因。
  */
-export function collisionReason({all, get}, {userId = '', name = '', commentId = '', excludeTaskId = '', excludeExecutionId = ''} = {}) {
- if (isTeamAccount({all, get}, {userId, name})) return '目标用户属于团队自有账号白名单';
- const roster = getTeamRoster(get);
- const ignored = new Set([...getWhitelistConfig(get).ignoredUsers, ...(roster.sharedConfig?.ignoredUsers || [])].map(norm));
- if ((userId && ignored.has(norm(userId))) || (name && ignored.has(norm(name)))) return '目标用户在免打扰白名单中';
- const peerBlack = (roster.sharedConfig?.peerKeywords || []).map(norm).filter(Boolean);
- if (name && peerBlack.some(kw => norm(name).includes(kw))) return '目标用户在总控台全局同行黑名单中';
+const activeStatuses = new Set(['待发送', '发送中', '结果未知', '执行器报告成功', '已核验成功']);
+export function collisionSnapshot({all,get}){
+ const teamKeys=buildTeamAccountKeys({all,get}),roster=getTeamRoster(get),byComment=new Map(),byUser=new Map();
+ for(const [index,row] of all('execution').entries()){
+  if(!activeStatuses.has(row.status))continue;
+  const entry={row,index};
+  const userId=get(row.leadId)?.userId;
+  for(const [map,id] of [[byComment,row.commentId],[byUser,userId]]){
+   if(!id)continue;
+   const key=String(id);
+   if(!map.has(key))map.set(key,[]);
+   map.get(key).push(entry);
+  }
+ }
+ const ignored=new Set([...getWhitelistConfig(get).ignoredUsers,...(roster.sharedConfig?.ignoredUsers||[])].map(norm));
+ const peerBlack=(roster.sharedConfig?.peerKeywords||[]).map(norm).filter(Boolean);
+ return {all,get,teamKeys,byComment,byUser,ignored,peerBlack,contactedComments:new Set(roster.contactedCommentIds),contactedUsers:new Set(roster.contactedUserIds)};
+}
 
- const activeStatuses = new Set(['待发送', '发送中', '结果未知', '执行器报告成功', '已核验成功']);
- for (const x of all('execution')) {
+export function collisionReason(context, {userId = '', name = '', commentId = '', excludeTaskId = '', excludeExecutionId = ''} = {}) {
+ const {all,get,byComment,byUser}=context;
+ if (isTeamAccount(context, {userId, name})) return '目标用户属于团队自有账号白名单';
+ const roster = byUser?null:getTeamRoster(get);
+ const ignored = context.ignored||new Set([...getWhitelistConfig(get).ignoredUsers, ...(roster.sharedConfig?.ignoredUsers || [])].map(norm));
+ if ((userId && ignored.has(norm(userId))) || (name && ignored.has(norm(name)))) return '目标用户在免打扰白名单中';
+ const peerBlack = context.peerBlack||(roster.sharedConfig?.peerKeywords || []).map(norm).filter(Boolean);
+ const nickname=norm(name);
+ if (nickname && peerBlack.some(kw => nickname.includes(kw))) return '目标用户在总控台全局同行黑名单中';
+
+ const allowed=row=>(!excludeExecutionId||row.id!==excludeExecutionId)&&(!excludeTaskId||row.taskId!==excludeTaskId);
+ if(byUser){
+  const comment=commentId&&byComment.get(String(commentId))?.find(entry=>allowed(entry.row));
+  const user=userId&&byUser.get(String(userId))?.find(entry=>allowed(entry.row));
+  if(comment&&(!user||comment.index<=user.index))return '本机已有针对该条评论的回复记录（状态：'+comment.row.status+'）';
+  if(user)return '本机账号已触达或正在跟进该用户（状态：'+user.row.status+'）';
+ }else for (const x of all('execution')) {
   if (!activeStatuses.has(x.status)) continue;
   if (excludeExecutionId && x.id === excludeExecutionId) continue;
   if (excludeTaskId && x.taskId === excludeTaskId) continue;
@@ -120,10 +146,10 @@ export function collisionReason({all, get}, {userId = '', name = '', commentId =
   }
  }
 
- if (commentId && roster.contactedCommentIds.includes(String(commentId))) {
+ if (commentId && (byUser?context.contactedComments.has(String(commentId)):roster.contactedCommentIds.includes(String(commentId)))) {
   return '团队其他电脑/账号已回复过该条评论';
  }
- if (userId && roster.contactedUserIds.includes(String(userId))) {
+ if (userId && (byUser?context.contactedUsers.has(String(userId)):roster.contactedUserIds.includes(String(userId)))) {
   return '团队其他电脑/账号已触达过该用户';
  }
  return '';

@@ -1,4 +1,5 @@
 import {reviewVersion} from './auto-review.mjs';
+import {accountRouting} from './account-routing.mjs';
 import {payload} from './collector.mjs';
 import {validatePlan} from './collection-plan.mjs';
 import {hasCourseIntent,isCommentReplyTarget} from './contact-policy.mjs';
@@ -30,49 +31,57 @@ export function installCampaigns({all,get,put,now,collector,isBlocked=()=>false}
   if(campaignId)return eligible(lead,campaignId)&&(!config(campaignId)||hasCapacity(config(campaignId)));
   return campaignIds(lead).some(id=>config(id))?!!selectCampaign(lead):eligible(lead);
  }
- function state(){return {campaigns:all('collection').map(j=>{
-  const raw=all('raw').filter(r=>r.jobId===j.id&&r.endpoint?.includes('comment'));let readComments=null;if(raw.length){const keys=new Set();for(const r of raw){try{const data=payload(r.response);const walk=items=>{for(const c of items||[]){if(c.id||c.comment_id)keys.add(String(c.id||c.comment_id));walk(c.sub_comments||c.subComments||[]);}};walk(data.comments||[]);}catch{}}readComments=keys.size;}
-  const c=config(j.id),leads=all('lead').filter(l=>campaignIds(l).includes(j.id)),ids=new Set(leads.map(l=>l.id)),xs=executions(j.id),xids=new Set(xs.map(x=>x.id));
-  const events=all('event').filter(e=>ids.has(e.leadId)||xids.has(e.executionId));
+ function routingContext(workflow,executions){
+  const maxCommentsPerFeed=workflow?.maxCommentsPerFeed??(process.env.NODE_ENV==='test'?0:1);
+  const routing=accountRouting({accounts:all('account'),executions,get,config:{maxCommentsPerFeed},at:now()});
+  const reachedUsers=new Set(executions.filter(row=>occupiedStatuses.includes(row.status)).map(row=>leadFor(row)?.userId).filter(Boolean));
+  const feedBlocked=lead=>maxCommentsPerFeed>0&&routing.feedCount(routing.resolve(lead),lead.feedId)>=maxCommentsPerFeed;
+  return {reachedUsers,feedBlocked};
+ }
+ function state(){
+  const workflow=get('workflow-config'),executions=all('execution');
+  const {reachedUsers,feedBlocked:feedBlockedForLead}=routingContext(workflow,executions);
+  const raws=new Map(),leadsByCollection=new Map(),execsByCollection=new Map(),eventsByCollection=new Map(),jobsByLead=new Map(),analysisByLead=new Map();
+  const add=(map,key,value)=>{if(!map.has(key))map.set(key,[]);map.get(key).push(value);};
+  for(const row of all('raw'))if(row.endpoint?.includes('comment'))add(raws,row.jobId,row);
+  const leadsById=new Map();
+  for(const lead of all('lead')){leadsById.set(lead.id,lead);for(const id of new Set(campaignIds(lead)))add(leadsByCollection,id,lead);}
+  const executionCollection=new Map();
+  for(const row of executions){const id=executionCampaign(row);executionCollection.set(row.id,id);add(execsByCollection,id,row);}
+  for(const event of all('event')){
+   const ids=new Set(campaignIds(leadsById.get(event.leadId)||{}));
+   if(executionCollection.has(event.executionId))ids.add(executionCollection.get(event.executionId));
+   for(const id of ids)add(eventsByCollection,id,event);
+  }
+  for(const row of all('workflow-job'))add(jobsByLead,row.leadId,row);
+  for(const row of all('analysis-job'))add(analysisByLead,row.leadId,row);
+  return {campaigns:all('collection').map(j=>{
+  const raw=raws.get(j.id)||[];let readComments=null;if(raw.length){const keys=new Set();for(const r of raw){try{const data=payload(r.response);const walk=items=>{for(const c of items||[]){if(c.id||c.comment_id)keys.add(String(c.id||c.comment_id));walk(c.sub_comments||c.subComments||[]);}};walk(data.comments||[]);}catch{}}readComments=keys.size;}
+  const c=config(j.id),leads=leadsByCollection.get(j.id)||[],ids=new Set(leads.map(l=>l.id)),xs=execsByCollection.get(j.id)||[];
+  const events=eventsByCollection.get(j.id)||[];
   const replies=xs.filter(targetReply);
   const count=(status,rows=replies)=>rows.filter(x=>x.status===status).length;
   const pending=leads.filter(l=>!l.analysis).length;
-  const workflow=get('workflow-config');
-  const defaultPerFeed=process.env.NODE_ENV==='test'?0:1;
-  const perFeedLimit=workflow?.maxCommentsPerFeed??defaultPerFeed;
-  const allOccupiedExecs=all('execution').filter(x=>occupiedStatuses.includes(x.status));
-  const reachedUsers=new Set(allOccupiedExecs.map(x=>leadFor(x)?.userId).filter(Boolean));
-  const feedBlockedForLead=l=>{
-   if(!perFeedLimit||!l?.feedId)return false;
-   const isDy=l.platform==='douyin';
-   const isDyAcc=a=>a?.platform==='douyin'||String(a?.platformId||'').startsWith('dy:');
-   const ownerId=get('customer:'+l.userId)?.ownerAccountId;
-   let accId='';
-   if(ownerId&&get(ownerId)?.platformId&&isDy===isDyAcc(get(ownerId)))accId=ownerId;
-   else if(workflow?.accountId&&get(workflow.accountId)?.platformId&&isDy===isDyAcc(get(workflow.accountId)))accId=workflow.accountId;
-   else accId=all('account').find(a=>a.platformId&&isDy===isDyAcc(a))?.id||'';
-   if(!accId)return false;
-   return allOccupiedExecs.filter(x=>x.accountId===accId&&x.feedId===l.feedId).length>=perFeedLimit;
-  };
   const actionableValuable=new Set(leads.filter(l=>isCommentReplyTarget(l)&&hasCourseIntent(l)&&!isBlocked(l.userId)&&!reachedUsers.has(l.userId)&&!terminalWorkflow.has(get('workflow:'+l.userId)?.status)&&!feedBlockedForLead(l)).map(l=>l.userId)).size;
   const valuable=new Set(leads.filter(l=>isCommentReplyTarget(l)&&hasCourseIntent(l)).map(l=>l.userId)).size;
   const verified=replies.filter(confirmed).length,review=count('待发送'),unknown=count('结果未知')+count('执行器报告成功');
-  const jobs=all('workflow-job').filter(w=>ids.has(w.leadId));
-  const analysisJobs=all('analysis-job').filter(a=>ids.has(a.leadId));
+  const jobs=leads.flatMap(lead=>jobsByLead.get(lead.id)||[]);
+  const analysisJobs=leads.flatMap(lead=>analysisByLead.get(lead.id)||[]);
   const target=c?.targetCount||null;
   const targetCompleted=Boolean(target&&verified>=target);
-  const isStaleAccountErr=msg=>/旧账号已移除|账号「.*」已停用/.test(String(msg||''));
-  const activeFailedExecs=xs.filter(x=>x.status==='发送前失败'&&!x.retriedAt&&!isStaleAccountErr(x.error)&&!xs.some(o=>o.id!==x.id&&o.taskId===x.taskId&&occupiedStatuses.includes(o.status)));
+  const isNonBlockingErr=msg=>/旧账号已移除|账号「.*」已停用|该留言没有明确的选课意向|历史僵尸排队任务/.test(String(msg||''));
+  const occupiedTasks=new Set(xs.filter(row=>occupiedStatuses.includes(row.status)).map(row=>row.taskId));
+  const activeFailedExecs=xs.filter(x=>x.status==='发送前失败'&&!x.retriedAt&&!isNonBlockingErr(x.error)&&!occupiedTasks.has(x.taskId));
   const dyNowLoggedIn=j.provider==='douyin'&&Boolean(get('douyin-check')?.loggedIn);
   const xhsNowLoggedIn=j.provider==='executor'&&Boolean(get('executor-check')?.loggedIn);
   const rawColErr=j.error==='已达到本次请求上限'?'':j.error;
   const colErr=(rawColErr&&((dyNowLoggedIn&&/登录态失效|重新扫码/.test(rawColErr)&&leads.length>0)||(xhsNowLoggedIn&&/登录|扫码/.test(rawColErr)&&leads.length>0)))?'':rawColErr;
   const blockingIssues=targetCompleted
    ?[...xs.filter(x=>x.status==='结果未知').map(x=>x.error)].filter(Boolean)
-   :[colErr,...analysisJobs.filter(a=>['失败','配置暂停','日预算暂停'].includes(a.status)).map(a=>a.error),...jobs.filter(w=>w.error&&!isStaleAccountErr(w.error)).map(w=>w.error),...xs.filter(x=>x.status==='结果未知').map(x=>x.error)].filter(Boolean);
+   :[colErr,...analysisJobs.filter(a=>['失败','配置暂停','日预算暂停'].includes(a.status)).map(a=>a.error),...jobs.filter(w=>w.error&&!['已取消','发送前失败'].includes(w.status)&&!isNonBlockingErr(w.error)).map(w=>w.error),...xs.filter(x=>x.status==='结果未知').map(x=>x.error)].filter(Boolean);
   const issues=targetCompleted
    ?[...blockingIssues]
-   :[...blockingIssues,...activeFailedExecs.map(x=>x.error)].filter(Boolean);
+   :[...blockingIssues,...xs.filter(x=>x.status==='待发送'&&x.error&&!isNonBlockingErr(x.error)).map(x=>x.error),...activeFailedExecs.map(x=>x.error)].filter(Boolean);
   const historicalVerified=count('已核验成功',xs)-verified;
   const unresolved=replies.filter(x=>['结果未知','执行器报告成功'].includes(x.status)&&x.verificationClosedAt).length;const verifying=unknown-unresolved;
   const occupied=replies.filter(x=>occupiedStatuses.includes(x.status)).length;
@@ -88,28 +97,14 @@ export function installCampaigns({all,get,put,now,collector,isBlocked=()=>false}
   if(toppingUp||!workflow?.enabled)return;
   toppingUp=true;
   try{
-   const defaultPerFeed=process.env.NODE_ENV==='test'?0:1;
-   const perFeedLimit=workflow?.maxCommentsPerFeed??defaultPerFeed;
-   const allOccupiedExecs=all('execution').filter(x=>occupiedStatuses.includes(x.status));
-   const reachedUsers=new Set(allOccupiedExecs.map(x=>leadFor(x)?.userId).filter(Boolean));
-   const feedBlocked=l=>{
-    if(!perFeedLimit||!l?.feedId)return false;
-    const isDy=l.platform==='douyin';
-    const isDyAcc=a=>a?.platform==='douyin'||String(a?.platformId||'').startsWith('dy:');
-    const ownerId=get('customer:'+l.userId)?.ownerAccountId;
-    let accId='';
-    if(ownerId&&get(ownerId)?.platformId&&isDy===isDyAcc(get(ownerId)))accId=ownerId;
-    else if(workflow?.accountId&&get(workflow.accountId)?.platformId&&isDy===isDyAcc(get(workflow.accountId)))accId=workflow.accountId;
-    else accId=all('account').find(a=>a.platformId&&isDy===isDyAcc(a))?.id||'';
-    if(!accId)return false;
-    return allOccupiedExecs.filter(x=>x.accountId===accId&&x.feedId===l.feedId).length>=perFeedLimit;
-   };
+   const {reachedUsers,feedBlocked}=routingContext(workflow,all('execution'));
    const busyPlats=new Set(all('collection').filter(j=>j.status==='运行中').map(j=>j.provider==='douyin'?'douyin':'xhs'));
    const analysisJobs=new Map(all('analysis-job').map(j=>[j.leadId,j]));
    for(const c of all('campaign').filter(c=>c.autoTopUp&&!c.paused)){
     const j=get(c.collectionId);
     if(!j||j.sourceExhausted||busyPlats.has(j.provider==='douyin'?'douyin':'xhs'))continue;
-    if(!['已完成','完成 · AI 部分失败'].includes(j.status)||j.pages>=3||j.requests>=j.maxRequests||!hasCapacity(c))continue;
+    const isFreeLocal=j.provider==='executor'||j.provider==='douyin';
+    if(!['已完成','完成 · AI 部分失败','部分完成'].includes(j.status)||(isFreeLocal?j.pages>=6:(j.pages>=3||j.requests>=j.maxRequests))||!hasCapacity(c))continue;
     const leads=all('lead').filter(l=>campaignIds(l).includes(j.id)&&!isBlocked(l.userId));
     const waitingForAnalysis=leads.some(l=>!l.analysis&&analysisJobs.get(l.id)?.status!=='失败');
     const actionable=leads.some(l=>isCommentReplyTarget(l)&&hasCourseIntent(l)&&l.feedId&&(l.platform==='douyin'||l.xsecToken)&&

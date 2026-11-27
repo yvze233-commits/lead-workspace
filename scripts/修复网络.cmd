@@ -1,15 +1,15 @@
 @echo off
 chcp 65001 >nul
-cd /d "%~dp0"
+cd /d "%~dp0.."
 echo ============================================================
 echo   线索工作台 · Clash / 代理残留与 DNS 污染一键修复工具
 echo ============================================================
 echo.
-set "WORKSPACE_NODE=%~dp0runtime\node\node.exe"
+set "WORKSPACE_NODE=%~dp0..\runtime\node\node.exe"
 if not exist "%WORKSPACE_NODE%" set "WORKSPACE_NODE=node"
 
 echo [1/3] 正在检测并清理已失效的系统代理、PAC 与代理环境变量...
-"%WORKSPACE_NODE%" -e "import('./network-doctor.mjs').then(async m=>{const r=await m.repairNetwork({root:process.cwd()});for(const a of r.actions)console.log('  - '+a.action+(a.ok?' [完成]':' [失败]'));console.log('  '+m.summarizeDiagnosis(r.report));})"
+"%WORKSPACE_NODE%" -e "import('./src/network-doctor.mjs').then(async m=>{const r=await m.repairNetwork({root:process.cwd()});for(const a of r.actions)console.log('  - '+a.action+(a.ok?' [完成]':' [失败]'));console.log('  '+m.summarizeDiagnosis(r.report));})"
 
 echo.
 echo [2/3] 正在刷新 Windows DNS 缓存...

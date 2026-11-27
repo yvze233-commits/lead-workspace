@@ -5,7 +5,7 @@
 //  3. 定时或一键只刷这些高转化热帖的最新评论，发现新买方立即入队分析并抢首评，不浪费搜索请求额度。
 import {randomUUID} from 'node:crypto';
 import {hasCourseIntent, isLowValueComment} from './contact-policy.mjs';
-import {isTeamAccount, findTeamReplyInSubComments, collisionReason, getTeamRoster} from './whitelist.mjs';
+import {isTeamAccount, findTeamReplyInSubComments, collisionReason, collisionSnapshot, getTeamRoster} from './whitelist.mjs';
 import {sourceTime} from './source-time.mjs';
 
 export function detectPostLanguage(text) {
@@ -216,6 +216,8 @@ export function installHotPosts({all, get, put, now, enqueueAnalysis, executorSo
   const rows = Array.isArray(data?.comments) ? data.comments : [];
   const prefix = isDy ? 'dy' : 'xhs';
   let added = 0, rank = 0;
+  const collisions=collisionSnapshot({all,get});
+  const knownSources=new Set(all('lead').map(lead=>lead.sourceId));
 
   const ingestOne = (c, parentText = '', teamReplier = '') => {
    const u = c.user_info || c.userInfo || c.user || {};
@@ -226,14 +228,15 @@ export function installHotPosts({all, get, put, now, enqueueAnalysis, executorSo
    if (!userId || !cid || !content) return;
    if (!noteAuthorId) return;
    if (userId === noteAuthorId) return;
-   if (isTeamAccount({all, get}, {userId, name: nick})) return;
+   if (isTeamAccount(collisions, {userId, name: nick})) return;
    const sourceId = `${prefix}:comment:${cid}`;
-   if (all('lead').some(l => l.sourceId === sourceId)) return;
+   if (knownSources.has(sourceId)) return;
 
    const collision = teamReplier
     ? `团队账号「${teamReplier}」已在该评论下回复过`
-    : collisionReason({all, get}, {userId, name: nick, commentId: cid});
-   const lowValue = isLowValueComment(content, {name: nick});
+    : collisionReason(collisions, {userId, name: nick, commentId: cid});
+   const context = [title, desc, parentText].filter(Boolean).join('\n');
+   const lowValue = isLowValueComment(content, {name: nick, context});
    const skipAI = lowValue || !!collision;
    const noteUrl = isDy ? `https://www.douyin.com/video/${post.feedId}` : `https://www.xiaohongshu.com/explore/${post.feedId}`;
    const lead = put('lead', {
@@ -243,7 +246,7 @@ export function installHotPosts({all, get, put, now, enqueueAnalysis, executorSo
     name: nick || userId,
     sourceId,
     content,
-    context: [title, desc, parentText].filter(Boolean).join('\n'),
+    context,
     url: noteUrl,
     sourcePublishedAt: sourceTime(c),
     firstSeenAt: now(),
@@ -265,13 +268,14 @@ export function installHotPosts({all, get, put, now, enqueueAnalysis, executorSo
     excludeCriteria: post.exclude || '',
     commentRank: rank
    });
+   knownSources.add(sourceId);
    added++;
    if (!skipAI && enqueueAnalysis) enqueueAnalysis(lead.id, {automatic: true});
   };
 
   for (const c of rows) {
    rank++;
-   const teamReplier = findTeamReplyInSubComments({all, get}, c.sub_comments || []);
+   const teamReplier = findTeamReplyInSubComments(collisions, c.sub_comments || []);
    ingestOne(c, '', teamReplier);
    for (const sub of c.sub_comments || []) {
     rank++;

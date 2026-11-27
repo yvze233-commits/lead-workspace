@@ -1,14 +1,15 @@
 import {randomUUID} from 'node:crypto';
 export const stages=['待判断','可跟进','已触达','已回复','有效咨询','预约试听','已成交','已流失','已拒绝'];
 export function installCustomers({all,get,put,now}){
- function state(){
-  const leads=all('lead'),eventRows=all('event'),notes=all('customer-note'),tasks=all('task');
+ function state(userId){
+  const leads=all('lead').filter(lead=>!userId||lead.userId===userId),eventRows=all('event'),notes=all('customer-note'),tasks=all('task');
+  const savedCustomers=userId?null:new Map(all('customer').map(customer=>[customer.id,customer]));
   const byUser=(rows,key='userId')=>{const m=new Map();for(const r of rows){const k=r[key];if(!k)continue;let list=m.get(k);if(!list){list=[];m.set(k,list);}list.push(r);}return m;};
   const leadsByUser=byUser(leads),notesByUser=byUser(notes),tasksByUser=byUser(tasks),eventsByLead=byUser(eventRows,'leadId');
   const sequence=['待判断','可跟进','已触达','已回复','有效咨询','预约试听','已成交'];
   const stopped=['已拒绝','已成交','已流失'];
   return [...leadsByUser.keys()].map(userId=>{
-   const signals=leadsByUser.get(userId)||[],events=signals.flatMap(l=>eventsByLead.get(l.id)||[]),saved=get('customer:'+userId);
+   const signals=leadsByUser.get(userId)||[],events=signals.flatMap(l=>eventsByLead.get(l.id)||[]),saved=savedCustomers?savedCustomers.get('customer:'+userId):get('customer:'+userId);
    const lastStage=events.slice().sort((a,b)=>(b.at||'').localeCompare(a.at||'')).find(e=>['有效咨询','预约试听','已成交','已拒绝'].includes(e.action))?.action;
    const inferred=signals.some(l=>l.status==='已拒绝')?'已拒绝':signals.some(l=>l.status==='已成交')?'已成交':lastStage?lastStage:events.some(e=>e.action==='收到回复')?'已回复':events.some(e=>['评论成功','私信成功'].includes(e.action))?'已触达':signals.some(l=>l.analysis?.value==='可跟进')?'可跟进':'待判断';
    const stage=stopped.includes(inferred)?inferred:stopped.includes(saved?.stage)?saved.stage:sequence[Math.max(sequence.indexOf(inferred),sequence.indexOf(saved?.stage))]||inferred;
@@ -18,7 +19,7 @@ export function installCustomers({all,get,put,now}){
   });
  }
  return {state,route(url,b){
-  const customer=state().find(c=>c.userId===b.userId);if(!customer)throw Error('客户不存在');
+  const customer=b.userId&&state(b.userId)[0];if(!customer)throw Error('客户不存在');
   if(url==='/api/customers/remind'){
    const days=Number(b.days);if(![1,3].includes(days))throw Error('提醒时间无效');
    const saved=get(customer.id)||{id:customer.id,userId:b.userId};

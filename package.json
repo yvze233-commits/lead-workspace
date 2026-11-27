@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "start": "node src/supervisor.mjs",
-    "test": "node --test tests/independent-verification.test.mjs tests/delivery-fixes.test.mjs tests/bundled-executor.test.mjs tests/installation.test.mjs tests/release-audit.test.mjs tests/insights.test.mjs tests/auto-review.test.mjs tests/tests.mjs tests/analysis-queue.test.mjs tests/automation.test.mjs tests/collection-plan.test.mjs tests/collector.test.mjs tests/executor.test.mjs tests/executor-collector-pacing.test.mjs tests/feedback.test.mjs tests/hub.test.mjs tests/metrics.test.mjs tests/operations.test.mjs tests/overhaul.test.mjs tests/schedules.test.mjs tests/workflow.test.mjs tests/task-flow.test.mjs tests/product-ui.test.mjs",
+    "test": "node --test \"tests/*.mjs\"",
     "hub": "node src/hub.mjs"
   },
   "engines": {

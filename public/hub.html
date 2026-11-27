@@ -43,6 +43,10 @@ p,small{color:var(--muted);margin:4px 0}
    <a class="btn btn-primary" id="open-master" href="http://127.0.0.1:8770">🎛️ 进入 8770 一体化总控台 →</a>
   </div>
  </div>
+ <form id="hub-login" hidden style="margin:12px 0;padding:14px 16px;border:1px solid #f59e0b;border-radius:10px;background:#fffbeb;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+  <label style="font-weight:600">总控台管理员凭证 <input type="password" name="token" required autocomplete="off" placeholder="粘贴 HUB_ADMIN_TOKEN"></label>
+  <button type="submit" class="btn btn-primary">登录</button>
+ </form>
  <div class="toolbar">
   <label>开始日期 <input type="date" id="from"></label>
   <label>结束日期 <input type="date" id="to"></label>
@@ -52,13 +56,45 @@ p,small{color:var(--muted);margin:4px 0}
  </div>
  <div id="content"></div>
 </main>
-<script>
+<script type="module">
+import {bindHubLogin,hubFetch} from "/hub-auth.js";
 const $=s=>document.querySelector(s),esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),day=x=>new Date(x).toLocaleDateString('en-CA',{timeZone:'Asia/Shanghai'});$('#from').value=$('#to').value=day(new Date());let rows=[];
 $('#open-master').href=location.protocol+'//'+location.hostname+':8770';
-function render(){const devices=rows.filter(r=>!$('#device').value||r.deviceId===$('#device').value),inRange=x=>x&&day(x)>=$('#from').value&&day(x)<=$('#to').value;const events=devices.flatMap(r=>r.data.events.map(e=>({...e,device:r.deviceName,deviceId:r.deviceId}))).filter(e=>inRange(e.at)),jobs=devices.flatMap(r=>r.data.collections).filter(j=>inRange(j.createdAt)),comments=events.filter(e=>e.action==='评论成功'),dms=events.filter(e=>e.action==='私信成功'),replies=events.filter(e=>e.action==='收到回复'),requests=jobs.reduce((n,j)=>n+j.requests,0),added=jobs.reduce((n,j)=>n+j.added,0),valuable=jobs.reduce((n,j)=>n+j.valuable,0);
-const allEvents=devices.flatMap(r=>r.data.events.map(e=>({...e,deviceId:r.deviceId})));const rate=actions=>{if(!actions.length)return '—';const replied=actions.filter(a=>allEvents.some(e=>e.action==='收到回复'&&e.deviceId===a.deviceId&&e.relatedEventId===a.id)).length;return (replied/actions.length*100).toFixed(1)+'%（'+replied+'/'+actions.length+'）';};
-$('#content').innerHTML='<div class="cards">'+[['评论成功记录',comments.length],['私信成功记录',dms.length],['回复记录',replies.length],['新增线索',added],['可跟进线索',valuable]].map(([t,n])=>'<div class="card">'+t+'<b>'+n+'</b></div>').join('')+'</div><p>评论：平台核验 '+comments.filter(e=>e.source==='平台核验').length+'，人工回填 '+comments.filter(e=>e.source!=='平台核验').length+'。采集效率：'+(requests?(added/requests).toFixed(2):'—')+' 条/请求；可跟进占比：'+(added?(valuable/added*100).toFixed(1)+'%':'—')+'。评论回复率：'+rate(comments)+'；私信回复率：'+rate(dms)+'。</p><section><h2 style="margin-top:0">设备上报状态</h2><table><tr><th>设备</th><th>最近接收</th><th>版本</th></tr>'+devices.map(r=>'<tr><td><b>'+esc(r.deviceName)+'</b></td><td>'+esc(new Date(r.receivedAt).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'}))+'</td><td>'+r.revision+'</td></tr>').join('')+'</table></section><section><h2 style="margin-top:0">运营动作明细</h2><table><tr><th>时间</th><th>设备 / 运营</th><th>账号</th><th>动作 / 来源</th><th>目标用户 / 帖子</th><th>内容</th></tr>'+events.sort((a,b)=>b.at.localeCompare(a.at)).map(e=>'<tr><td>'+esc(new Date(e.at).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'}))+'</td><td>'+esc(e.device)+'<br>'+esc(e.account?.operator)+'</td><td>'+esc(e.account?.name)+'</td><td>'+esc(e.action)+'<br><small>'+esc(e.source)+'</small></td><td>'+esc(e.target?.name)+'<br><small>'+esc(e.target?.userId)+'</small><br>'+esc(e.target?.feedId)+'</td><td class="note">'+esc(e.note)+'</td></tr>').join('')+'</table></section><section><h2 style="margin-top:0">关键词采集效果</h2><table><tr><th>关键词</th><th>状态</th><th>请求</th><th>新增 / 重复</th><th>分析完成 / 可跟进</th></tr>'+jobs.map(j=>'<tr><td>'+esc(j.keyword)+'</td><td>'+esc(j.status)+'</td><td>'+j.requests+'</td><td>'+j.added+' / '+j.duplicates+'</td><td>'+j.analyzed+' / '+j.valuable+'</td></tr>').join('')+'</table></section>';}
-async function load(){try{const r=await fetch('/api/dashboard');if(!r.ok)throw Error('加载失败');rows=await r.json();const value=$('#device').value;$('#device').innerHTML='<option value="">全部设备</option>'+rows.map(r=>'<option value="'+esc(r.deviceId)+'">'+esc(r.deviceName)+'</option>').join('');$('#device').value=value;$('#status').textContent=rows.length?'':'尚未接收分机数据（可在 8770 一体化总控台点击「立即同步本机数据」）';render();}catch(e){$('#status').textContent=e.message;}}$('#refresh').onclick=load;for(const id of ['from','to','device'])$('#'+id).onchange=render;load();setInterval(load,15000);
+let dashboardMarkup='';
+function updateDashboard(html){
+ if(dashboardMarkup===html)return;
+ const content=$('#content'),root=document.scrollingElement,scrollTop=root.scrollTop;
+ const positions=[...content.querySelectorAll('section')].map(section=>[section.scrollLeft,section.scrollTop]);
+ content.innerHTML=html;
+ dashboardMarkup=html;
+ content.querySelectorAll('section').forEach((section,index)=>{
+  if(positions[index])[section.scrollLeft,section.scrollTop]=positions[index];
+ });
+ if(root.scrollTop!==scrollTop)root.scrollTop=scrollTop;
+}
+function render(){const devices=rows.filter(r=>!$('#device').value||r.deviceId===$('#device').value),inRange=x=>x&&day(x)>=$('#from').value&&day(x)<=$('#to').value;const events=devices.flatMap(r=>(Array.isArray(r.data?.events)?r.data.events:[]).map(e=>({...e,device:r.deviceName,deviceId:r.deviceId}))).filter(e=>inRange(e.at)),jobs=devices.flatMap(r=>Array.isArray(r.data?.collections)?r.data.collections:[]).filter(j=>inRange(j.createdAt)),comments=events.filter(e=>e.action==='评论成功'),dms=events.filter(e=>e.action==='私信成功'),replies=events.filter(e=>e.action==='收到回复'),requests=jobs.reduce((n,j)=>n+(Number(j.requests)||0),0),added=jobs.reduce((n,j)=>n+(Number(j.added)||0),0),valuable=jobs.reduce((n,j)=>n+(Number(j.valuable)||0),0);
+const allEvents=devices.flatMap(r=>(Array.isArray(r.data?.events)?r.data.events:[]).map(e=>({...e,deviceId:r.deviceId})));const rate=actions=>{if(!actions.length)return '—';const replied=actions.filter(a=>allEvents.some(e=>e.action==='收到回复'&&e.deviceId===a.deviceId&&e.relatedEventId===a.id)).length;return (replied/actions.length*100).toFixed(1)+'%（'+replied+'/'+actions.length+'）';};
+updateDashboard('<div class="cards">'+[['评论成功记录',comments.length],['私信成功记录',dms.length],['回复记录',replies.length],['新增线索',added],['可跟进线索',valuable]].map(([t,n])=>'<div class="card">'+t+'<b>'+n+'</b></div>').join('')+'</div><p>评论：平台核验 '+comments.filter(e=>e.source==='平台核验').length+'，人工回填 '+comments.filter(e=>e.source!=='平台核验').length+'。采集效率：'+(requests?(added/requests).toFixed(2):'—')+' 条/请求；可跟进占比：'+(added?(valuable/added*100).toFixed(1)+'%':'—')+'。评论回复率：'+rate(comments)+'；私信回复率：'+rate(dms)+'。</p><section><h2 style="margin-top:0">设备上报状态</h2><table><tr><th>设备</th><th>最近接收</th><th>版本</th></tr>'+devices.map(r=>'<tr><td><b>'+esc(r.deviceName)+'</b></td><td>'+esc(new Date(r.receivedAt).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'}))+'</td><td>'+esc(r.revision)+'</td></tr>').join('')+'</table></section><section><h2 style="margin-top:0">运营动作明细</h2><table><tr><th>时间</th><th>设备 / 运营</th><th>账号</th><th>动作 / 来源</th><th>目标用户 / 帖子</th><th>内容</th></tr>'+events.sort((a,b)=>b.at.localeCompare(a.at)).map(e=>'<tr><td>'+esc(new Date(e.at).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'}))+'</td><td>'+esc(e.device)+'<br>'+esc(e.account?.operator)+'</td><td>'+esc(e.account?.name)+'</td><td>'+esc(e.action)+'<br><small>'+esc(e.source)+'</small></td><td>'+esc(e.target?.name)+'<br><small>'+esc(e.target?.userId)+'</small><br>'+esc(e.target?.feedId)+'</td><td class="note">'+esc(e.note)+'</td></tr>').join('')+'</table></section><section><h2 style="margin-top:0">关键词采集效果</h2><table><tr><th>关键词</th><th>状态</th><th>请求</th><th>新增 / 重复</th><th>分析完成 / 可跟进</th></tr>'+jobs.map(j=>'<tr><td>'+esc(j.keyword)+'</td><td>'+esc(j.status)+'</td><td>'+esc(j.requests)+'</td><td>'+esc(j.added)+' / '+esc(j.duplicates)+'</td><td>'+esc(j.analyzed)+' / '+esc(j.valuable)+'</td></tr>').join('')+'</table></section>');}
+let loading=false,reloadPending=false,deviceMarkup='';
+async function load(){
+ if(loading){reloadPending=true;return;}
+ loading=true;
+ try{
+  const r=await hubFetch('/api/dashboard');if(!r.ok)throw Error('加载失败');
+  rows=await r.json();
+  const device=$('#device'),value=device.value;
+  const options='<option value="">全部设备</option>'+rows.map(r=>'<option value="'+esc(r.deviceId)+'">'+esc(r.deviceName)+'</option>').join('');
+  if(options!==deviceMarkup){
+   device.innerHTML=options;
+   deviceMarkup=options;
+   device.value=rows.some(r=>r.deviceId===value)?value:'';
+  }
+  $('#status').textContent=rows.length?'':'尚未接收分机数据（可在 8770 一体化总控台点击「立即同步本机数据」）';render();
+ }catch(e){$('#status').textContent=e.message;}
+ finally{loading=false;if(reloadPending){reloadPending=false;load();}}
+}
+$('#refresh').onclick=load;for(const id of ['from','to','device'])$('#'+id).onchange=render;
+bindHubLogin(load);load();setInterval(()=>{if(!loading)load();},15000);
 </script>
 </body>
 </html>

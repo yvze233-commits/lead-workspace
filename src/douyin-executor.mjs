@@ -1,94 +1,14 @@
 // 抖音本机 Edge 持久化浏览器引擎（零外部依赖，基于 Node 24 原生 WebSocket + CDP）
 // 核心策略：复用本机 Edge + 持久化 Profile 保留真实指纹与登录态；通过 CDP 拦截官方 XHR JSON 响应，无需破解签名。
-import {spawn} from 'node:child_process';
-import {existsSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
-import net from 'node:net';
-import path from 'node:path';
+import {existsSync} from 'node:fs';
 import {randomUUID} from 'node:crypto';
-import {enableProfileSecureDns, shouldBypassLocalProxy, summarizeDiagnosis} from './network-doctor.mjs';
-import {resolveSandboxSpec, ensureLocalProxyBridge, buildSandboxEdgeFlags, applyCdpSandboxEmulation, probeAccountProxy} from './account-sandbox.mjs';
-
-const BROWSER_CANDIDATES = [
- 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
- 'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
- 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
- 'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe'
-];
+import {summarizeDiagnosis} from './network-doctor.mjs';
+import {resolveSandboxSpec} from './account-sandbox.mjs';
+import {createBrowserLifecycle,findBrowser} from './cdp-browser.mjs';
+import {observeCommentPost} from './comment-submission.mjs';
 
 export function findSystemBrowser() {
- const custom = process.env.LEAD_DOUYIN_BROWSER_PATH?.trim();
- if (custom && existsSync(custom)) return custom;
- return BROWSER_CANDIDATES.find(p => existsSync(p)) || null;
-}
-
-function pickFreePort() {
- return new Promise((resolve, reject) => {
-  const srv = net.createServer();
-  srv.once('error', reject);
-  srv.listen({host: '127.0.0.1', port: 0, exclusive: true}, () => {
-   const addr = srv.address();
-   srv.close(() => resolve(addr.port));
-  });
- });
-}
-
-class CDPClient {
- constructor(wsUrl) {
-  this.wsUrl = wsUrl;
-  this.seq = 0;
-  this.pending = new Map();
-  this.listeners = new Map();
-  this.ws = null;
- }
- async connect(timeoutMs = 10000) {
-  await new Promise((resolve, reject) => {
-   const timer = setTimeout(() => reject(Error('连接抖音浏览器调试通道超时')), timeoutMs);
-   const ws = new WebSocket(this.wsUrl);
-   this.ws = ws;
-   ws.addEventListener('open', () => { clearTimeout(timer); resolve(); }, {once: true});
-   ws.addEventListener('error', () => { clearTimeout(timer); reject(Error('无法连接抖音浏览器调试通道')); }, {once: true});
-   ws.addEventListener('message', ev => {
-    let msg;
-    try { msg = JSON.parse(String(ev.data)); } catch { return; }
-    if (msg.id && this.pending.has(msg.id)) {
-     const {resolve: res, reject: rej} = this.pending.get(msg.id);
-     this.pending.delete(msg.id);
-     if (msg.error) rej(Error(msg.error.message || 'CDP 调用失败'));
-     else res(msg.result);
-    } else if (msg.method) {
-     const handlers = this.listeners.get(msg.method);
-     if (handlers) for (const fn of handlers) { try { fn(msg.params); } catch {} }
-    }
-   });
-   ws.addEventListener('close', () => {
-    for (const [, {reject: rej}] of this.pending) rej(Error('抖音浏览器调试通道已断开'));
-    this.pending.clear();
-   });
-  });
- }
- on(method, fn) {
-  if (!this.listeners.has(method)) this.listeners.set(method, new Set());
-  this.listeners.get(method).add(fn);
-  return () => this.listeners.get(method)?.delete(fn);
- }
- send(method, params = {}, timeoutMs = 25000) {
-  if (!this.ws || this.ws.readyState !== 1) return Promise.reject(Error('抖音浏览器未连接'));
-  const id = ++this.seq;
-  return new Promise((resolve, reject) => {
-   const timer = setTimeout(() => {
-    this.pending.delete(id);
-    reject(Error('抖音浏览器指令超时: ' + method));
-   }, timeoutMs);
-   this.pending.set(id, {
-    resolve: v => { clearTimeout(timer); resolve(v); },
-    reject: e => { clearTimeout(timer); reject(e); }
-   });
-   this.ws.send(JSON.stringify({id, method, params}));
-  });
- }
- close() {
-  try { this.ws?.close(); } catch {}
- }
+ return findBrowser(process.env.LEAD_DOUYIN_BROWSER_PATH?.trim());
 }
 
 // 解析标准 JSON 或抖音流式分块（HTTP chunked stream）响应
@@ -108,15 +28,19 @@ export function parseDouyinJsonChunks(rawText) {
 }
 
 // 根据搜索词校验视频相关性，过滤抖音综合搜索混入的热门游戏/娱乐榜单无关视频
+const extraKeywords=key=>String(process.env[key]||'').split(/[,，]/).map(term=>term.trim().toLowerCase()).filter(Boolean);
+const extraKoKeywords=extraKeywords('LEAD_DOUYIN_KO_KEYWORDS');
+const extraJaKeywords=extraKeywords('LEAD_DOUYIN_JA_KEYWORDS');
+const includesTerm=(text,terms)=>terms.some(term=>text.toLowerCase().includes(term));
 export function isDouyinVideoRelevant(item, keyword = '') {
  const kw = String(keyword || '').trim();
  if (!kw) return true;
  const text = `${item?.note_card?.display_title || ''} ${item?.note_card?.desc || ''} ${item?.note_card?.user?.nickname || ''}`;
  if (!text.trim()) return false;
- const isKoKw = /韩语|韩文|四十音|TOPIK|延世|首尔|赴韩|韩国/i.test(kw);
- const isJaKw = /日语|五十音|JLPT|EJU|\bN[1-5]\b|赴日|日本/i.test(kw);
- if (isKoKw) return /韩语|韩文|韩国|四十音|收音|TOPIK|延世|首尔|小语种|外语|语言|留学/i.test(text);
- if (isJaKw) return /日语|日本|五十音|JLPT|EJU|\bN[1-5]\b|假名|小语种|外语|语言|留学/i.test(text);
+ const isKoKw = /韩语|韩文|四十音|TOPIK|延世|首尔|赴韩|韩国/i.test(kw)||includesTerm(kw,extraKoKeywords);
+ const isJaKw = /日语|五十音|JLPT|EJU|\bN[1-5]\b|赴日|日本/i.test(kw)||includesTerm(kw,extraJaKeywords);
+ if (isKoKw) return /韩语|韩文|韩国|四十音|收音|TOPIK|延世|首尔|小语种|外语|语言|留学/i.test(text)||includesTerm(text,extraKoKeywords);
+ if (isJaKw) return /日语|日本|五十音|JLPT|EJU|\bN[1-5]\b|假名|小语种|外语|语言|留学/i.test(text)||includesTerm(text,extraJaKeywords);
  return true;
 }
 
@@ -194,179 +118,13 @@ export function normalizeDouyinCommentsPayload(payload) {
 }
 
 export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch, doctor = null, log = () => {}}) {
- const profileDir = path.join(root, 'data', 'douyin-profile');
- const portFile = path.join(root, 'data', 'douyin-port.json');
- let browserProc = null;
- let debugPort = 0;
- let busy = false;
+ const {withPage,setWindowVisibility,close,closeAll,isPortAlive,readSavedPort,currentPort}=createBrowserLifecycle({root,platform:'douyin',label:'抖音',homepage:'https://www.douyin.com/',defaultPort:9222,findExecutable:findSystemBrowser,fetcher,doctor,log,now,pickAccount:pickFallbackAccount});
 
  const checkState = () => get('douyin-check') || {id: 'douyin-check', connected: false, loggedIn: false, username: '', platformId: '', at: ''};
-
- function readSavedPortMeta(pFile = portFile) {
-  try {
-   const j = JSON.parse(readFileSync(pFile, 'utf8'));
-   return {port: Number(j?.port) || 0, proxyKey: String(j?.proxyKey || '')};
-  } catch { return {port: 0, proxyKey: ''}; }
- }
- function readSavedPort(pFile = portFile) {
-  return readSavedPortMeta(pFile).port;
- }
- function savePort(port, pFile = portFile, proxyKey = undefined) {
-  try {
-   mkdirSync(path.dirname(pFile), {recursive: true});
-   const finalProxyKey = proxyKey !== undefined ? proxyKey : readSavedPortMeta(pFile).proxyKey;
-   writeFileSync(pFile, JSON.stringify({port, proxyKey: finalProxyKey, at: now()}));
-  } catch {}
- }
- async function closeBrowserPort(port) {
-  if (!port) return;
-  try {
-   const r = await fetcher(`http://127.0.0.1:${port}/json/version`, {signal: AbortSignal.timeout(1500)});
-   if (!r.ok) return;
-   const info = await r.json().catch(() => null);
-   if (info?.webSocketDebuggerUrl) {
-    const c = new CDPClient(info.webSocketDebuggerUrl);
-    await c.connect(3000);
-    await c.send('Browser.close').catch(() => {});
-    c.close();
-   }
-  } catch {}
- }
-
- async function isPortAlive(port) {
-  if (!port) return false;
-  try {
-   const r = await fetcher(`http://127.0.0.1:${port}/json/version`, {signal: AbortSignal.timeout(1500)});
-   return r.ok;
-  } catch { return false; }
- }
 
  function pickFallbackAccount(account = null) {
   if (account) return account;
   return all('account').find(a => a.enabled !== false && (a.platform === 'douyin' || String(a.platformId || '').startsWith('dy:'))) || null;
- }
-
- async function ensureBrowser({visible = true, minimized = true, account = null} = {}) {
-  const effAccount = pickFallbackAccount(account);
-  const spec = resolveSandboxSpec(root, 'douyin', effAccount);
-  const isDefaultSlot = spec.slot === 'default' && !spec.account?.proxyUrl;
-  const fixedPort = isDefaultSlot ? Number(process.env.LEAD_DOUYIN_DEBUG_PORT || 9222) : spec.basePort;
-  if (isDefaultSlot && await isPortAlive(fixedPort)) {
-   debugPort = fixedPort;
-   savePort(fixedPort, spec.portFile);
-   return fixedPort;
-  }
-  if (isDefaultSlot && await isPortAlive(debugPort)) return debugPort;
-  const savedMeta = readSavedPortMeta(spec.portFile);
-  const savedPort = savedMeta.port;
-  const expectedProxyKey = spec.account?.proxyUrl ? await ensureLocalProxyBridge(spec.account.proxyUrl).catch(() => '') : 'direct';
-  if (await isPortAlive(savedPort)) {
-   if (savedMeta.proxyKey && savedMeta.proxyKey === expectedProxyKey) {
-    if (isDefaultSlot) debugPort = savedPort;
-    return savedPort;
-   }
-   log('warn', 'douyin', `抖音沙箱 [${spec.slot}] 网络代理已变更（旧：${savedMeta.proxyKey || '旧代理'} → 新：${expectedProxyKey}），正在自动重启沙箱浏览器...`);
-   await closeBrowserPort(savedPort);
-   await new Promise(r => setTimeout(r, 1000));
-  }
-  const exe = findSystemBrowser();
-  if (!exe) throw Error('未在本机找到 Microsoft Edge 或 Chrome 浏览器，无法启动抖音执行器');
-  mkdirSync(spec.profileDir, {recursive: true});
-
-  let localProxyUrl = '';
-  if (spec.account?.proxyUrl) {
-   if (spec.account.strictProxy !== false) {
-    const check = await probeAccountProxy(spec.account).catch(e => ({ok: false, error: e.message}));
-    if (!check.ok) {
-     throw Error(`抖音账号「${spec.account.name || spec.slot}」专属家宽代理不可达（${check.error || '连接失败'}），已触发断连防泄露保护，阻止国内 IP 裸连发评`);
-    }
-   }
-   localProxyUrl = await ensureLocalProxyBridge(spec.account.proxyUrl);
-  }
-
-  const networkArgs = [];
-  if (localProxyUrl) {
-   networkArgs.push(...buildSandboxEdgeFlags({localProxyUrl, windowSize: spec.windowSize}));
-  } else {
-   try {
-    if (await shouldBypassLocalProxy()) networkArgs.push('--no-proxy-server');
-    const report = doctor?.last?.() || null;
-    const dnsBroken = report?.issues?.some(i => ['DNS_POLLUTED', 'ADAPTER_DNS_HIJACKED', 'TUN_ADAPTER_LEFT'].includes(i.code));
-    if ((dnsBroken || process.env.LEAD_SECURE_DNS === '1') && enableProfileSecureDns(spec.profileDir)) log('warn', 'douyin', '检测到 DNS 异常，已为抖音浏览器启用安全 DNS（阿里/腾讯 DoH）');
-   } catch {}
-  }
-  if (networkArgs.length) log('info', 'douyin', `抖音浏览器 [${spec.slot}] 启动参数：` + networkArgs.join(' '));
-  const port = (!isDefaultSlot && fixedPort) ? fixedPort : await pickFreePort();
-  const tryPort = async p => {
-   const args = [
-    `--remote-debugging-port=${p}`,
-    `--user-data-dir=${spec.profileDir}`,
-    '--no-first-run',
-    '--no-default-browser-check',
-    '--disable-blink-features=AutomationControlled',
-    ...networkArgs,
-    ...(visible
-     ? (minimized
-      ? [`--window-size=${spec.windowSize || '1536,864'}`, '--window-position=-3200,-3200', 'https://www.douyin.com/']
-      : ['--new-window', `--window-size=${spec.windowSize || '1536,864'}`, 'https://www.douyin.com/'])
-     : ['--headless=new', 'about:blank'])
-   ];
-   browserProc = spawn(exe, args, {stdio: 'ignore', windowsHide: false, detached: true});
-   browserProc.unref();
-   const deadline = Date.now() + 15000;
-   while (Date.now() < deadline) {
-    if (await isPortAlive(p)) {
-     if (isDefaultSlot) debugPort = p;
-     savePort(p, spec.portFile, localProxyUrl || 'direct');
-     return p;
-    }
-    await new Promise(r => setTimeout(r, 300));
-   }
-   return 0;
-  };
-  let started = await tryPort(port);
-  if (!started) {
-   const fallbackPort = await pickFreePort();
-   started = await tryPort(fallbackPort);
-  }
-  if (!started) throw Error('抖音 Edge 浏览器启动超时，请先双击项目目录的「启动抖音浏览器.cmd」后重试');
-  return started;
- }
-
- async function getPageTarget(port) {
-  const list = await (await fetcher(`http://127.0.0.1:${port}/json/list`, {signal: AbortSignal.timeout(4000)})).json();
-  // 优先复用已打开的标签页，避免调用 /json/new 导致窗口弹出
-  const pages = list.filter(t => t.type === 'page' && t.webSocketDebuggerUrl);
-  const page = pages.find(t => /^https:\/\/www\.douyin\.com\//.test(t.url || '')) || pages.find(t => /^(about:blank|chrome:\/\/newtab|edge:\/\/newtab)/.test(t.url || '')) || pages[0];
-  if (page) return page.webSocketDebuggerUrl;
-  const created = await (await fetcher(`http://127.0.0.1:${port}/json/new?https://www.douyin.com/`, {method: 'PUT', signal: AbortSignal.timeout(4000)})).json();
-  if (!created?.webSocketDebuggerUrl) throw Error('无法打开抖音浏览器标签页');
-  return created.webSocketDebuggerUrl;
- }
-
- async function withPage(fn, {visible = true, waitIdleMs = 25000, minimized = true, account = null} = {}) {
-  const effAccount = pickFallbackAccount(account);
-  const deadline = Date.now() + waitIdleMs;
-  while (busy) {
-   if (Date.now() >= deadline) throw Error('抖音浏览器正在执行其他任务，请稍后重试');
-   await new Promise(r => setTimeout(r, 400));
-  }
-  busy = true;
-  let cdp;
-  try {
-   const port = await ensureBrowser({visible, minimized, account: effAccount});
-   const wsUrl = await getPageTarget(port);
-   cdp = new CDPClient(wsUrl);
-   await cdp.connect();
-   await cdp.send('Page.enable');
-   await cdp.send('Network.enable');
-   await cdp.send('Emulation.setFocusEmulationEnabled', {enabled: true}).catch(() => {});
-   if (effAccount) await applyCdpSandboxEmulation(cdp, effAccount);
-   return await fn(cdp);
-  } finally {
-   cdp?.close();
-   busy = false;
-  }
  }
 
  async function tryOneClickRelogin(cdp) {
@@ -462,33 +220,26 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
    } catch {}
   }
   const uidCookie = cookies.find(c => c.name === 'uid_tt' || c.name === 'uid_tt_ss')?.value || '';
-  const platformId = !loggedIn ? '' : (profile.uid ? profile.uid : uidCookie ? 'dy:' + uidCookie.slice(0, 24) : 'dy:session');
+  const rawPlatformId = !loggedIn ? '' : (profile.uid ? profile.uid : uidCookie ? 'dy:' + uidCookie.slice(0, 24) : 'dy:session');
   const cleanAvatarNick = (info.avatarAlt || '').replace(/的?头像$|\s*avatar$/i, '').trim();
   const username = !loggedIn ? '' : (profile.nickname || cleanAvatarNick || targetAccount?.name || '抖音已登录账号');
-  const saved = put('check', {
-   id: 'douyin-check',
-   connected: true,
-   loggedIn,
-   platformId,
-   username,
-   error: '',
-   at: now()
-  });
-  if (loggedIn && platformId) {
-   let account = (targetAccount?.id && get(targetAccount.id)) || all('account').find(a => a.platformId === platformId) || (profile.uid ? all('account').find(a => a.platform === 'douyin' && String(a.platformId || '').startsWith('dy:')) : null);
+  let platformId = rawPlatformId;
+  if (loggedIn && rawPlatformId) {
+   let account = (targetAccount?.id && get(targetAccount.id)) || all('account').find(a => a.platformId === rawPlatformId) || (profile.uid ? all('account').find(a => a.platform === 'douyin' && String(a.platformId || '').startsWith('dy:')) : null) || (!profile.uid ? all('account').find(a => a.enabled !== false && a.platform === 'douyin' && /^\d+$/.test(String(a.platformId || ''))) : null);
    if (!account) {
     account = put('account', {
      id: randomUUID(),
      platform: 'douyin',
      operator: '本机运营',
      name: username || '抖音账号',
-     platformId,
+     platformId: rawPlatformId,
      status: '已验证登录',
      verifiedAt: now()
     });
    } else {
-    const keepNumericPid = /^\d+$/.test(String(account.platformId || '')) && String(platformId).startsWith('dy:');
-    const nextPid = keepNumericPid ? account.platformId : platformId;
+    const keepNumericPid = /^\d+$/.test(String(account.platformId || '')) && !/^\d+$/.test(String(rawPlatformId || ''));
+    const nextPid = keepNumericPid ? account.platformId : rawPlatformId;
+    platformId = nextPid;
     const shouldUpdateName = Boolean(profile.nickname || cleanAvatarNick) && (!account.name || /^(抖音已登录账号|待扫码账号|抖音账号)$/.test(account.name));
     account = put('account', {
      ...account,
@@ -500,8 +251,17 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
     });
    }
    const wf = get('workflow-config');
-   if (!wf?.accountId) put('config', {id: 'workflow-config', enabled: wf?.enabled ?? true, accountId: account.id, dailyDraftLimit: wf?.dailyDraftLimit ?? 30, commentExperience: wf?.commentExperience || '', minIntervalSeconds: wf?.minIntervalSeconds ?? 0, maxIntervalSeconds: wf?.maxIntervalSeconds ?? 0, activeHoursEnabled: !!wf?.activeHoursEnabled, activeStartHour: wf?.activeStartHour ?? 9, activeEndHour: wf?.activeEndHour ?? 22});
+   if (!wf?.accountId) put('config', {...wf, id: 'workflow-config', enabled: wf?.enabled ?? true, accountId: account.id, dailyDraftLimit: wf?.dailyDraftLimit ?? 30, commentExperience: wf?.commentExperience || '', minIntervalSeconds: wf?.minIntervalSeconds ?? 0, maxIntervalSeconds: wf?.maxIntervalSeconds ?? 0, activeHoursEnabled: !!wf?.activeHoursEnabled, activeStartHour: wf?.activeStartHour ?? 9, activeEndHour: wf?.activeEndHour ?? 22});
   }
+  const saved = put('check', {
+   id: 'douyin-check',
+   connected: true,
+   loggedIn,
+   platformId,
+   username,
+   error: '',
+   at: now()
+  });
   return saved;
  }
 
@@ -630,16 +390,17 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
   const isDefaultSlot = spec.slot === 'default' && !spec.account?.proxyUrl;
   const fixedPort = isDefaultSlot ? Number(process.env.LEAD_DOUYIN_DEBUG_PORT || 9222) : spec.basePort;
   let activePort = 0;
-  if (isDefaultSlot && await isPortAlive(fixedPort)) activePort = fixedPort;
-  else if (isDefaultSlot && await isPortAlive(debugPort)) activePort = debugPort;
+  if (await isPortAlive(fixedPort)) activePort = fixedPort;
+  else if (isDefaultSlot && await isPortAlive(currentPort())) activePort = currentPort();
   else if (await isPortAlive(readSavedPort(spec.portFile))) activePort = readSavedPort(spec.portFile);
   if (!activePort && launch && existsSync(spec.profileDir)) {
    // 自动任务：浏览器被关掉时用同一个持久化配置目录重新拉起（最小化）
    try {
-    activePort = await ensureBrowser({visible: true, minimized: true, account});
-    log('info', 'douyin', `抖音浏览器 [${spec.slot}] 未运行，已自动以最小化方式重新启动`);
-    await new Promise(r => setTimeout(r, 4000));
-    return withPage(cdp => readLoginInfo(cdp, true, account), {visible: true, minimized: true, account});
+    return await withPage(async cdp => {
+     log('info', 'douyin', `抖音浏览器 [${spec.slot}] 未运行，已自动以最小化方式重新启动`);
+     await new Promise(r => setTimeout(r, 4000));
+     return readLoginInfo(cdp, true, effAccount);
+    }, {visible: true, minimized: true, account: effAccount});
    } catch (error) {
     log('error', 'douyin', '自动启动抖音浏览器失败：' + error.message);
    }
@@ -647,8 +408,6 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
   if (!activePort) {
    return put('check', {id: 'douyin-check', connected: false, loggedIn: false, platformId: '', username: '', error: '请点击「打开沙箱窗口扫码」或双击项目目录的「启动抖音浏览器.cmd」打开可见 Edge 窗口后，再点检查登录', at: now()});
   }
-  if (isDefaultSlot) debugPort = activePort;
-  savePort(activePort, spec.portFile);
   return withPage(cdp => readLoginInfo(cdp, false, effAccount), {visible: true, minimized: true, account: effAccount});
  }
 
@@ -749,8 +508,10 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
       }).catch(() => null);
       for (const card of domCards?.result?.value || []) {
        if (!card.id || seenIds.has(card.id)) continue;
+       const item={id:card.id,note_card:{display_title:card.title||'',user:{nickname:''}}};
+       if(card.title&&!isDouyinVideoRelevant(item,keyword))continue;
        seenIds.add(card.id);
-       captured.push({id: card.id, note_card: {display_title: card.title || keyword, user: {nickname: ''}}});
+       captured.push(item);
       }
      }
     } finally {
@@ -882,298 +643,348 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
   }, {visible: true, minimized: true, account});
  }
 
+ async function prepareReplyPage(cdp,awemeId,replyId) {
+  const videoUrl = `https://www.douyin.com/video/${encodeURIComponent(String(awemeId))}`;
+  // 建立干净的页面上下文，清除上一次的回复态和旧版本遗留的 XHR Hook。
+  const navigation = await cdp.send('Page.navigate', {url: videoUrl}, 35000);
+  if (!navigation?.loaderId && !navigation?.errorText) await cdp.send('Page.reload', {}, 35000);
+  await new Promise(r => setTimeout(r, 4500));
+
+  let prep = {found: false};
+  let unloginHits = 0;
+  let reloginTried = false;
+  let navRetried = false;
+  let navigationError = navigation?.errorText || '';
+  let replyClickAttempts = 0;
+  let useScopedReplyHook = false;
+  const startedAt = Date.now();
+  let boxDeadline = startedAt + 20000;
+  const domFallbackAt = startedAt + 6000;
+  while (Date.now() < boxDeadline && !prep.found) {
+   const allowFallback = Boolean(replyId) && Date.now() >= domFallbackAt;
+   const boxPrep = await cdp.send('Runtime.evaluate', {
+    expression: `(() => {
+     try {
+      document.querySelectorAll('video').forEach(v => { v.muted = true; v.pause(); });
+      // 抖音 2026 新版视频页评论区位于内层滚动容器 .route-scroll-container 首屏下方，仅在还在顶部时滚下去触发懒加载
+      document.querySelectorAll('.route-scroll-container, .parent-route-container, div, main').forEach(el => {
+       if (el.scrollHeight > el.clientHeight + 80 && el.clientWidth > 400 && el.scrollTop < 320) {
+        el.scrollTop = 620;
+       }
+      });
+      const unloginEl = document.querySelector('.comment-input-un-login-container');
+      if (unloginEl && unloginEl.getBoundingClientRect().width > 50) {
+       return { found: false, unlogged: true, diag: 'unloginBar=' + (unloginEl.innerText || '').trim().slice(0, 60) };
+      }
+      const isExcluded = n => !n || Boolean(n.closest('.xgplayer, [class*="danmaku"], [class*="Danmaku"], [class*="un-login"], header, [data-e2e*="search"], .semi-modal'));
+      const selectors = [
+       '.comment-input-inner-container .public-DraftEditor-content',
+       '.comment-input-inner-container [contenteditable="true"]',
+       '.comment-input-inner-container [contenteditable]',
+       '.public-DraftEditor-content[contenteditable="true"]',
+       '.public-DraftEditor-content',
+       '[data-e2e="comment-input"] [contenteditable]',
+       '[role="textbox"][contenteditable]',
+       '[contenteditable="true"]',
+       '[contenteditable="plaintext-only"]',
+       '.comment-input-inner-container textarea',
+       '[data-e2e="comment-input"] textarea',
+       'textarea'
+      ];
+      const pageDiag = () => 'title=' + document.title + '|url=' + location.pathname + '|txt='
+       + (document.body?.innerText || '').replace(/\\s+/g, ' ').slice(0, 100);
+      const findGenericBox = () => {
+       for (const s of selectors) {
+        const el = Array.from(document.querySelectorAll(s)).find(n => n.getBoundingClientRect().width > 20 && !isExcluded(n));
+        if (el) return el;
+       }
+       return null;
+      };
+      let box = null;
+      let fallbackHook = false;
+      const cid = ${JSON.stringify(String(replyId))};
+      if (cid) {
+       const item = Array.from(document.querySelectorAll('[data-comment-id], [data-cid]')).find(el =>
+        el.getAttribute('data-comment-id') === cid || el.getAttribute('data-cid') === cid)
+        || document.getElementById('comment-' + cid) || document.getElementById(cid);
+       if (!item) {
+        if (${allowFallback}) {
+         box = findGenericBox();
+         if (box) fallbackHook = true;
+        }
+        if (!box) {
+         const icon = document.querySelector('[data-e2e="feed-comment-icon"]');
+         const scroller = document.querySelector('.route-scroll-container, .parent-route-container') || document.scrollingElement;
+         if (icon && !document.querySelector('[data-e2e="comment-list"], [data-e2e="comment-item"]')) icon.click();
+         if (scroller) scroller.scrollTop += 600;
+         return {found: false, diag: '未找到目标评论|' + pageDiag()};
+        }
+       } else {
+        const itemSelector = '[data-comment-id], [data-cid], [id^="comment-"], [data-e2e="comment-item"]';
+        const belongsToItem = el => {
+         const owner = el.closest(itemSelector);
+         return !owner || owner === item || owner.contains(item);
+        };
+        const editors = Array.from(document.querySelectorAll(selectors.join(',')));
+        if (${replyClickAttempts} > 0) {
+         box = editors.find(el => {
+          if (isExcluded(el) || el.getBoundingClientRect().width <= 20) return false;
+          const placeholder = [el.getAttribute('placeholder'), el.getAttribute('aria-label'),
+           el.getAttribute('data-placeholder'), el.closest('.DraftEditor-root')?.querySelector('.public-DraftEditorPlaceholder-inner')?.textContent].join(' ');
+          return (item.contains(el) && belongsToItem(el)) || /回复|reply/i.test(placeholder);
+         });
+        }
+        if (!box) {
+         const reply = Array.from(item.querySelectorAll('button, [role="button"], [data-e2e*="reply"], span')).find(el => {
+          const rect = el.getBoundingClientRect();
+          return rect.width > 5 && rect.height > 5 && belongsToItem(el)
+           && /^(回复|reply)$/i.test((el.innerText || el.getAttribute('aria-label') || '').trim());
+         });
+         if (reply && ${replyClickAttempts} < 4) {
+          reply.scrollIntoView({block: 'center'});
+          reply.click();
+          const rr = reply.getBoundingClientRect();
+          return {found: false, replyClicked: true, clickReply: Number.isFinite(rr.left) ? {x: Math.round(rr.left + rr.width / 2), y: Math.round(rr.top + rr.height / 2)} : null};
+         }
+         if (${allowFallback}) {
+          box = findGenericBox();
+          if (box) fallbackHook = true;
+         }
+         if (!box) return {found: false, diag: reply ? '未识别到目标评论的回复输入框' : '未找到目标评论的回复按钮'};
+        }
+       }
+      } else {
+       box = findGenericBox();
+      }
+      if (!box && document.activeElement && !isExcluded(document.activeElement)) {
+       const ae = document.activeElement;
+       if ((ae.isContentEditable || ae.tagName === 'TEXTAREA') && ae.getBoundingClientRect().width > 20) box = ae;
+      }
+      if (!box) {
+       const placeholder = Array.from(document.querySelectorAll('.comment-input-inner-container, [data-e2e="comment-input"], [class*="comment-input"]')).find(n => {
+        const cls = String(n.className || '');
+        return n.getBoundingClientRect().width > 80 && !/un-login/i.test(cls) && !isExcluded(n);
+       });
+       if (placeholder) {
+        placeholder.scrollIntoView({block: 'center'});
+        placeholder.click();
+        const r = placeholder.getBoundingClientRect();
+        const innerSample = placeholder.innerHTML.replace(/\s+/g, ' ').slice(0, 180);
+        return {
+         found: false,
+         clickPlaceholder: { x: Math.round(r.left + 60), y: Math.round(r.top + r.height / 2) },
+         diag: 'placeholder=' + String(placeholder.className || '').slice(0, 60) + '|html=' + innerSample
+        };
+       }
+       const icon = document.querySelector('[data-e2e="feed-comment-icon"]');
+       if (icon && icon.getBoundingClientRect().width > 5) icon.click();
+       return { found: false, diag: pageDiag() };
+      }
+      box.scrollIntoView({block: 'center'});
+      box.focus();
+      box.click();
+      if (box.tagName === 'TEXTAREA') box.select();
+      else {
+       const sel = window.getSelection();
+       const range = document.createRange();
+       range.selectNodeContents(box);
+       sel.removeAllRanges();
+       sel.addRange(range);
+      }
+      return {found: document.activeElement === box, fallbackHook};
+     } catch (e) {
+      return { found: false, diag: 'err=' + e.message };
+     }
+    })()`,
+    returnByValue: true
+   }).catch(() => null);
+   prep = boxPrep?.result?.value || {found: false};
+   if (!prep.found && navigationError) prep.diag = navigationError + '|' + (prep.diag || '');
+   if (prep.replyClicked) {
+    replyClickAttempts++;
+    if (replyClickAttempts >= 2 && prep.clickReply && Number.isFinite(prep.clickReply.x)) {
+     await cdp.send('Input.dispatchMouseEvent', {type: 'mousePressed', x: prep.clickReply.x, y: prep.clickReply.y, button: 'left', clickCount: 1}).catch(() => {});
+     await cdp.send('Input.dispatchMouseEvent', {type: 'mouseReleased', x: prep.clickReply.x, y: prep.clickReply.y, button: 'left', clickCount: 1}).catch(() => {});
+    }
+   }
+   if (prep.found && prep.fallbackHook) useScopedReplyHook = true;
+   if (prep.unlogged) {
+    if (!reloginTried) {
+     reloginTried = true;
+     if (await tryOneClickRelogin(cdp)) {
+      replyClickAttempts = 0;
+      boxDeadline = Date.now() + 20000;
+      continue;
+     }
+    }
+    unloginHits++;
+    if (unloginHits >= 2) {
+     put('check', {id: 'douyin-check', connected: true, loggedIn: false, platformId: '', username: '', error: '登录态已过期', at: now()});
+     throw Object.assign(Error('抖音当前沙箱登录态已过期（页面显示需登录后评论），请重新扫码登录'), {code: 'LOGIN_REQUIRED', definitelyUnsent: true});
+    }
+   }
+   if (!prep.found && !navRetried && /ERR_TIMED_OUT|ERR_CONNECTION|ERR_PROXY|无法访问此页面|响应时间太长/i.test(String(prep.diag || ''))) {
+    navRetried = true;
+    const retry = await cdp.send('Page.navigate', {url: videoUrl}, 35000).catch(() => null);
+    navigationError = retry?.errorText || '';
+    replyClickAttempts = 0;
+    await new Promise(r => setTimeout(r, 4500));
+    boxDeadline = Date.now() + 18000;
+    continue;
+   }
+   if (!prep.found && prep.clickPlaceholder) {
+    await cdp.send('Input.dispatchMouseEvent', {type: 'mousePressed', x: prep.clickPlaceholder.x, y: prep.clickPlaceholder.y, button: 'left', clickCount: 1}).catch(() => {});
+    await cdp.send('Input.dispatchMouseEvent', {type: 'mouseReleased', x: prep.clickPlaceholder.x, y: prep.clickPlaceholder.y, button: 'left', clickCount: 1}).catch(() => {});
+   }
+   if (!prep.found) await new Promise(r => setTimeout(r, 900));
+  }
+
+  if (!prep.found) {
+   if (/验证码中间页|滑块|请完成下列验证|Verify to continue/i.test(String(prep.diag || ''))) {
+    throw Object.assign(Error('抖音页面弹出访问滑块验证（IP触发风控）：' + (prep.diag || '')), {definitelyUnsent: true, verificationRequired: true});
+   }
+   if (/ERR_TIMED_OUT|ERR_CONNECTION|ERR_PROXY|无法访问此页面|响应时间太长/i.test(String(prep.diag || ''))) {
+    throw Object.assign(Error('抖音页面加载失败（网络或代理超时，请将 douyin.com 设为代理直连）：' + (prep.diag || '').slice(0, 120)), {definitelyUnsent: true});
+   }
+   throw Object.assign(Error('未找到抖音评论输入框（' + (prep.diag || '视频可能已关闭评论或页面仍在加载') + '）'), {definitelyUnsent: true});
+  }
+  return {useScopedReplyHook};
+ }
+
+ async function installScopedReplyHook(cdp, awemeId, replyId) {
+  await cdp.send('Runtime.evaluate', {
+   expression: `(() => {
+    const targetAweme = ${JSON.stringify(String(awemeId))};
+    const targetReply = ${JSON.stringify(String(replyId))};
+    if (!targetReply || typeof XMLHttpRequest === 'undefined') return false;
+    const origOpen = XMLHttpRequest.prototype.open;
+    const origSend = XMLHttpRequest.prototype.send;
+    let restored = false;
+    const restore = () => {
+     if (restored) return;
+     restored = true;
+     XMLHttpRequest.prototype.open = origOpen;
+     XMLHttpRequest.prototype.send = origSend;
+     try { delete window.__dyScopedRestore; } catch {}
+    };
+    window.__dyScopedRestore = restore;
+    XMLHttpRequest.prototype.open = function(method, url, ...rest) {
+     this.__dyPublishUrl = typeof url === 'string' && url.includes('/aweme/v1/web/comment/publish') ? url : '';
+     return origOpen.call(this, method, url, ...rest);
+    };
+    XMLHttpRequest.prototype.send = function(body) {
+     if (this.__dyPublishUrl) {
+      let nextBody = body;
+      if (typeof body === 'string' && (!targetAweme || body.includes('aweme_id=' + encodeURIComponent(targetAweme)) || body.includes('aweme_id=' + targetAweme))) {
+       const params = new URLSearchParams(body);
+       if (!params.get('reply_id') || params.get('reply_id') === '0') {
+        params.set('reply_id', targetReply);
+        nextBody = params.toString();
+       }
+      }
+      restore();
+      return origSend.call(this, nextBody);
+     }
+     return origSend.call(this, body);
+    };
+    return true;
+   })()`,
+   returnByValue: true
+  }).catch(() => {});
+ }
+
+ async function clearScopedReplyHook(cdp) {
+  await cdp.send('Runtime.evaluate', {
+   expression: `(() => { if (typeof window.__dyScopedRestore === 'function') window.__dyScopedRestore(); })()`,
+   returnByValue: true
+  }).catch(() => {});
+ }
+
+ async function readDouyinReceipt(cdp,post) {
+  const {response, raw, error, requestSent} = await post.wait(7500);
+  const headers = Object.entries(response?.headers || {});
+  if (headers.some(([name, value]) => name.toLowerCase() === 'x-tt-verify-passport-decision' && value)) {
+   await cdp.send('Page.bringToFront').catch(() => {});
+   throw Object.assign(Error('抖音触发评论二次身份验证（账号保护）：请在抖音窗口中手动发一条评论完成验证，完成后点击任务卡片「已完成验证 · 立即重试失败评论」即可继续'), {definitelyUnsent: true, verificationRequired: true});
+  }
+  const status = response?.status;
+  if (!requestSent && !status) {
+   throw Object.assign(Error('抖音未观察到评论提交请求，已安全中止（可自动重试）'), {definitelyUnsent: true});
+  }
+  if (error || !status || status >= 500) {
+   throw Object.assign(Error(`抖音提交响应异常：${error || 'HTTP ' + (status || 0)}（可能已写入平台，需回读核验）`), {uncertain: true});
+  }
+  if (status !== 200) {
+   const definitelyUnsent = status >= 400 && status < 500 && status !== 408 && status !== 429;
+   throw Object.assign(Error(`抖音${definitelyUnsent ? '明确拒绝发布' : '提交响应异常'}：HTTP ${status}`), {definitelyUnsent, uncertain: !definitelyUnsent});
+  }
+  let parsed;
+  try { parsed = JSON.parse(raw); } catch {}
+  if (!parsed || (parsed.status_code === undefined && !parsed.comment?.cid)) {
+   throw Object.assign(Error('抖音提交响应缺少有效回执（需回读核验）'), {uncertain: true});
+  }
+  if (Number(parsed.status_code || 0) !== 0) {
+   throw Object.assign(Error('抖音明确拒绝发布：' + (parsed.status_msg || parsed.status_code)), {definitelyUnsent: true});
+  }
+  return {ok: true, cid: String(parsed.comment?.cid || ''), raw: parsed};
+ }
+
  async function replyComment({awemeId, replyId = '', content, account = null} = {}) {
   if (!awemeId || !content) throw Object.assign(Error('缺少抖音视频 ID 或回复正文'), {definitelyUnsent: true});
   let submitAttempted = false;
   try {
    return await withPage(async cdp => {
-    const videoUrl = `https://www.douyin.com/video/${encodeURIComponent(String(awemeId))}`;
-    const curUrlRes = await cdp.send('Runtime.evaluate', {expression: 'location.href', returnByValue: true}).catch(() => null);
-    const curUrl = String(curUrlRes?.result?.value || '');
-    if (!curUrl.includes(`/video/${awemeId}`)) {
-     await cdp.send('Page.navigate', {url: videoUrl}, 35000);
-     await new Promise(r => setTimeout(r, 4500));
-    }
+    const {useScopedReplyHook} = await prepareReplyPage(cdp,awemeId,replyId);
+    // 使用刚定位的输入框；编辑成功之前的异常仍属于发送前失败。
+    await cdp.send('Input.dispatchKeyEvent', {type: 'keyDown', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8});
+    await cdp.send('Input.dispatchKeyEvent', {type: 'keyUp', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8});
+    await cdp.send('Input.insertText', {text: String(content)});
+    await new Promise(r => setTimeout(r, 750));
 
-   // 监听抖音原生评论发布接口响应
-   const publishResponses = [];
-   const offRecv = cdp.on('Network.responseReceived', params => {
-    const u = params?.response?.url || '';
-    if (u.includes('/aweme/v1/web/comment/publish')) {
-     const headers = params?.response?.headers || {};
-     const verifyHeader = headers['x-tt-verify-passport-decision'] || headers['X-Tt-Verify-Passport-Decision'] || '';
-     publishResponses.push({
-      requestId: params.requestId,
-      status: params.response.status,
-      verifyHeader
-     });
-    }
-   });
-
-   try {
-    let prep = {found: false};
-    let unloginHits = 0;
-    let reloginTried = false;
-    let boxDeadline = Date.now() + 20000;
-    while (Date.now() < boxDeadline && !prep.found) {
-     const boxPrep = await cdp.send('Runtime.evaluate', {
-      expression: `(() => {
-       try {
-        document.querySelectorAll('video').forEach(v => { v.muted = true; v.pause(); });
-        // 抖音 2026 新版视频页评论区位于内层滚动容器 .route-scroll-container 首屏下方，仅在还在顶部时滚下去触发懒加载
-        document.querySelectorAll('.route-scroll-container, .parent-route-container, div, main').forEach(el => {
-         if (el.scrollHeight > el.clientHeight + 80 && el.clientWidth > 400 && el.scrollTop < 320) {
-          el.scrollTop = 620;
-         }
-        });
-        window.__dyTargetReplyId = ${JSON.stringify(String(replyId || ''))};
-        window.__dyTargetAwemeId = ${JSON.stringify(String(awemeId))};
-        if (!window.__dyReplyHookInstalled) {
-         window.__dyReplyHookInstalled = true;
-         const origOpen = XMLHttpRequest.prototype.open;
-         const origSend = XMLHttpRequest.prototype.send;
-         XMLHttpRequest.prototype.open = function(method, url, ...rest) {
-          this.__dyUrl = String(url || '');
-          return origOpen.call(this, method, url, ...rest);
-         };
-         XMLHttpRequest.prototype.send = function(body) {
-          try {
-           if (this.__dyUrl && this.__dyUrl.includes('/aweme/v1/web/comment/publish') && typeof body === 'string') {
-            const params = new URLSearchParams(body);
-            if (window.__dyTargetReplyId && !params.get('reply_id')) {
-             params.set('reply_id', window.__dyTargetReplyId);
-            }
-            if (window.__dyTargetAwemeId) {
-             params.set('aweme_id', window.__dyTargetAwemeId);
-            }
-            body = params.toString();
-           }
-          } catch {}
-          return origSend.call(this, body);
-         };
-        }
-        const unloginEl = document.querySelector('.comment-input-un-login-container');
-        if (unloginEl && unloginEl.getBoundingClientRect().width > 50) {
-         return { found: false, unlogged: true, diag: 'unloginBar=' + (unloginEl.innerText || '').trim().slice(0, 60) };
-        }
-        const isExcluded = n => !n || Boolean(n.closest('.xgplayer, [class*="danmaku"], [class*="Danmaku"], [class*="un-login"], header, [data-e2e*="search"], .semi-modal'));
-        const selectors = [
-         '.comment-input-inner-container .public-DraftEditor-content',
-         '.comment-input-inner-container [contenteditable="true"]',
-         '.comment-input-inner-container [contenteditable]',
-         '.public-DraftEditor-content[contenteditable="true"]',
-         '.public-DraftEditor-content',
-         '[data-e2e="comment-input"] [contenteditable]',
-         '[role="textbox"][contenteditable]',
-         '[contenteditable="true"]',
-         '[contenteditable="plaintext-only"]',
-         '.comment-input-inner-container textarea',
-         '[data-e2e="comment-input"] textarea',
-         'textarea'
-        ];
-        let box = null;
-        for (const s of selectors) {
-         const list = Array.from(document.querySelectorAll(s));
-         const el = list.find(n => n.getBoundingClientRect().width > 20 && !isExcluded(n));
-         if (el) { box = el; break; }
-        }
-        if (!box && document.activeElement && !isExcluded(document.activeElement)) {
-         const ae = document.activeElement;
-         if ((ae.isContentEditable || ae.tagName === 'TEXTAREA') && ae.getBoundingClientRect().width > 20) box = ae;
-        }
-        if (!box) {
-         const placeholder = Array.from(document.querySelectorAll('.comment-input-inner-container, [data-e2e="comment-input"], [class*="comment-input"]')).find(n => {
-          const cls = String(n.className || '');
-          return n.getBoundingClientRect().width > 80 && !/un-login/i.test(cls) && !isExcluded(n);
-         });
-         if (placeholder) {
-          placeholder.scrollIntoView({block: 'center'});
-          placeholder.click();
-          const r = placeholder.getBoundingClientRect();
-          const innerSample = placeholder.innerHTML.replace(/\s+/g, ' ').slice(0, 180);
-          return {
-           found: false,
-           clickPlaceholder: { x: Math.round(r.left + 60), y: Math.round(r.top + r.height / 2) },
-           diag: 'placeholder=' + String(placeholder.className || '').slice(0, 60) + '|html=' + innerSample
-          };
-         }
-         const icon = document.querySelector('[data-e2e="feed-comment-icon"]');
-         if (icon && icon.getBoundingClientRect().width > 5) icon.click();
-         const bodyTxt = (document.body?.innerText || '').replace(/\s+/g, ' ').slice(0, 100);
-         return { found: false, diag: 'title=' + document.title + '|url=' + location.pathname + '|txt=' + bodyTxt };
-        }
-        box.scrollIntoView({block: 'center'});
-        box.focus();
-        box.click();
-        const sel = window.getSelection();
-        const range = document.createRange();
-        range.selectNodeContents(box);
-        sel.removeAllRanges();
-        sel.addRange(range);
-        const rect = box.getBoundingClientRect();
-        return { found: true, x: Math.round(rect.left + Math.min(80, rect.width / 2)), y: Math.round(rect.top + rect.height / 2) };
-       } catch (e) {
-        return { found: false, diag: 'err=' + e.message };
-       }
-      })()`,
-      returnByValue: true
-     }).catch(() => null);
-     prep = boxPrep?.result?.value || {found: false};
-     if (prep.unlogged) {
-      if (!reloginTried) {
-       reloginTried = true;
-       if (await tryOneClickRelogin(cdp)) {
-        boxDeadline = Date.now() + 20000;
-        continue;
-       }
-      }
-      unloginHits++;
-      if (unloginHits >= 2) {
-       put('check', {id: 'douyin-check', connected: true, loggedIn: false, platformId: '', username: '', error: '登录态已过期', at: now()});
-       throw Object.assign(Error('抖音当前沙箱登录态已过期（页面显示需登录后评论），请重新扫码登录'), {code: 'LOGIN_REQUIRED', definitelyUnsent: true});
-      }
-     }
-     if (!prep.found && prep.clickPlaceholder) {
-      await cdp.send('Input.dispatchMouseEvent', {type: 'mousePressed', x: prep.clickPlaceholder.x, y: prep.clickPlaceholder.y, button: 'left', clickCount: 1}).catch(() => {});
-      await cdp.send('Input.dispatchMouseEvent', {type: 'mouseReleased', x: prep.clickPlaceholder.x, y: prep.clickPlaceholder.y, button: 'left', clickCount: 1}).catch(() => {});
-     }
-     if (!prep.found) await new Promise(r => setTimeout(r, 900));
-    }
-
-    if (!prep.found) {
-     if (/验证码中间页|滑块|请完成下列验证|Verify to continue/i.test(String(prep.diag || ''))) {
-      throw Object.assign(Error('抖音页面弹出访问滑块验证（IP触发风控）：' + (prep.diag || '')), {definitelyUnsent: true, verificationRequired: true});
-     }
-     throw Object.assign(Error('未找到抖音评论输入框（' + (prep.diag || '视频可能已关闭评论或页面仍在加载') + '）'), {definitelyUnsent: true});
-    }
-    if (prep.found) {
+    const post = observeCommentPost(cdp, '/aweme/v1/web/comment/publish');
+    if (useScopedReplyHook && replyId) await installScopedReplyHook(cdp, awemeId, replyId);
+    try {
      submitAttempted = true;
-     // 2. 通过真实鼠标点击 + 真实键盘输入写入抖音原生 Draft.js 评论框，触发完整的字节官方前端事件链与 35+ 指纹参数签名
-     if (prep.x > 0 && prep.y > 0) {
-      await cdp.send('Input.dispatchMouseEvent', {type: 'mousePressed', x: prep.x, y: prep.y, button: 'left', clickCount: 1}).catch(() => {});
-      await cdp.send('Input.dispatchMouseEvent', {type: 'mouseReleased', x: prep.x, y: prep.y, button: 'left', clickCount: 1}).catch(() => {});
-      await new Promise(r => setTimeout(r, 250));
-     }
-     await cdp.send('Input.dispatchKeyEvent', {type: 'keyDown', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8}).catch(() => {});
-     await cdp.send('Input.dispatchKeyEvent', {type: 'keyUp', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8}).catch(() => {});
-     await cdp.send('Input.insertText', {text: String(content)});
-     await new Promise(r => setTimeout(r, 750));
-
-     // 3. 优先点击抖音原生评论发送按钮（兼容中英文 UI 及右侧图标按钮），并辅以真实 Enter 键提交
-     await cdp.send('Runtime.evaluate', {
+     const click = await cdp.send('Runtime.evaluate', {
       expression: `(() => {
-       try {
-        const box = Array.from(document.querySelectorAll('.public-DraftEditor-content, [contenteditable="true"], [contenteditable], textarea')).find(n => n.getBoundingClientRect().width > 20 && !n.closest('.xgplayer, header, .semi-modal'));
-        const root = (box && (box.closest('.comment-input-inner-container') || box.closest('[data-e2e="comment-input"]') || box.parentElement?.parentElement?.parentElement)) || document;
-        const btns = Array.from(root.querySelectorAll('span, div, button')).filter(el => {
-         const r = el.getBoundingClientRect();
-         if (r.width < 14 || r.width > 96 || r.height < 14 || r.height > 60) return false;
-         const cls = String(el.className || '');
-         const txt = (el.innerText || '').trim();
-         return txt === '发送' || txt === '发布' || /^(post|send)$/i.test(txt) || /submit|send|enter|right-ct/i.test(cls) || (el.querySelector('svg') && r.left > (box?.getBoundingClientRect().right || 0) - 90);
-        });
-        if (btns.length) btns[btns.length - 1].click();
-       } catch {}
-      })()`
-     }).catch(() => {});
-     await new Promise(r => setTimeout(r, 350));
-     if (!publishResponses.length) {
-      await cdp.send('Input.dispatchKeyEvent', {type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13}).catch(() => {});
-      await cdp.send('Input.dispatchKeyEvent', {type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13}).catch(() => {});
-     }
-
-     const waitUntil = Date.now() + 7500;
-     while (Date.now() < waitUntil && !publishResponses.length) {
-      await new Promise(r => setTimeout(r, 350));
-     }
-    }
-
-    let res = null;
-    if (publishResponses.length) {
-     const last = publishResponses[publishResponses.length - 1];
-     let txt = '';
-     try {
-      const bRes = await cdp.send('Network.getResponseBody', {requestId: last.requestId}, 6000);
-      txt = bRes?.base64Encoded ? Buffer.from(bRes.body, 'base64').toString('utf8') : (bRes?.body || '');
-     } catch {}
-     res = {status: last.status, txt, verifyHeader: last.verifyHeader};
-    } else {
-     // 4. 兜底：若页面 DOM 评论框未渲染，则借用页面内真实请求的完整查询参数串发起 XHR
-     const payload = JSON.stringify({awemeId: String(awemeId), replyId: String(replyId || ''), text: String(content)});
-     const evalRes = await cdp.send('Runtime.evaluate', {
-      expression: `(async () => {
-       const p = ${payload};
-       let query = 'device_platform=webapp&aid=6383&channel=channel_pc_web';
-       try {
-        const entries = performance.getEntriesByType('resource').map(e => e.name).filter(u => u.includes('/aweme/v1/web/') && u.includes('device_platform=webapp'));
-        if (entries.length) {
-         const u = new URL(entries[entries.length - 1]);
-         u.searchParams.delete('a_bogus');
-         u.searchParams.delete('cursor');
-         u.searchParams.delete('count');
-         u.searchParams.delete('item_type');
-         query = u.searchParams.toString() || query;
-        }
-       } catch {}
-       let csrfToken = '';
-       try {
-        const hr = await fetch('/aweme/v1/web/comment/publish', {
-         method: 'HEAD',
-         credentials: 'include',
-         headers: { 'x-secsdk-csrf-request': '1', 'x-secsdk-csrf-version': '1.2.22' }
-        });
-        const rawCsrf = hr.headers.get('x-ware-csrf-token') || '';
-        csrfToken = rawCsrf.split(',')[1] || '';
-       } catch {}
-       const body = new URLSearchParams();
-       body.set('aweme_id', p.awemeId);
-       body.set('text', p.text);
-       body.set('comment_send_celltime', String(3200 + Math.floor(Math.random() * 2800)));
-       body.set('comment_video_follow', 'false');
-       body.set('one_level_comment_rank', '-1');
-       body.set('paste_edit_method', 'non_paste');
-       if (p.replyId) body.set('reply_id', p.replyId);
-       return await new Promise(resolve => {
-        const xhr = new XMLHttpRequest();
-        xhr.open('POST', '/aweme/v1/web/comment/publish?' + query, true);
-        xhr.withCredentials = true;
-        xhr.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded; charset=UTF-8');
-        if (csrfToken) xhr.setRequestHeader('x-secsdk-csrf-token', csrfToken);
-        xhr.onload = () => resolve({
-         status: xhr.status,
-         txt: xhr.responseText || '',
-         verifyHeader: xhr.getResponseHeader('x-tt-verify-passport-decision') || ''
-        });
-        xhr.onerror = () => resolve({ status: 0, txt: '', verifyHeader: '' });
-        xhr.send(body.toString());
+       const box = document.activeElement;
+       if (!box || (!box.isContentEditable && box.tagName !== 'TEXTAREA')) return 'no-editor';
+       const norm = s => String(s || '').replace(/\\s+/g, '');
+       const expected = norm(${JSON.stringify(String(content))});
+       const actual = norm(box.value ?? box.innerText ?? '');
+       const snippet = expected.slice(0, Math.min(12, expected.length));
+       if (!snippet || !actual.includes(snippet)) return 'no-editor';
+       const root = box.closest('.comment-input-inner-container') || box.closest('[data-e2e="comment-input"]') || box.parentElement?.parentElement?.parentElement;
+       const btn = Array.from(root?.querySelectorAll('button, [role="button"], span, div') || []).reverse().find(el => {
+        const r = el.getBoundingClientRect();
+        if (el.disabled || el.getAttribute('aria-disabled') === 'true' || r.width < 14 || r.width > 96 || r.height < 14 || r.height > 60) return false;
+        const txt = (el.innerText || el.getAttribute('aria-label') || '').trim();
+        if (/^(发送|发布|post|send)$/i.test(txt)) return true;
+        return !el.querySelector?.('button, [role="button"]') && /submit|send|comment-submit/i.test(String(el.className || ''));
        });
+       if (!btn) return 'no-button';
+       btn.click();
+       return 'clicked';
       })()`,
-      awaitPromise: true,
       returnByValue: true
-     }, 20000);
-     res = evalRes?.result?.value || {};
-    }
+     });
+     const outcome = click?.result?.value;
+     if (!post.requestSent && outcome === 'no-editor') {
+      throw Object.assign(Error('抖音评论输入框未就绪，已停止提交'), {definitelyUnsent: true});
+     }
+     if (!post.requestSent && outcome === 'clicked') {
+      await new Promise(r => setTimeout(r, 600));
+     }
+     if (!post.requestSent) {
+      await cdp.send('Input.dispatchKeyEvent', {type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13});
+      await cdp.send('Input.dispatchKeyEvent', {type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13});
+     }
 
-    if (res?.verifyHeader) {
-     await cdp.send('Page.bringToFront').catch(() => {});
-     throw Object.assign(Error('抖音触发评论二次身份验证（账号保护）：请在抖音窗口中手动发一条评论完成验证，完成后点击任务卡片「已完成验证 · 立即重试失败评论」即可继续'), {definitelyUnsent: true, verificationRequired: true});
+     return await readDouyinReceipt(cdp,post);
+    } finally {
+     if (useScopedReplyHook) await clearScopedReplyHook(cdp);
+     post.close();
     }
-    let parsed = {};
-    try { parsed = JSON.parse(res?.txt || '{}'); } catch {}
-    if (!res?.status || res.status >= 500 || (res.status === 200 && !res.txt)) {
-     throw Object.assign(Error(`抖音提交响应异常：HTTP ${res?.status || 0}（可能已写入平台，需回读核验）`), {uncertain: true});
-    }
-    if (res.status !== 200) {
-     throw Object.assign(Error(`抖音明确拒绝发布：HTTP ${res.status}`), {definitelyUnsent: res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429});
-    }
-    if (parsed?.status_code && parsed.status_code !== 0) {
-     throw Object.assign(Error('抖音明确拒绝发布：' + (parsed.status_msg || parsed.status_code)), {definitelyUnsent: true});
-    }
-    const cid = String(parsed?.comment?.cid || '');
-    return {ok: true, cid, raw: parsed};
-   } finally {
-    offRecv();
-   }
   }, {visible: true, minimized: true, account});
   } catch (err) {
    if (!submitAttempted && err && typeof err === 'object') err.definitelyUnsent = true;
@@ -1184,7 +995,7 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
  // 读取评论线程用于发布后核验与回复回收：
  //  - commentId 为空：读取视频一级评论（含接口自带的部分回复）
  //  - commentId 不为空：读取该条评论下的全部回复（/comment/list/reply/），parentId 指向该评论
- async function readThread({awemeId, commentId = '', maxPages = 3, account = null} = {}) {
+ async function readThread({awemeId, commentId = '', account = null, preflight = false, maxPages = 3} = {}) {
   return withPage(async cdp => {
    const hostRes = await cdp.send('Runtime.evaluate', {expression: 'location.hostname', returnByValue: true}).catch(() => null);
    if (!/douyin\.com$/i.test(hostRes?.result?.value || '')) {
@@ -1207,15 +1018,36 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
     const endpoint = commentId
      ? `/aweme/v1/web/comment/list/reply/?device_platform=webapp&aid=6383&channel=channel_pc_web&item_id=${encodeURIComponent(awemeId)}&comment_id=${encodeURIComponent(commentId)}&cursor=${cursor}&count=20`
      : `/aweme/v1/web/comment/list/?device_platform=webapp&aid=6383&channel=channel_pc_web&aweme_id=${encodeURIComponent(awemeId)}&cursor=${cursor}&count=20&item_type=0`;
-    const res = await cdp.send('Runtime.evaluate', {
-     expression: `(async () => { const r = await fetch(${JSON.stringify(endpoint)}, {credentials: 'include'}); return await r.text(); })()`,
-     awaitPromise: true, returnByValue: true
-    }, 15000);
-    let parsed = {};
-    try { parsed = JSON.parse(res?.result?.value || '{}'); } catch { throw Error('抖音评论接口返回异常，可能触发风控'); }
-    if (parsed.status_code && parsed.status_code !== 0) throw Error('抖音评论读取失败：' + (parsed.status_msg || parsed.status_code));
+    let parsed;
+    try{
+     const res=await cdp.send('Runtime.evaluate',{
+      expression:`(async()=>{
+       const response=await fetch(${JSON.stringify(endpoint)},{credentials:'include',signal:AbortSignal.timeout(10000)});
+       return {status:response.status,verify:!!response.headers.get('x-tt-verify-passport-decision'),text:await response.text()};
+      })()`,awaitPromise:true,returnByValue:true
+     },15000);
+     const response=res?.result?.value;
+     if(response?.verify||[401,403,429].includes(response?.status))throw Error('抖音评论回读触发风控或需要验证');
+     if(!response||response.status<200||response.status>=300)throw Error('抖音评论回读未收到有效响应');
+     if(!response.text?.trim()){
+      if(preflight)break;
+      throw Error('抖音评论回读未收到有效响应');
+     }
+     parsed=JSON.parse(response.text);
+     if(!parsed||(parsed.status_code!=null&&Number(parsed.status_code)!==0))throw Error('抖音评论读取失败：'+(parsed?.status_msg||parsed?.status_code||'响应无效'));
+     if(!Array.isArray(parsed.comments)){
+      if(parsed.status_code===0&&Number(parsed.total??parsed.comment_count)===0)break;
+      if(preflight){log('warn','douyin','抖音发前回读缺少评论列表，继续执行');break;}
+      throw Error('抖音回读响应缺少评论列表');
+     }
+    }catch(error){
+     if(!page)throw error;
+     log('warn','douyin','抖音后续评论页暂不可读，保留已读取结果：'+error.message);
+     break;
+    }
+    const hasMore = Number(parsed.has_more) > 0;
     for (const c of parsed.comments || []) push(c, commentId || '');
-    if (!parsed.has_more || !(parsed.comments || []).length) break;
+    if (!hasMore || !(parsed.comments || []).length) break;
     cursor = Number(parsed.cursor) || cursor + 20;
     await new Promise(r => setTimeout(r, 500));
    }
@@ -1328,42 +1160,11 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
   }, {visible: true, minimized: true, account});
  }
 
- async function setWindowVisibility({visible = true, account = null} = {}) {
-  return withPage(async cdp => {
-   const winRes = await cdp.send('Browser.getWindowForTarget').catch(() => null);
-   const windowId = winRes?.windowId;
-   if (Number.isInteger(windowId)) {
-    await cdp.send('Browser.setWindowBounds', {windowId, bounds: {windowState: 'normal'}}).catch(() => {});
-    const bounds = visible
-     ? {left: 80, top: 40, width: 1360, height: 860, windowState: 'normal'}
-     : {left: -3200, top: -3200, width: 1536, height: 864, windowState: 'normal'};
-    await cdp.send('Browser.setWindowBounds', {windowId, bounds}).catch(() => {});
-   }
-   if (visible) await cdp.send('Page.bringToFront').catch(() => {});
-   return {ok: true, visible, windowId: windowId ?? null};
-  }, {visible: true, minimized: !visible, account});
- }
-
- async function closeAll() {
-  for (const slot of ['default', 'slot-1', 'slot-2', 'slot-3']) {
-   const sp = resolveSandboxSpec(root, 'douyin', {slot});
-   const p = slot === 'default' ? (readSavedPort(sp.portFile) || Number(process.env.LEAD_DOUYIN_DEBUG_PORT || 9222)) : (readSavedPort(sp.portFile) || sp.basePort);
-   await closeBrowserPort(p);
-  }
-  close();
- }
-
- function close() {
-  try { browserProc?.kill(); } catch {}
-  browserProc = null;
-  debugPort = 0;
- }
-
  return {
   state: () => ({
    douyin: {
     browserFound: !!findSystemBrowser(),
-    running: !!debugPort,
+    running: !!currentPort(),
     lastCheck: checkState()
    }
   }),

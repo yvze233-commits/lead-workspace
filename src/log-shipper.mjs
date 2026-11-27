@@ -3,7 +3,7 @@
 // 2. 日志轮转无缝衔接（Rotation Tail Recovery）：当 *.log 轮转为 *.log.1 时，先读完 *.log.1 未传尾部，再从新文件 0 字节续读
 // 3. 单调递增序号（seq）与完整性校验：记录每条日志唯一序号，核对已采集行数与总部已确认入库行数（0 漏传）
 // 4. 原生 TCP Socket 直连兜底：绕过队友电脑 Clash / 环境变量代理劫持
-import {existsSync, openSync, readSync, closeSync, statSync} from 'node:fs';
+import {existsSync, openSync, readSync, closeSync, statSync, fstatSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import http from 'node:http';
 import https from 'node:https';
@@ -11,6 +11,8 @@ import os from 'node:os';
 import path from 'node:path';
 import {redact} from './logger.mjs';
 import {mergeTeamRoster} from './whitelist.mjs';
+import {validatedReportingUrl} from './reporting-url.mjs';
+import {sanitizeReport} from './report-redaction.mjs';
 
 const CHUNK_BYTES_PER_FILE = 64 * 1024;
 const MAX_BATCHES_PER_FLUSH = 6;
@@ -27,40 +29,40 @@ export function logUrlFrom(ingestUrl) {
  } catch { return ''; }
 }
 
-function fileHeadSignature(file) {
- if (!existsSync(file)) return '';
- const fd = openSync(file, 'r');
- try {
-  const size = statSync(file).size;
-  const len = Math.min(128, size);
-  if (!len) return '';
-  const buf = Buffer.alloc(len);
-  readSync(fd, buf, 0, len, 0);
-  const firstNewline = buf.indexOf(0x0a);
-  const slice = firstNewline > 0 ? buf.subarray(0, firstNewline) : buf;
-  return createHash('sha1').update(slice).digest('hex').slice(0, 16);
- } catch {
-  return '';
- } finally {
-  closeSync(fd);
- }
+function openLog(file) {
+ try{return openSync(file,'r');}catch(error){if(error.code!=='ENOENT')throw error;return null;}
 }
 
-function readChunk(file, start, maxBytes) {
- const fd = openSync(file, 'r');
- try {
-  const size = statSync(file).size;
-  const length = Math.min(maxBytes, Math.max(0, size - start));
-  if (!length) return {text: '', end: start, size};
-  const buffer = Buffer.alloc(length);
-  readSync(fd, buffer, 0, length, start);
-  let text = buffer.toString('utf8');
-  // 只消费完整的行，残行留到下一轮，确保不会把半行 JSON 截断破坏
-  const lastNewline = text.lastIndexOf('\n');
-  if (lastNewline < 0) return length >= maxBytes ? {text, end: start + length, size} : {text: '', end: start, size};
-  text = text.slice(0, lastNewline + 1);
-  return {text, end: start + Buffer.byteLength(text), size};
- } finally { closeSync(fd); }
+function fileHeadSignature(fd) {
+ const buf=Buffer.alloc(128);
+ const count=readSync(fd,buf,0,buf.length,0), firstNewline=buf.subarray(0,count).indexOf(0x0a);
+ if(firstNewline<0&&count<buf.length)return '';
+ return createHash('sha1').update(buf.subarray(0,firstNewline>0?firstNewline:count)).digest('hex').slice(0,16);
+}
+
+function readChunk(fd, start, maxBytes, {snapshot=false, rotated=false}={}) {
+ const size=fstatSync(fd).size;
+ const length=Math.min(maxBytes,Math.max(0,size-start));
+ if(!length)return {text:'',end:start,size};
+ let buffer=Buffer.alloc(length);
+ buffer=buffer.subarray(0,readSync(fd,buffer,0,length,start));
+ let end=buffer.lastIndexOf(0x0a)+1;
+ if(!end&&buffer.length===maxBytes&&!snapshot){
+  const extra=Buffer.alloc(Math.min(1024*1024,Math.max(0,size-start-maxBytes)));
+  const tail=extra.subarray(0,extra.length?readSync(fd,extra,0,extra.length,start+maxBytes):0);
+  const newline=tail.indexOf(0x0a);
+  buffer=Buffer.concat([buffer,newline<0?tail:tail.subarray(0,newline+1)]);
+  if(newline>=0||rotated||tail.length===1024*1024){
+   end=buffer.length;
+   if(newline<0&&start+end<size){
+    const next=Buffer.alloc(1);
+    while(end>0&&readSync(fd,next,0,1,start+end)&&(next[0]&0xc0)===0x80)end--;
+   }
+  }
+ }
+ if(!end&&rotated)end=buffer.length;
+ const first=snapshot&&start>0?buffer.indexOf(0x0a)+1:0;
+ return {text:buffer.subarray(first|| (snapshot&&start>0?end:0),end).toString('utf8'),end:start+end,size};
 }
 
 function toEntries(source, text, {shipAll}) {
@@ -78,9 +80,10 @@ function toEntries(source, text, {shipAll}) {
    entry = {at: safeAt, level, source, msg: line};
   }
   entry.source = entry.source || source;
-  entry.msg = redact(String(entry.msg || '')).slice(0, 4000);
-  if (entry.extra !== undefined) { try { entry.extra = JSON.parse(redact(JSON.stringify(entry.extra))); } catch { delete entry.extra; } }
-  out.push(entry);
+  const safe=sanitizeReport(entry);
+  safe.msg = redact(String(safe.msg || '')).slice(0, 4000);
+  if (safe.extra !== undefined) { try { safe.extra = JSON.parse(redact(JSON.stringify(safe.extra))); } catch { delete safe.extra; } }
+  out.push(safe);
  }
  return out;
 }
@@ -95,31 +98,35 @@ function directSocketPost(targetUrl, token, payloadStr, timeoutMs = 15000) {
   const bodyBuf = Buffer.from(payloadStr, 'utf8');
   const req = lib.request({
    protocol: u.protocol,
-   hostname: u.hostname,
+   hostname: u.hostname.replace(/^\[|\]$/g,''),
    port: u.port || (u.protocol === 'https:' ? 443 : 80),
    path: u.pathname + u.search,
    method: 'POST',
    agent: false,
-   timeout: timeoutMs,
+   signal: AbortSignal.timeout(timeoutMs),
    headers: {
     'Content-Type': 'application/json',
     'Content-Length': bodyBuf.length,
     Authorization: 'Bearer ' + token
    }
   }, res => {
-   let raw = '';
-   res.setEncoding('utf8');
-   res.on('data', chunk => { raw += chunk; });
+   const chunks=[];
+   let size=0;
+   res.on('error',reject);
+   res.on('data', chunk => {
+    size+=chunk.length;
+    if(size>4*1024*1024){req.destroy(Error('日志接收响应过大'));return;}
+    chunks.push(chunk);
+   });
    res.on('end', () => {
     const ok = res.statusCode >= 200 && res.statusCode < 300;
     resolve({
      ok,
      status: res.statusCode || 500,
-     json: async () => { try { return JSON.parse(raw || '{}'); } catch { return {}; } }
+     json: async () => { try { return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); } catch { return {}; } }
     });
    });
   });
-  req.on('timeout', () => { req.destroy(Error('日志直连超时')); });
   req.on('error', reject);
   req.write(bodyBuf);
   req.end();
@@ -180,27 +187,31 @@ export function installLogShipper({root, dataDir = path.join(root, 'data'), get,
   const shipAll = process.env.LEAD_LOG_SHIP_ALL === '1' || !!tailBytes;
 
   for (const f of files) {
-   if (!existsSync(f.file)) continue;
-   const size = statSync(f.file).size;
+   const fd=openLog(f.file);
+   if(fd===null)continue;
+   try {
+   const size=fstatSync(fd).size;
    if (tailBytes) {
     const start = Math.max(0, size - tailBytes);
-    const {text} = readChunk(f.file, start, tailBytes);
+    const {text} = readChunk(fd, start, tailBytes,{snapshot:true});
     entries.push(...toEntries(f.source, text, {shipAll: true}));
     continue;
    }
 
-   const currentHead = fileHeadSignature(f.file);
+   const currentHead = fileHeadSignature(fd);
    const savedOffset = Number(offsets[f.key] || 0);
    const savedHead = heads[f.key] || '';
    const rotatedFile = f.file + '.1';
 
    // 检测日志轮转：文件变小，或首行签名已变化且上次偏移量 > 0
    const rotated = savedOffset > 0 && (savedOffset > size || (savedHead && currentHead && savedHead !== currentHead));
-   if (rotated && existsSync(rotatedFile)) {
-    const rotHead = fileHeadSignature(rotatedFile);
-    const rotSize = statSync(rotatedFile).size;
+   const previousFd=rotated?openLog(rotatedFile):null;
+   if (previousFd!==null) {
+    try {
+    const rotHead = fileHeadSignature(previousFd);
+    const rotSize = fstatSync(previousFd).size;
     if ((!savedHead || rotHead === savedHead) && savedOffset < rotSize) {
-     const {text, end} = readChunk(rotatedFile, savedOffset, CHUNK_BYTES_PER_FILE);
+     const {text, end} = readChunk(previousFd, savedOffset, CHUNK_BYTES_PER_FILE,{rotated:true});
      entries.push(...toEntries(f.source, text, {shipAll}));
      if (end < rotSize) {
       // 轮转旧文件还没读完，先停在旧文件的新位置，下一批继续读完旧文件
@@ -210,14 +221,16 @@ export function installLogShipper({root, dataDir = path.join(root, 'data'), get,
       continue;
      }
     }
+    }finally{closeSync(previousFd);}
    }
 
    const start = rotated ? 0 : savedOffset;
-   const {text, end} = readChunk(f.file, start, CHUNK_BYTES_PER_FILE);
+   const {text, end} = readChunk(fd, start, CHUNK_BYTES_PER_FILE);
    entries.push(...toEntries(f.source, text, {shipAll}));
    nextOffsets[f.key] = end;
    if (currentHead) nextHeads[f.key] = currentHead;
-   if (end < size) hasMore = true;
+   if (end>start&&end<size)hasMore=true;
+   }finally{closeSync(fd);}
   }
 
   return {entries, nextOffsets, nextHeads, hasMore};
@@ -252,8 +265,9 @@ export function installLogShipper({root, dataDir = path.join(root, 'data'), get,
 
  async function post(body) {
   const c = config();
-  const url = c.logUrl || logUrlFrom(c.url);
-  if (!c.enabled || !url || !c.token) throw Error('未配置日志接收地址');
+  const configuredUrl = c.logUrl || logUrlFrom(c.url);
+  if (!c.enabled || !configuredUrl || !c.token) throw Error('未配置日志接收地址');
+  const url = validatedReportingUrl(configuredUrl, {allowInsecureHttp: c.allowInsecureHttp === true}).href;
   try {
    return await postRaw(url, c.token, body);
   } catch (firstErr) {
@@ -362,7 +376,7 @@ export function installLogShipper({root, dataDir = path.join(root, 'data'), get,
   const incRes = await flush({force: true}).catch(e => ({ok: false, error: e.message, sent: 0}));
   const {entries} = collectBatch({}, {}, {tailBytes: 240 * 1024});
   const snapshotLogs = entries.slice(-250);
-  const diagPayload = JSON.parse(redact(JSON.stringify({...extra, recentLogs: snapshotLogs})));
+  const diagPayload = sanitizeReport({...extra,recentLogs:snapshotLogs});
   const result = await post(envelope([], {diagnostics: diagPayload}));
   const pendingBytes = countPendingBytes(state().offsets);
   const incrementalOk = incRes?.ok === true || (!!incRes?.busy && pendingBytes === 0);

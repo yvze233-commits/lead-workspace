@@ -1,6 +1,6 @@
 import {assertCommentStyle,commentProfile,recentComments} from './comment-style.mjs';
 import {assertContactable,evidenceVersion,hasCourseIntent,isCommentReplyTarget} from './contact-policy.mjs';
-import {collisionReason,isTeamAccount} from './whitelist.mjs';
+import {collisionReason,findTeamReplyInSubComments} from './whitelist.mjs';
 import {recordReplies} from './automation.mjs';
 import {randomUUID} from 'node:crypto';
 export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=()=>{},coordinator={reserve:async()=>{},begin:async()=>{},release:async()=>{}},onLead=()=>{},fetcher=fetch,managedConnection=null,independentRead=async()=>null,douyinExec=null,xhsExec=null}){
@@ -17,11 +17,16 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
   if(!hasCourseIntent(lead))throw Error('该留言没有明确的选课意向');
   if(x.commentVersion!==profile.version)throw Error('评论风格或账号亲历已更新，请重新生成评论');
  }
- function checkDraft(x){
+ function checkDraftStyle(x){
   const lead=get(x.leadId),acc=get(x.accountId);
   const profile=commentProfile(get('workflow-config'),x.accountId,acc);
-  if(x.autoPublish)checkAutomaticReply(x,lead,profile);
-  assertCommentStyle(x.content,{automatic:x.autoPublish,experience:profile.experience,persona:profile.persona,leadContent:lead.content,leadContext:lead.context,recent:recentComments(all('execution'),x.accountId,{excludeId:x.id,excludeTaskId:x.taskId})});
+  const enforceAuto=Boolean(x.autoPublish)&&!x.manuallyEdited;
+  if(enforceAuto)checkAutomaticReply(x,lead,profile);
+  assertCommentStyle(x.content,{automatic:enforceAuto,persona:profile.persona,leadContent:lead?.content,leadContext:lead?.context,recent:enforceAuto?recentComments(all('execution'),x.accountId,{excludeId:x.id,excludeTaskId:x.taskId}):[]});
+ }
+ function checkDraft(x){
+  const lead=get(x.leadId);
+  checkDraftStyle(x);
   checkLead(lead);
   if(x.evidenceVersion!==evidenceVersion(lead))throw Error('客户信息或意向已变化，请重新生成评论');
   const hit=collisionReason({all,get},{userId:lead?.userId,name:lead?.name,commentId:x.commentId,excludeTaskId:x.taskId,excludeExecutionId:x.id});
@@ -43,7 +48,7 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
  }finally{maintaining=false;}}
 
  const config=()=>managedConnection||get('executor-config')||{id:'executor-config',baseUrl:'http://127.0.0.1:18060',token:''};
- for(const x of all('execution').filter(x=>x.status==='发送中'))put('execution',{...x,status:x.sendPhase==='preflight'?'待发送':x.sendPhase==='coordinating'?'发送前失败':'结果未知',error:x.sendPhase==='preflight'?'发送前服务重启，恢复待发送':x.sendPhase==='coordinating'?'总部占用确认期间重启，请核对总部记录后处理':'执行期间服务重启，需核对平台结果，不自动重发'});
+ for(const x of all('execution').filter(x=>x.status==='发送中'))put('execution',{...x,status:x.sendPhase==='preflight'?'待发送':x.sendPhase==='coordinating'?'发送前失败':'结果未知',...(x.sendPhase==='coordinating'?{releasePending:true}:{}),error:x.sendPhase==='preflight'?'发送前服务重启，恢复待发送':x.sendPhase==='coordinating'?'总部占用确认期间重启，将自动释放占用':'执行期间服务重启，需核对平台结果，不自动重发'});
  const checkUrl=value=>{const u=new URL(value);if(u.protocol!=='http:'||!['127.0.0.1','localhost'].includes(u.hostname)||u.username||u.password||u.search||u.hash||u.pathname!=='/')throw Error('当前仅支持本机 HTTP 执行服务，如 http://127.0.0.1:18060');return u.origin};
  let xhsSerial=Promise.resolve();
  function withXhsSerial(fn){const run=xhsSerial.then(fn,fn);xhsSerial=run.then(()=>{},()=>{});return run;}
@@ -60,7 +65,7 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
    const detail=typeof d?.details==='string'?d.details:'';
    // These upstream errors are emitted before text entry or submit. Reload the same
    // reply target once; ambiguous transport/submit errors must never be retried.
-   if(!retried&&endpoint==='/api/v1/feeds/comment/reply'&&r.status===500&&/^(无法找到回复按钮|点击回复按钮失败|无法找到回复输入框|回复提交后未在评论区渲染):/.test(detail))return request(endpoint,body,true);
+   if(!retried&&endpoint==='/api/v1/feeds/comment/reply'&&r.status===500&&/^(无法找到回复按钮|点击回复按钮失败|无法找到回复输入框):/.test(detail))return request(endpoint,body,true);
    const clean=value=>String(value||'').replace(/(xsec_token[=\s:]+)[^\s&"}]+/gi,'$1[已隐藏]').split(c.token||'__no_token__').join('[已隐藏]').slice(0,800);
    if(r.status===500&&endpoint.includes('/login/')&&/context deadline exceeded|服务器内部错误/i.test(String(d?.error||'')+' '+detail))throw Error('执行器打开小红书超时（HTTP 500）：请检查系统代理/VPN 是否阻断了 xiaohongshu.com（建议将小红书设为直连或关闭代理后重试）');
    throw Error(['执行服务 HTTP '+r.status,clean(d?.error),clean(detail)].filter(Boolean).join(' · '));
@@ -70,6 +75,8 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
 
 
  const userId=x=>String(x?.user_id||x?.userId||'');
+ const normPid=v=>String(v||'').replace(/^(?:xhs|dy):/i,'').trim();
+ const isPendingPid=v=>/^(?:xhs|dy):pending-/i.test(String(v||''));
  const targetId=c=>String(c.targetComment?.id||c.target_comment?.id||c.targetCommentId||c.target_comment_id||c.parentId||'');
  const matchesTarget=(x,c)=>x.kind==='reply'?targetId(c)===x.commentId:!c.parentId;
  function preflightHold(error,attempt){
@@ -79,16 +86,23 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
   return 0;
  }
  const verificationDelays=[15000,30000];
+ const scheduleVisibilityAudit=at=>{
+  const cfg=get('automation-config');
+  if(cfg&&cfg.visibilityAuditEnabled===false)return {};
+  const delayMs=Math.max(60000,Number(cfg?.visibilityAuditDelayMs)||120000);
+  return {visibilityAuditStartedAt:at,visibilityAuditCount:0,nextVisibilityAuditAt:new Date(Date.parse(at)+delayMs).toISOString()};
+ };
  const replyCache=new Map();
  const replyCacheKey=x=>JSON.stringify([config().baseUrl,config().token,x.accountId,x.feedId,x.xsecToken]);
- async function comments(x){
+ async function comments(x,{preflight=false}={}){
   const account=x.accountId?get(x.accountId):null;
-  if(x.platform==='douyin'){
+  if(platOf(x)==='douyin'){
    if(!douyinExec?.readThread)throw Error('未启用抖音本机 Edge 执行器，无法读取抖音评论');
-   return douyinExec.readThread({awemeId:x.feedId,commentId:x.kind==='reply'?x.commentId:'',account});
+   return douyinExec.readThread({awemeId:x.feedId,commentId:x.kind==='reply'?x.commentId:'',account,preflight});
   }
-  if(xhsExec?.readThread){
-   return xhsExec.readThread({feedId:x.feedId,xsecToken:x.xsecToken,commentId:x.kind==='reply'?x.commentId:'',account});
+  if(xhsExec){
+   if(!xhsExec.readThread)throw Error('小红书 Edge 执行器无法读取评论');
+   return xhsExec.readThread({feedId:x.feedId,xsecToken:x.xsecToken,commentId:x.kind==='reply'?x.commentId:'',account,preflight});
   }
   const result=await request('/api/v1/feeds/detail',{feed_id:x.feedId,xsec_token:x.xsecToken,load_all_comments:false});
   if(result.feed_id&&String(result.feed_id)!==x.feedId)throw Error('核验返回了其他笔记');
@@ -98,6 +112,34 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
   const walk=(items,parent='')=>{for(const c of items){out.push({...c,parentId:parent});walk(c.subComments||c.sub_comments||[],String(c.id||c.comment_id||''));}};
   walk(rows);return out;
  }
+ async function checkBeforeSend(x,platformId){
+  let rows;
+  try{
+   rows=await comments(x,{preflight:true});
+  }catch{
+   // 预读评论失败时降级放行，不阻断正常自动化发送
+   put('execution',{...get(x.id),platformId,beforeIds:[]});
+   return;
+  }
+  if(!Array.isArray(rows)){
+   put('execution',{...get(x.id),platformId,beforeIds:[]});
+   return;
+  }
+  const own=c=>Boolean(platformId)&&normPid(userId(c.userInfo||c.user_info))===normPid(platformId);
+  if(rows.some(c=>c.content===x.content&&own(c)&&matchesTarget(x,c)))
+   throw Error('此账号已发布相同正文，请核对已有评论');
+  if(x.kind==='reply'){
+   const isReplyToTarget=c=>{
+    const explicit=String(c.targetComment?.id||c.target_comment?.id||c.targetCommentId||c.target_comment_id||'');
+    if(explicit)return explicit===x.commentId;
+    return String(c.parentId||'')===x.commentId;
+   };
+   const replies=rows.filter(isReplyToTarget);
+   if(replies.some(own)||findTeamReplyInSubComments({all,get},replies))
+    throw Error('防撞车拦截：团队账号已在该评论下回复过，已阻止重复评论');
+  }
+  put('execution',{...get(x.id),platformId,beforeIds:rows.map(c=>String(c.id||c.comment_id||'')).filter(Boolean)});
+ }
  async function verify(x){
   let readCompleted=false;
   try{
@@ -105,7 +147,7 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
    replyCache.clear();replyCache.set(replyCacheKey(x),{at:Date.parse(now()),rows});
    const hits=rows.filter(c=>{
     const id=String(c.id||c.comment_id||''),stamp=Number(c.createTime||c.create_time||0),ms=stamp<1e12?stamp*1000:stamp;
-    const authorMatch=userId(c.userInfo||c.user_info)===expected||(x.verifiedCommentId&&id===String(x.verifiedCommentId));
+    const authorMatch=x.verifiedCommentId?id===String(x.verifiedCommentId):Boolean(expected)&&normPid(userId(c.userInfo||c.user_info))===normPid(expected);
     return id&&c.content===x.content&&authorMatch&&ms>=Date.parse(x.startedAt)-5000&&ms<=Date.parse(x.finishedAt||now())+60000&&!(x.beforeIds||[]).includes(id)&&matchesTarget(x,c);
    });
    readCompleted=true;
@@ -133,7 +175,7 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
   readingPlatforms.add(plat);
   try{
    let result=await verify(execution);const at=now();
-   if(result.verifiedCommentId&&execution.status==='已核验成功'){try{const independent=await independentRead(result);if(independent){put('verification-evidence',{id:randomUUID(),executionId:result.id,observedAt:now(),scope:'TikHub 独立二级评论接口',...independent});result={...result,independentVisible:independent.visible,independentReadAt:now(),independentReadError:'',independentReadComplete:independent.complete};}}catch(error){result={...result,independentVisible:null,independentReadAt:now(),independentReadError:error.message};}}
+   if(result.verifiedCommentId&&execution.status==='已核验成功'){try{const independent=await independentRead(result);if(independent){put('verification-evidence',{id:randomUUID(),executionId:result.id,observedAt:now(),scope:'TikHub 独立评论接口',...independent});result={...result,independentVisible:independent.visible,independentReadAt:now(),independentReadError:'',independentReadComplete:independent.complete};}}catch(error){result={...result,independentVisible:null,independentReadAt:now(),independentReadError:error.message};}}
    const attempts=Math.min((execution.autoVerifyAttempts||0)+1,verificationDelays.length+1);
    const delay=verificationDelays[attempts-1];
    const verified=result.status==='已核验成功'&&result.lastCommentVisible!==false;
@@ -143,7 +185,7 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
    const saved=put('execution',{
     ...result,
     ...(closed&&!verified?{status:'结果未知'}:{}),
-    autoVerifyAttempts:attempts,...(verified?{lastMonitorAt:at,nextMonitorAt:new Date(Date.parse(now())+(get('automation-config')?.intervalMinutes||10)*60000).toISOString()}:{}),...(verified&&!execution.visibilityAuditStartedAt?{visibilityAuditStartedAt:at,visibilityAuditCount:0,nextVisibilityAuditAt:new Date(Date.parse(at)+120000).toISOString()}:{}),
+    autoVerifyAttempts:attempts,...(verified?{lastMonitorAt:at,nextMonitorAt:new Date(Date.parse(now())+(get('automation-config')?.intervalMinutes||10)*60000).toISOString()}:{}),...(verified&&!execution.visibilityAuditStartedAt?scheduleVisibilityAudit(at):{}),
     nextVerificationAt:!verified&&delay!==undefined?new Date(Date.parse(at)+delay).toISOString():null,
     verificationClosedAt:closed?execution.verificationClosedAt||at:null,
     ...(closed?{verificationOutcome:'未确认成功',verificationReason:result.verificationError}:{}),
@@ -159,11 +201,11 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
    await new Promise(r=>setTimeout(r,500));
   }
  }
- async function searchFeeds({keyword,sort='general',timeFilter='不限',noteType='不限'}={}){
+ async function searchFeeds({keyword,sort='general',timeFilter='不限',noteType='不限',maxNotes,page}={}){
   await waitBrowserIdle(25000,'xhs');
   readingPlatforms.add('xhs');
   try{
-   if(xhsExec?.searchFeeds)return await xhsExec.searchFeeds({keyword,sort,timeFilter,noteType});
+   if(xhsExec?.searchFeeds)return await xhsExec.searchFeeds({keyword,sort,timeFilter,noteType,maxNotes,page});
    const sortMap={general:'综合',time_descending:'最新',comment_descending:'最多评论'};
    const timeMap={'不限':'不限','一天内':'一天内','一周内':'一周内','半年内':'半年内'};
    const typeMap={'不限':'不限','图文':'图文','视频':'视频','普通笔记':'图文','视频笔记':'视频'};
@@ -239,7 +281,7 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
     return put('check',{id:'executor-check',connected:healthy,loggedIn:false,error:healthy?'本机执行器已连接，但小红书网页加载超时（当前网络访问 rednotecdn 图片资源较慢，导致页面 onload 超过 30 秒）':e.message,at:now()});
    }
   }
-  if(url==='/api/executor/replies'){const x=get(b.id);if(x?.status!=='已核验成功')throw Error('仅检查已核验评论的回复');const plat=platOf(x);if(isReading(plat)||isSending(plat))throw Error('浏览器正在执行其他任务');readingPlatforms.add(plat);try{const key=replyCacheKey(x),cached=replyCache.get(key);const rows=cached&&Date.parse(now())-cached.at<30000?cached.rows:await comments(x);if(rows!==cached?.rows){replyCache.clear();replyCache.set(key,{at:Date.parse(now()),rows});}const matched=rows.some(c=>String(c.id||c.comment_id||'')===x.verifiedCommentId);const foldedReply=!matched&&x.kind==='reply'&&Boolean(x.verifiedCommentId)&&plat==='xhs';put('execution',{...get(x.id),lastReadAt:now(),verificationError:'',monitorError:'',lastReadCount:rows.length,lastVisibilityAt:now(),visibilityStatus:matched?'当前账号可见':foldedReply?'楼中楼折叠未展开':'本次读取未匹配',lastCommentVisible:matched?true:foldedReply?(get(x.id)?.lastCommentVisible??true):false});return {added:recordReplies({execution:x,rows,all,get,put,now,onLead})};}finally{readingPlatforms.delete(plat);}}
+  if(url==='/api/executor/replies'){const x=get(b.id);if(x?.status!=='已核验成功')throw Error('仅检查已核验评论的回复');const plat=platOf(x);if(isReading(plat)||isSending(plat))throw Error('浏览器正在执行其他任务');readingPlatforms.add(plat);try{const key=replyCacheKey(x),cached=replyCache.get(key);const rows=cached&&Date.parse(now())-cached.at<30000?cached.rows:await comments(x);if(rows!==cached?.rows){replyCache.clear();replyCache.set(key,{at:Date.parse(now()),rows});}const matched=rows.some(c=>String(c.id||c.comment_id||'')===x.verifiedCommentId);const foldedReply=!matched&&x.kind==='reply'&&Boolean(x.verifiedCommentId)&&(plat==='xhs'||(plat==='douyin'&&rows.length===0));const emptyRead=!matched&&rows.length===0&&Boolean(x.verifiedCommentId);put('execution',{...get(x.id),lastReadAt:now(),verificationError:'',monitorError:'',lastReadCount:rows.length,lastVisibilityAt:now(),visibilityStatus:matched?'当前账号可见':foldedReply?'楼中楼折叠未展开':emptyRead?'接口未返回评论列表':'本次读取未匹配',lastCommentVisible:matched?true:(foldedReply||emptyRead)?(get(x.id)?.lastCommentVisible??true):false});return {added:recordReplies({execution:x,rows,all,get,put,now,onLead})};}finally{readingPlatforms.delete(plat);}}
   if(url==='/api/executor/verify'){const x=get(b.id);if(!x||!['结果未知','执行器报告成功','已核验成功'].includes(x.status))throw Error('该记录不支持核验');const plat=platOf(x);if(isReading(plat)||isSending(plat))throw Error('浏览器正在执行其他任务');return verifyPublication(x);}
   if(url==='/api/executor/qrcode')return xhsExec?.getLoginQrcode?xhsExec.getLoginQrcode():request('/api/v1/login/qrcode');
   if(url==='/api/executor/prepare'){
@@ -270,7 +312,7 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
    return put('execution',{evidenceVersion:version,id:randomUUID(),platform:isDouyin?'douyin':'xhs',taskId:task.id,leadId:lead.id,accountId:task.accountId,feedId,xsecToken,commentId,kind,content,status:'待发送',createdAt:now(),...(automatic?{autoPublish:true,commentVersion:profile.version,campaignId:b.campaignId}:{})});
    }finally{preparing.delete(task.id);}
   }
-  if(url==='/api/executor/edit'){const x=get(b.id),content=String(b.content||'').trim();if(x?.status!=='待发送')throw Error('只能编辑待发送评论');if(!content||content.length>1000)throw Error('评论需为1至1000字');if(b.evidenceVersion){checkLead(get(x.leadId));if(b.evidenceVersion!==evidenceVersion(get(x.leadId)))throw Error('客户信息已变化，请重新生成评论');}return put('execution',{...x,content,...(b.evidenceVersion?{evidenceVersion:b.evidenceVersion}:{})});}
+  if(url==='/api/executor/edit'){const x=get(b.id),content=String(b.content||'').trim();if(x?.status!=='待发送')throw Error('只能编辑待发送评论');if(!content||content.length>1000)throw Error('评论需为1至1000字');if(b.evidenceVersion){checkLead(get(x.leadId));if(b.evidenceVersion!==evidenceVersion(get(x.leadId)))throw Error('客户信息已变化，请重新生成评论');}const updated={...x,content,manuallyEdited:true,...(b.evidenceVersion?{evidenceVersion:b.evidenceVersion}:{})};checkDraftStyle(updated);return put('execution',updated);}
   if(url==='/api/executor/cancel'){const x=get(b.id);if(!x||x.status!=='待发送')throw Error('只能取消待发送任务');put('execution',{...x,status:'已取消',releasePending:true});await release(x);return get(x.id)}
   if(url==='/api/executor/send'){
    const x=get(b.id);if(!x||x.status!=='待发送')throw Error('任务已处理或状态不允许发送');
@@ -283,23 +325,32 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
    if(!isDouyin&&!xhsExec){const seenAt=Date.parse(l?.lastSeenAt||l?.createdAt||'');if(Number.isFinite(seenAt)&&Date.parse(now())-seenAt>12*3600000)throw Error('该小红书笔记的 xsec_token 已超过 12 小时可能失效，请先重新采集刷新后再发送（防止触发小红书风控掉线）');}
    checkDraft(x);assertSend(x);replyCache.clear();const freshToken=get(x.leadId)?.xsecToken;if(freshToken&&get(x.leadId)?.feedId===x.feedId)x.xsecToken=freshToken;put('execution',{...x,status:'发送中',sendPhase:'preflight',startedAt:now()});
    let sent=false,coordinating=false,updated;
-   if(isDouyin){
+   const edge=isDouyin?douyinExec:xhsExec;
+   if(isDouyin||edge?.replyComment){
     try{
-     if(!douyinExec)throw Error('未启用抖音本机 Edge 执行器');
+     if(!edge)throw Error('未启用抖音本机 Edge 执行器');
      const account=get(x.accountId);
      if(!account)throw Object.assign(Error('该待发评论绑定的旧账号已移除，已取消该条记录'),{definitelyUnsent:true});
      if(account.enabled===false)throw Object.assign(Error(`账号「${account.name||account.slot}」已停用，已取消该条待发评论`),{definitelyUnsent:true});
-     const login=await douyinExec.checkLogin({launch:true,account});
-     if(!login?.loggedIn)throw Object.assign(Error('抖音未登录，请到「账号与扫码」页点击「获取抖音登录二维码」扫码登录'),{code:'LOGIN_REQUIRED'});
+     const login=await edge.checkLogin({launch:true,account});
+     const platformName=isDouyin?'抖音':'小红书';
+     const qrLabel=isDouyin?'获取抖音登录二维码':'获取小红书二维码';
+     if(!login?.loggedIn)throw Object.assign(Error(`${platformName}未登录，请到「账号与扫码」页点击「${qrLabel}」扫码登录`),{code:'LOGIN_REQUIRED'});
      const actual=String(login.platformId||'');
-     const normPid=v=>String(v||'').replace(/^(?:xhs|dy):/i,'').trim();
-     const isPendingPid=v=>/^(?:xhs|dy):pending-/i.test(String(v||''));
-     if(account?.platformId&&!isPendingPid(account.platformId)&&actual&&normPid(actual)!==normPid(account.platformId))throw Object.assign(Error('当前抖音登录账号与任务账号不一致，已阻止发送'),{code:'ACCOUNT_MISMATCH'});
-     if(account&&actual&&(isPendingPid(account.platformId)||!account.platformId))put('account',{...account,platformId:actual,status:'已验证登录',verifiedAt:now()});
-     if(isBlocked(get(x.leadId).userId))throw Error('该用户已停止触达');
+     if(!isDouyin&&!actual)throw Error('小红书未返回平台账号 ID，无法安全校验账号');
+     const skipFallbackMismatch=isDouyin&&/^\d+$/.test(normPid(account.platformId))&&Boolean(actual)&&!/^\d+$/.test(normPid(actual));
+     if(account.platformId&&!isPendingPid(account.platformId)&&actual&&!skipFallbackMismatch&&normPid(actual)!==normPid(account.platformId))throw Object.assign(Error(`当前${isDouyin?'抖音':''}登录账号与任务账号不一致，已阻止发送`),{code:'ACCOUNT_MISMATCH'});
+     const resolvedActual=(skipFallbackMismatch?account.platformId:actual)||(isDouyin?account.platformId||'':'');
+     const bindActual=resolvedActual&&(isPendingPid(account.platformId)||!account.platformId);
+     if(!isDouyin||bindActual)put('account',{...account,...(bindActual?{platformId:resolvedActual}:{}),status:'已验证登录',verifiedAt:now()});
+     if(isDouyin){
+      if(isBlocked(get(x.leadId).userId))throw Error('该用户已停止触达');
+      checkDraft(get(x.id));assertSend(get(x.id));
+     }
+     await checkBeforeSend(x,resolvedActual);
+     if(!isDouyin&&isBlocked(get(x.leadId).userId))throw Error('该用户已停止触达');
      checkDraft(get(x.id));assertSend(get(x.id));
-     const before=[];
-     put('execution',{...get(x.id),platform:'douyin',platformId:actual||account?.platformId||'',beforeIds:[]});
+     if(isDouyin&&isBlocked(get(x.leadId).userId))throw Error('该用户已停止触达');
      coordinating=true;put('execution',{...get(x.id),sendPhase:'coordinating'});
      await coordinator.begin(get(x.leadId),x.taskId,x.accountId,{stage:'coordinating'});
      checkDraft(get(x.id));assertSend(get(x.id));
@@ -307,10 +358,12 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
      await coordinator.begin(get(x.leadId),x.taskId,x.accountId);
      put('execution',{...get(x.id),sendPhase:'submitting',submittedAt:now(),nextSendAt:null,error:''});
      sent=true;
-     const result=await douyinExec.replyComment({awemeId:x.feedId,replyId:x.kind==='reply'?x.commentId:'',content:x.content,account});
+     const parentId=x.kind==='reply'?x.commentId:'';
+     const target=isDouyin?{awemeId:x.feedId,replyId:parentId}:{feedId:x.feedId,xsecToken:x.xsecToken,commentId:parentId};
+     const result=await edge.replyComment({...target,content:x.content,account});
      const verifiedAt=result?.cid?now():'';
-     updated=put('execution',{...get(x.id),platform:'douyin',platformId:actual||account?.platformId||'',status:verifiedAt?'已核验成功':'执行器报告成功',sendPhase:'submitted',finishedAt:now(),verifiedAt,verifiedCommentId:result?.cid||'',...(verifiedAt?{verificationOutcome:'已确认成功',verificationReason:'抖音发布接口返回官方评论 ID 回执',lastCommentVisible:true,lastVisibilityAt:verifiedAt,visibilityStatus:'当前账号可见',nextMonitorAt:new Date(Date.parse(now())+(get('automation-config')?.intervalMinutes||10)*60000).toISOString()}:{}),receipt:result});
-     put('event',{id:randomUUID(),taskId:x.taskId,leadId:x.leadId,accountId:x.accountId,action:'抖音评论提交回执',note:x.content,source:'抖音本机 Edge 执行器',at:now()});
+     updated=put('execution',{...get(x.id),platform:plat,platformId:resolvedActual,status:verifiedAt?'已核验成功':'执行器报告成功',sendPhase:'submitted',finishedAt:now(),verifiedAt,verifiedCommentId:result?.cid||'',...(verifiedAt?{verificationOutcome:'已确认成功',verificationReason:`${platformName}发布接口返回官方评论 ID 回执`,...scheduleVisibilityAudit(verifiedAt),visibilityStatus:'平台已返回回执，等待可见性复核',nextMonitorAt:new Date(Date.parse(now())+(get('automation-config')?.intervalMinutes||10)*60000).toISOString()}:{}),receipt:result});
+     put('event',{id:randomUUID(),taskId:x.taskId,leadId:x.leadId,accountId:x.accountId,action:isDouyin?'抖音评论提交回执':'评论提交回执',note:x.content,source:`${platformName}本机 Edge 执行器`,at:now()});
      if(verifiedAt){
       const cid=String(result.cid),evId='verified-comment:'+cid;
       if(!get(evId))put('event',{id:evId,taskId:x.taskId,leadId:x.leadId,accountId:x.accountId,executionId:x.id,commentId:cid,action:'评论成功',note:x.content,source:'平台核验',at:now(),verifiedAt});
@@ -322,61 +375,15 @@ export function installExecutor({all,get,put,now,isBlocked=()=>false,assertSend=
      }
     }catch(e){
      const current=get(x.id),attempt=(current.preflightAttempts||0)+1;
-     const definitelyUnsent=e.definitelyUnsent===true||/未找到抖音评论输入框|抖音明确拒绝发布|抖音触发评论二次身份验证|缺少抖音/.test(e.message||'');
+     const definitelyUnsent=!e.uncertain&&(e.definitelyUnsent===true||(isDouyin?/未找到抖音评论输入框|抖音页面加载失败|抖音明确拒绝发布|抖音触发评论二次身份验证|缺少抖音/:/无法找到目标评论|无法找到小红书评论|触发安全验证|已删除|明确拒绝发布|缺少小红书/).test(e.message||''));
      const submitted=sent&&!definitelyUnsent;
      const delay=automatic&&!submitted&&!coordinating?preflightHold(e,attempt):0;
-     updated=put('execution',{...current,platform:'douyin',status:delay?'待发送':submitted?'结果未知':'发送前失败',finishedAt:now(),error:e.message,preflightAttempts:attempt,nextSendAt:delay?new Date(Date.parse(now())+delay).toISOString():null,releasePending:!submitted&&!delay&&e.code!=='CONTACT_CONFLICT'});
+     updated=put('execution',{...current,platform:plat,status:delay?'待发送':submitted?'结果未知':'发送前失败',finishedAt:now(),error:e.message,preflightAttempts:attempt,nextSendAt:delay?new Date(Date.parse(now())+delay).toISOString():null,releasePending:!submitted&&!delay&&e.code!=='CONTACT_CONFLICT'});
      if(updated.releasePending){await release(updated);updated=get(x.id);}
     }
     return updated.status==='发送前失败'||updated.status==='待发送'||updated.status==='已核验成功'?updated:verifyPublication(updated);
    }
-   if(xhsExec?.replyComment){
-    try{
-     const account=get(x.accountId);
-     if(!account)throw Object.assign(Error('该待发评论绑定的旧账号已移除，已取消该条记录'),{definitelyUnsent:true});
-     if(account.enabled===false)throw Object.assign(Error(`账号「${account.name||account.slot}」已停用，已取消该条待发评论`),{definitelyUnsent:true});
-     const login=await xhsExec.checkLogin({launch:true,account});
-     if(!login?.loggedIn)throw Object.assign(Error('小红书未登录，请到「账号与扫码」页点击「获取小红书二维码」扫码登录'),{code:'LOGIN_REQUIRED'});
-     const actual=String(login.platformId||'');
-     if(!actual)throw Error('小红书未返回平台账号 ID，无法安全校验账号');
-     const normPid=v=>String(v||'').replace(/^(?:xhs|dy):/i,'').trim();
-     const isPendingPid=v=>/^(?:xhs|dy):pending-/i.test(String(v||''));
-     if(account?.platformId&&!isPendingPid(account.platformId)&&normPid(actual)!==normPid(account.platformId))throw Object.assign(Error('当前登录账号与任务账号不一致，已阻止发送'),{code:'ACCOUNT_MISMATCH'});
-     put('account',{...account,...(isPendingPid(account?.platformId)||!account?.platformId?{platformId:actual}:{}),status:'已验证登录',verifiedAt:now()});
-     put('execution',{...get(x.id),platformId:actual,beforeIds:[]});
-     if(isBlocked(get(x.leadId).userId))throw Error('该用户已停止触达');
-     checkDraft(get(x.id));assertSend(get(x.id));
-     coordinating=true;put('execution',{...get(x.id),sendPhase:'coordinating'});
-     await coordinator.begin(get(x.leadId),x.taskId,x.accountId,{stage:'coordinating'});
-     checkDraft(get(x.id));assertSend(get(x.id));
-     if(isBlocked(get(x.leadId).userId))throw Error('该用户已停止触达');
-     await coordinator.begin(get(x.leadId),x.taskId,x.accountId);
-     put('execution',{...get(x.id),sendPhase:'submitting',submittedAt:now(),nextSendAt:null,error:''});
-     sent=true;
-     const result=await xhsExec.replyComment({feedId:x.feedId,xsecToken:x.xsecToken,commentId:x.kind==='reply'?x.commentId:'',content:x.content,account});
-     const verifiedAt=result?.cid?now():'';
-     updated=put('execution',{...get(x.id),platform:'xhs',platformId:actual,status:verifiedAt?'已核验成功':'执行器报告成功',sendPhase:'submitted',finishedAt:now(),verifiedAt,verifiedCommentId:result?.cid||'',...(verifiedAt?{verificationOutcome:'已确认成功',verificationReason:'小红书发布接口返回官方评论 ID 回执',lastCommentVisible:true,lastVisibilityAt:verifiedAt,visibilityStatus:'当前账号可见',nextMonitorAt:new Date(Date.parse(now())+(get('automation-config')?.intervalMinutes||10)*60000).toISOString()}:{}),receipt:result});
-     put('event',{id:randomUUID(),taskId:x.taskId,leadId:x.leadId,accountId:x.accountId,action:'评论提交回执',note:x.content,source:'小红书本机 Edge 执行器',at:now()});
-     if(verifiedAt){
-      const cid=String(result.cid),evId='verified-comment:'+cid;
-      if(!get(evId))put('event',{id:evId,taskId:x.taskId,leadId:x.leadId,accountId:x.accountId,executionId:x.id,commentId:cid,action:'评论成功',note:x.content,source:'平台核验',at:now(),verifiedAt});
-      const lead=get(x.leadId),task=get(x.taskId);
-      if(lead&&!isBlocked(lead.userId)&&!['已拒绝','已成交'].includes(lead.status)){
-       if(!lead.status||lead.status==='待处理')put('lead',{...lead,status:'评论成功'});
-       if(task?.status==='待处理')put('task',{...task,status:'跟进中'});
-      }
-     }
-    }catch(e){
-     const current=get(x.id),attempt=(current.preflightAttempts||0)+1;
-     const definitelyUnsent=e.definitelyUnsent===true||/无法找到目标评论|无法找到小红书评论|触发安全验证|已删除|明确拒绝发布|缺少小红书/.test(e.message||'');
-     const submitted=sent&&!definitelyUnsent;
-     const delay=automatic&&!submitted&&!coordinating?preflightHold(e,attempt):0;
-     updated=put('execution',{...current,platform:'xhs',status:delay?'待发送':submitted?'结果未知':'发送前失败',finishedAt:now(),error:e.message,preflightAttempts:attempt,nextSendAt:delay?new Date(Date.parse(now())+delay).toISOString():null,releasePending:!submitted&&!delay&&e.code!=='CONTACT_CONFLICT'});
-     if(updated.releasePending){await release(updated);updated=get(x.id);}
-    }
-    return updated.status==='发送前失败'||updated.status==='待发送'||updated.status==='已核验成功'?updated:verifyPublication(updated);
-   }
-   try{const login=await request('/api/v1/login/status');if(login?.is_logged_in!==true)throw Object.assign(Error('执行器未登录，请先扫码'),{code:'LOGIN_REQUIRED'});const account=get(x.accountId),actual=userId(login);if(!actual)throw Error('执行器未返回平台账号 ID，无法安全校验账号，请升级执行器');if(actual!==account?.platformId)throw Object.assign(Error('当前登录账号与任务账号不一致，已阻止发送'),{code:'ACCOUNT_MISMATCH'});put('account',{...account,status:'已验证登录',verifiedAt:now()});const before=await comments(x);if(before.some(c=>c.content===x.content&&userId(c.userInfo||c.user_info)===actual&&matchesTarget(x,c)))throw Error('此账号已发布相同正文，请核对已有评论');if(x.kind==='reply'&&before.some(c=>(matchesTarget(x,c)||c.parentId===x.commentId)&&(userId(c.userInfo||c.user_info)===actual||isTeamAccount({all,get},{userId:userId(c.userInfo||c.user_info),name:(c.userInfo||c.user_info)?.nickname||(c.userInfo||c.user_info)?.nick_name||''}))))throw Error('防撞车拦截：团队账号已在该评论下回复过，已阻止重复评论');put('execution',{...get(x.id),platformId:actual,beforeIds:before.map(c=>String(c.id||c.comment_id||''))});if(isBlocked(get(x.leadId).userId))throw Error('该用户已停止触达');checkDraft(get(x.id));assertSend(get(x.id));coordinating=true;put('execution',{...get(x.id),sendPhase:'coordinating'});await coordinator.begin(get(x.leadId),x.taskId,x.accountId,{stage:'coordinating'});checkDraft(get(x.id));assertSend(get(x.id));if(isBlocked(get(x.leadId).userId))throw Error('该用户已停止触达');await coordinator.begin(get(x.leadId),x.taskId,x.accountId);put('execution',{...get(x.id),sendPhase:'submitting',submittedAt:now(),nextSendAt:null,error:''});sent=true;const result=await request(x.kind==='reply'?'/api/v1/feeds/comment/reply':'/api/v1/feeds/comment',{feed_id:x.feedId,xsec_token:x.xsecToken,content:x.content,...(x.kind==='reply'?{comment_id:x.commentId,user_id:l.userId}:{})});updated=put('execution',{...get(x.id),status:'执行器报告成功',sendPhase:'submitted',finishedAt:now(),receipt:result});put('event',{id:randomUUID(),taskId:x.taskId,leadId:x.leadId,accountId:x.accountId,action:'评论提交回执',note:x.content,source:'本机执行器 · 页面校验，未独立确认归属',at:now()});}
+   try{const login=await request('/api/v1/login/status');if(login?.is_logged_in!==true)throw Object.assign(Error('执行器未登录，请先扫码'),{code:'LOGIN_REQUIRED'});const account=get(x.accountId),actual=userId(login);if(!actual)throw Error('执行器未返回平台账号 ID，无法安全校验账号，请升级执行器');if(actual!==account?.platformId)throw Object.assign(Error('当前登录账号与任务账号不一致，已阻止发送'),{code:'ACCOUNT_MISMATCH'});put('account',{...account,status:'已验证登录',verifiedAt:now()});await checkBeforeSend(x,actual);if(isBlocked(get(x.leadId).userId))throw Error('该用户已停止触达');checkDraft(get(x.id));assertSend(get(x.id));coordinating=true;put('execution',{...get(x.id),sendPhase:'coordinating'});await coordinator.begin(get(x.leadId),x.taskId,x.accountId,{stage:'coordinating'});checkDraft(get(x.id));assertSend(get(x.id));if(isBlocked(get(x.leadId).userId))throw Error('该用户已停止触达');await coordinator.begin(get(x.leadId),x.taskId,x.accountId);put('execution',{...get(x.id),sendPhase:'submitting',submittedAt:now(),nextSendAt:null,error:''});sent=true;const result=await request(x.kind==='reply'?'/api/v1/feeds/comment/reply':'/api/v1/feeds/comment',{feed_id:x.feedId,xsec_token:x.xsecToken,content:x.content,...(x.kind==='reply'?{comment_id:x.commentId,user_id:l.userId}:{})});updated=put('execution',{...get(x.id),status:'执行器报告成功',sendPhase:'submitted',finishedAt:now(),receipt:result});put('event',{id:randomUUID(),taskId:x.taskId,leadId:x.leadId,accountId:x.accountId,action:'评论提交回执',note:x.content,source:'本机执行器 · 页面校验，未独立确认归属',at:now()});}
    catch(e){
     const current=get(x.id),attempt=(current.preflightAttempts||0)+1;
     const definitelyUnsent=/无法找到评论|评论区过大/.test(e.message||'');

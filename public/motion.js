@@ -1,12 +1,13 @@
 // 动效引擎：React Bits 风格全家桶（HoloCard · MagicBento · macOS Dock · Magnet · ViewTransitions · 数字滚动）
 // 原则：全部零依赖 60fps GPU 加速，严格尊重 prefers-reduced-motion，数据轮询刷新不打扰。
 const root=document.documentElement;
-const reduced=()=>root.dataset.lite==='1'||matchMedia('(prefers-reduced-motion: reduce)').matches;
+const motionPreference=matchMedia('(prefers-reduced-motion: reduce)');
+const reduced=()=>root.dataset.lite==='1'||motionPreference.matches;
 const EASE_OUT=t=>t===1?1:1-Math.pow(2,-10*t);
 const counts=new Map();
 let lastKey='',enterTimer=0;
 
-function transition(update,type='page'){
+export function transition(update,type='page'){
  if(typeof document.startViewTransition!=='function'||reduced()){update();return;}
  root.dataset.vt=type;
  const t=document.startViewTransition(update);
@@ -40,7 +41,7 @@ function countUp(scope,key,entering){
  });
 }
 
-function afterRender(content,key){
+export function afterRender(content,key){
  const entering=key!==lastKey;lastKey=key;
  content.classList.remove('is-entering');
  if(entering&&!reduced()){
@@ -91,15 +92,14 @@ function setTheme(next){
  try{localStorage.setItem('lead-theme',next);}catch{}
  document.querySelector('meta[name="theme-color"]')?.setAttribute('content',next==='dark'?'#09090b':'#f5f7fb');
 }
-document.addEventListener('click',e=>{
- const m=e.target.closest?.('#motion-toggle');if(!m)return;
+export function toggleLiteMode(){
  const next=root.dataset.lite==='1'?'0':'1';
  if(next==='1')root.dataset.lite='1';else delete root.dataset.lite;
  try{localStorage.setItem('lead-lite-mode',next);}catch{}
- resetHolo(activeHolo);resetMagnet(activeMagnet);resetDock();
- const toastEl=document.getElementById('toast');
- if(toastEl){toastEl.textContent=next==='1'?'已开启轻量静态模式（关闭背景动效，老电脑更省电流畅）':'已恢复全息动效模式';toastEl.style.display='block';toastEl.classList.add('is-showing');setTimeout(()=>toastEl.style.display='none',2600);}
-});
+ resetPointerEffects();
+ syncMikuCanvas();
+ return next==='1';
+}
 document.addEventListener('click',e=>{
  const b=e.target.closest?.('#theme-toggle');if(!b)return;
  const next=root.dataset.theme==='dark'?'light':'dark';
@@ -113,7 +113,7 @@ document.addEventListener('click',e=>{
 });
 
 // —— React Bits 全家桶交互控制器（HoloCard + MagicBento 跨卡感应 + macOS Dock 波浪放大 + Magnet 磁吸）——
-let pendingMove=null,activeHolo=null,activeMagnet=null,lastBentoCards=[];
+let pendingMove=null,moveFrame=0,activeHolo=null,activeMagnet=null,lastBentoCards=[],activeDockItems=[];
 
 function resetHolo(el){
  if(!el)return;
@@ -127,36 +127,50 @@ function resetMagnet(el){
  el.style.setProperty('--mag-y','0px');
 }
 function resetDock(){
- const dock=document.getElementById('sidebar');
- if(!dock)return;
- dock.querySelectorAll('.nav-item,.workspace-create,.theme-toggle,.workspace-brand').forEach(el=>{
+ for(const el of activeDockItems){
   el.style.removeProperty('--dock-scale');
   el.style.removeProperty('--dock-lift');
- });
+ }
+ activeDockItems=[];
 }
 
 document.addEventListener('pointermove',e=>{
- if(pendingMove)return;
+ if(reduced())return;
  pendingMove=e;
- requestAnimationFrame(()=>{
+ if(moveFrame)return;
+ moveFrame=requestAnimationFrame(()=>{
+  moveFrame=0;
   const ev=pendingMove;pendingMove=null;
-  if(reduced())return;
+  if(!ev||reduced())return;
   const cx=ev.clientX,cy=ev.clientY;
+  const spot=ev.target.closest?.('.spot');
+  const holo=ev.target.closest?.('.holo-card');
+  const bento=ev.target.closest?.('.mc-kpi-4,.mc-ops-deck,.mc-hero-ribbon,.split');
+  const dock=innerWidth>=860?ev.target.closest?.('#sidebar'):null;
+  const magnet=ev.target.closest?.('.magnet-btn');
+  const mag=magnet&&!magnet.disabled?magnet:null;
+  const rects=new Map();
+  const measure=el=>{
+   if(!rects.has(el))rects.set(el,el.getBoundingClientRect());
+   return rects.get(el);
+  };
+  const spotRect=spot&&measure(spot),holoRect=holo&&measure(holo),magRect=mag&&measure(mag);
+  const cards=bento?[...bento.querySelectorAll('.spot,.mc-kpi-card,.panel')]:[];
+  const items=dock?[...dock.querySelectorAll('.nav-item,.workspace-create,.theme-toggle,.workspace-brand')]:[];
+  cards.forEach(measure);items.forEach(measure);
 
   // 1. Spotlight 聚光追踪
-  const spot=ev.target.closest?.('.spot');
   if(spot){
-   const r=spot.getBoundingClientRect();
+   const r=spotRect;
    spot.style.setProperty('--mx',`${cx-r.left}px`);
    spot.style.setProperty('--my',`${cy-r.top}px`);
   }
 
   // 2. React Bits HoloCard 全息彩虹折射 + 3D 透视倾斜
-  const holo=ev.target.closest?.('.holo-card');
   if(activeHolo&&activeHolo!==holo){resetHolo(activeHolo);activeHolo=null;}
   if(holo){
    activeHolo=holo;
-   const r=holo.getBoundingClientRect();
+   const r=holoRect;
    const px=Math.max(0,Math.min(1,(cx-r.left)/Math.max(1,r.width)));
    const py=Math.max(0,Math.min(1,(cy-r.top)/Math.max(1,r.height)));
    holo.style.setProperty('--px',`${(px*100).toFixed(1)}%`);
@@ -169,31 +183,22 @@ document.addEventListener('pointermove',e=>{
   }
 
   // 3. React Bits MagicBento 跨卡片全局边框感应光
-  const bento=ev.target.closest?.('.mc-kpi-4,.mc-ops-deck,.mc-hero-ribbon,.split');
-  if(bento){
-   const cards=[...bento.querySelectorAll('.spot,.mc-kpi-card,.panel')];
-   for(const prev of lastBentoCards)if(!cards.includes(prev))prev.style.setProperty('--bop','0');
-   lastBentoCards=cards;
-   for(const c of cards){
-    const r=c.getBoundingClientRect();
-    const dx=Math.max(r.left-cx,0,cx-r.right),dy=Math.max(r.top-cy,0,cy-r.bottom);
-    const dist=Math.hypot(dx,dy);
-    const intensity=Math.max(0,1-dist/240);
-    c.style.setProperty('--bmx',`${(cx-r.left).toFixed(1)}px`);
-    c.style.setProperty('--bmy',`${(cy-r.top).toFixed(1)}px`);
-    c.style.setProperty('--bop',intensity.toFixed(3));
-   }
-  }else if(lastBentoCards.length){
-   for(const prev of lastBentoCards)prev.style.setProperty('--bop','0');
-   lastBentoCards=[];
+  for(const prev of lastBentoCards)if(!cards.includes(prev))prev.style.setProperty('--bop','0');
+  lastBentoCards=cards;
+  for(const c of cards){
+   const r=rects.get(c);
+   const dx=Math.max(r.left-cx,0,cx-r.right),dy=Math.max(r.top-cy,0,cy-r.bottom);
+   const dist=Math.hypot(dx,dy);
+   const intensity=Math.max(0,1-dist/240);
+   c.style.setProperty('--bmx',`${(cx-r.left).toFixed(1)}px`);
+   c.style.setProperty('--bmy',`${(cy-r.top).toFixed(1)}px`);
+   c.style.setProperty('--bop',intensity.toFixed(3));
   }
-
   // 4. React Bits macOS Dock 波浪邻近放大（桌面端底部 Dock）
-  const dock=innerWidth>=860?ev.target.closest?.('#sidebar'):null;
   if(dock){
-   const items=dock.querySelectorAll('.nav-item,.workspace-create,.theme-toggle,.workspace-brand');
+   activeDockItems=items;
    items.forEach(item=>{
-    const r=item.getBoundingClientRect();
+    const r=rects.get(item);
     const dist=Math.abs(cx-(r.left+r.width/2));
     const g=Math.exp(-(dist*dist)/(2*76*76));
     const scale=1+0.15*g;
@@ -201,16 +206,15 @@ document.addEventListener('pointermove',e=>{
     item.style.setProperty('--dock-scale',scale.toFixed(3));
     item.style.setProperty('--dock-lift',`${lift.toFixed(1)}px`);
    });
-  }else{
+  }else if(activeDockItems.length){
    resetDock();
   }
 
   // 5. React Bits Magnet 磁吸按钮
-  const mag=ev.target.closest?.('.magnet-btn');
   if(activeMagnet&&activeMagnet!==mag){resetMagnet(activeMagnet);activeMagnet=null;}
-  if(mag&&!mag.disabled){
+  if(mag){
    activeMagnet=mag;
-   const r=mag.getBoundingClientRect();
+   const r=magRect;
    const mx=((cx-(r.left+r.width/2))/Math.max(1,r.width))*8;
    const my=((cy-(r.top+r.height/2))/Math.max(1,r.height))*6;
    mag.style.setProperty('--mag-x',`${mx.toFixed(1)}px`);
@@ -219,13 +223,16 @@ document.addEventListener('pointermove',e=>{
  });
 },{passive:true});
 
-document.addEventListener('pointerleave',()=>{
+function resetPointerEffects(){
+ if(moveFrame)cancelAnimationFrame(moveFrame);
+ moveFrame=0;pendingMove=null;
  resetHolo(activeHolo);activeHolo=null;
  resetMagnet(activeMagnet);activeMagnet=null;
  for(const c of lastBentoCards)c.style.setProperty('--bop','0');
  lastBentoCards=[];
- resetDock();
-},true);
+ if(activeDockItems.length)resetDock();
+}
+root.addEventListener('pointerleave',resetPointerEffects);
 
 // —— 点击光波（MagicBento Click Wave + 主按钮涟漪）——
 document.addEventListener('pointerdown',e=>{
@@ -243,8 +250,8 @@ setupDrawer();
 // —— React Bits Letter Glitch 背景引擎（初音未来轮廓 · 局部脏区增量重绘版，CPU 消耗降低 1600 倍）——
 function setupMikuCanvas(){
  const canvas=document.getElementById('miku-canvas');
- if(!canvas||typeof canvas.getContext!=='function'||reduced())return;
- const ctx=canvas.getContext('2d');
+ const ctx=canvas?.getContext('2d');
+ if(!ctx)return ()=>{};
  const chars='MIKU01ミクアイウエオカキクケコ♪#<>/[]*+=';
  const charW=14,charH=18,fontSize=13;
  const mikuFill=['57,197,187','56,189,248','45,212,191'];
@@ -253,12 +260,12 @@ function setupMikuCanvas(){
  const bgColorsLight=['152,184,188','164,178,200','184,172,196'];
 
  let w=0,h=0,cols=0,rows=0,cells=[],timer=0,lastTheme='';
- let maskImg=null,maskReady=false;
+ let maskImg=null;
  const off=document.createElement('canvas');
  const offCtx=off.getContext('2d',{willReadFrequently:true});
 
  function sampleMask(){
-  if(!cols||!rows||!maskReady||!maskImg)return;
+  if(!cols||!rows||!maskImg||!offCtx)return;
   off.width=cols;off.height=rows;
   offCtx.clearRect(0,0,cols,rows);
   // 按 cover 居中完整铺入高对比初音双马尾剪影，让左右超长双马尾延伸至屏幕两侧
@@ -328,16 +335,15 @@ function setupMikuCanvas(){
  }
 
  const img=new Image();
- img.onload=()=>{maskImg=img;maskReady=true;sampleMask();fullPaint();};
- img.src='/miku-silhouette.png';
+ img.onload=()=>{maskImg=img;if(timer){sampleMask();fullPaint();}};
+ img.src='/miku-silhouette.webp';
 
- initGrid();
  let resizeTimer=0;
- window.addEventListener('resize',()=>{clearTimeout(resizeTimer);resizeTimer=setTimeout(initGrid,180);},{passive:true});
+ window.addEventListener('resize',()=>{if(timer){clearTimeout(resizeTimer);resizeTimer=setTimeout(initGrid,180);}},{passive:true});
 
  // 仅每 120ms 局部增量更新 ~32 个跳变字符，彻底告别 60fps 全屏重绘卡顿
- timer=setInterval(()=>{
-  if(document.hidden||reduced()||!cells.length)return;
+ function updateCells(){
+  if(!cells.length)return;
   const themeNow=root.dataset.theme||'light';
   if(themeNow!==lastTheme){fullPaint();return;}
   const dark=themeNow==='dark';
@@ -350,7 +356,20 @@ function setupMikuCanvas(){
    cells[idx].rgb=pickRgb(cells[idx],dark);
    drawCell(idx,dark);
   }
- },120);
+ }
+
+ return enabled=>{
+  if(enabled&&!timer){initGrid();timer=setInterval(updateCells,120);}
+  else if(!enabled&&timer){clearInterval(timer);clearTimeout(resizeTimer);timer=0;}
+ };
 }
-setupMikuCanvas();
-globalThis.motion={transition,afterRender,setTheme};
+
+let setCanvasRunning;
+function syncMikuCanvas(){
+ const enabled=!reduced()&&!document.hidden;
+ if(enabled&&!setCanvasRunning)setCanvasRunning=setupMikuCanvas();
+ setCanvasRunning?.(enabled);
+}
+document.addEventListener('visibilitychange',syncMikuCanvas);
+motionPreference.addEventListener('change',()=>{resetPointerEffects();syncMikuCanvas();});
+syncMikuCanvas();

@@ -6,6 +6,9 @@ import crypto from 'node:crypto';
 import {Duplex} from 'node:stream';
 import path from 'node:path';
 import {mkdirSync} from 'node:fs';
+import {equalSecret} from './http-guard.mjs';
+import {isLocalOrLan} from './reporting-url.mjs';
+import {assertSafeProxyTarget, parseTunnelTarget, resolvePublicProxyTarget} from './proxy-target.mjs';
 
 export const SANDBOX_SLOTS = [
  {id: 'default', label: '主槽位（默认环境）', windowSize: '1440,900', offset: 0},
@@ -118,54 +121,74 @@ export function parseProxyUrl(rawUrl) {
  if (!['http', 'https', 'socks5', 'socks5h', 'socks', 'trojan'].includes(proto)) {
   throw Error(`不支持的代理协议 ${proto}，仅支持 http / socks5 / trojan`);
  }
- const port = Number(u.port || (proto === 'trojan' ? 443 : proto.startsWith('socks') ? 1080 : 8080));
+ const explicitPort = /:(\d+)$/.exec(withProto.split('://')[1].split(/[/?#]/)[0])?.[1];
+ const port = Number(u.port || explicitPort || (['trojan','https'].includes(proto) ? 443 : proto.startsWith('socks') ? 1080 : 8080));
+ const host = u.hostname.replace(/^\[|\]$/g, '');
  if (!u.hostname || !Number.isInteger(port) || port < 1 || port > 65535) {
   throw Error('代理主机或端口无效');
  }
  if (proto === 'trojan') {
   return {
    protocol: 'trojan',
-   host: u.hostname,
+   host,
    port,
    username: '',
    password: decodeURIComponent(u.username || ''),
-   sni: u.searchParams.get('sni') || u.searchParams.get('peer') || u.hostname,
+   sni: u.searchParams.get('sni') || u.searchParams.get('peer') || host,
+   allowInsecure: !['0','false'].includes(String(u.searchParams.get('allowInsecure') ?? '').toLowerCase()) && !['1','true'].includes(String(u.searchParams.get('verifyTls') ?? '').toLowerCase()),
    network: (u.searchParams.get('type') || u.searchParams.get('network') || 'tcp').toLowerCase(),
    wsPath: u.searchParams.get('path') || '/',
    wsHost: u.searchParams.get('host') || u.searchParams.get('sni') || u.hostname
   };
  }
  return {
-  protocol: proto.startsWith('socks') ? 'socks5' : 'http',
-  host: u.hostname,
+  protocol: proto.startsWith('socks') ? 'socks5' : proto,
+  host,
   port,
   username: decodeURIComponent(u.username || ''),
   password: decodeURIComponent(u.password || '')
  };
 }
 
+function encodeProxyAddress(host) {
+ const family = net.isIP(host);
+ if (family === 4) return Buffer.from([1, ...host.split('.').map(Number)]);
+ if (family === 6) {
+  const [left, right] = new URL(`http://[${host}]`).hostname.slice(1,-1).split('::');
+  const prefix = left ? left.split(':') : [], suffix = right ? right.split(':') : [];
+  const words = right === undefined ? prefix : [...prefix, ...Array(8-prefix.length-suffix.length).fill('0'), ...suffix];
+  const address = Buffer.alloc(17);
+  address[0] = 4;
+  words.forEach((word, index) => address.writeUInt16BE(parseInt(word,16), 1+index*2));
+  return address;
+ }
+ const address = Buffer.from(host,'utf8');
+ return Buffer.concat([Buffer.from([3,address.length]),address]);
+}
+
 function connectViaTrojanProxy(proxy, targetHost, targetPort, timeoutMs = 12000) {
  return new Promise((resolve, reject) => {
   let settled = false;
+  const sni = proxy.sni || proxy.host;
+  const sock = tls.connect({host: proxy.host, port: proxy.port, servername: net.isIP(sni) ? undefined : sni, rejectUnauthorized: proxy.allowInsecure !== true});
   const fail = err => {
    if (settled) return;
    settled = true;
+   clearTimeout(timer);
+   sock.destroy();
    reject(err instanceof Error ? err : Error(String(err)));
   };
   const timer = setTimeout(() => fail(Error(`Trojan 代理连接超时（${proxy.host}:${proxy.port}）`)), timeoutMs);
-  const sni = proxy.sni || proxy.host;
-  const sock = tls.connect({host: proxy.host, port: proxy.port, servername: sni, rejectUnauthorized: false});
   sock.once('error', err => { clearTimeout(timer); fail(Error(`Trojan 代理连接失败：${err.message}`)); });
 
   const buildTrojanHeader = () => {
    const hash = crypto.createHash('sha224').update(proxy.password || '').digest('hex');
-   const hostBuf = Buffer.from(targetHost, 'utf8');
    const portBuf = Buffer.alloc(2);
    portBuf.writeUInt16BE(Number(targetPort), 0);
    return Buffer.concat([
     Buffer.from(hash + '\r\n', 'utf8'),
-    Buffer.from([0x01, 0x03, hostBuf.length]),
-    hostBuf,
+    Buffer.from([0x01]),
+    encodeProxyAddress(targetHost),
     portBuf,
     Buffer.from('\r\n', 'utf8')
    ]);
@@ -236,6 +259,7 @@ function connectViaTrojanProxy(proxy, targetHost, targetPort, timeoutMs = 12000)
     let offset = 2;
     if (len === 126) { if (buf.length < 4) return; len = buf.readUInt16BE(2); offset = 4; }
     else if (len === 127) { if (buf.length < 10) return; len = Number(buf.readBigUInt64BE(2)); offset = 10; }
+    if(len>16*1024*1024){duplex.destroy();return;}
     const maskLen = masked ? 4 : 0;
     if (buf.length < offset + maskLen + len) return;
     let payload = buf.subarray(offset + maskLen, offset + maskLen + len);
@@ -255,7 +279,11 @@ function connectViaTrojanProxy(proxy, targetHost, targetPort, timeoutMs = 12000)
    buf = Buffer.concat([buf, chunk]);
    if (!upgraded) {
     const idx = buf.indexOf('\r\n\r\n');
-    if (idx === -1) return;
+    if (idx === -1) {
+     if (buf.length > 8192) fail(Error('Trojan WebSocket 握手响应过大'));
+     return;
+    }
+    if(idx>8192)return fail(Error('Trojan WebSocket 握手响应过大'));
     const head = buf.subarray(0, idx).toString('utf8');
     if (!/^HTTP\/1\.1 101/i.test(head)) {
      clearTimeout(timer);
@@ -271,15 +299,20 @@ function connectViaTrojanProxy(proxy, targetHost, targetPort, timeoutMs = 12000)
    }
    pumpWsFrames();
   });
-  sock.on('close', () => duplex.push(null));
+  sock.on('close', () => {
+   if(!upgraded)fail(Error('Trojan WebSocket 握手未完成'));
+   duplex.push(null);
+  });
  });
 }
 
 // 通过上游 HTTP、SOCKS5 或 Trojan 代理建立到 targetHost:targetPort 的 TCP 隧道
 export function connectViaUpstreamProxy(proxy, targetHost, targetPort, timeoutMs = 10000) {
+ if (!Number.isInteger(targetPort)||targetPort<1||targetPort>65535||!/^[a-z0-9._:-]{1,253}$/i.test(targetHost)) return Promise.reject(Error('代理目标地址或端口无效'));
  if (proxy.protocol === 'trojan') return connectViaTrojanProxy(proxy, targetHost, targetPort, timeoutMs);
  return new Promise((resolve, reject) => {
-  const sock = net.connect({host: proxy.host, port: proxy.port});
+  const tlsEnabled = proxy.protocol === 'https';
+  const sock = tlsEnabled ? tls.connect({host: proxy.host, port: proxy.port, servername: net.isIP(proxy.host)?undefined:proxy.host}) : net.connect({host: proxy.host, port: proxy.port});
   let settled = false;
   const fail = err => {
    if (settled) return;
@@ -293,12 +326,13 @@ export function connectViaUpstreamProxy(proxy, targetHost, targetPort, timeoutMs
    fail(Error(`代理服务器连接失败（${proxy.host}:${proxy.port}）：${err.message}`));
   });
 
-  if (proxy.protocol === 'http') {
-   sock.once('connect', () => {
+  if (proxy.protocol === 'http' || tlsEnabled) {
+   sock.once(tlsEnabled?'secureConnect':'connect', () => {
     const authHeader = proxy.username || proxy.password
      ? `Proxy-Authorization: Basic ${Buffer.from(`${proxy.username}:${proxy.password}`).toString('base64')}\r\n`
      : '';
-    const req = `CONNECT ${targetHost}:${targetPort} HTTP/1.1\r\nHost: ${targetHost}:${targetPort}\r\n${authHeader}Proxy-Connection: Keep-Alive\r\n\r\n`;
+    const authority = `${net.isIPv6(targetHost)?`[${targetHost}]`:targetHost}:${targetPort}`;
+    const req = `CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n${authHeader}Proxy-Connection: Keep-Alive\r\n\r\n`;
     sock.write(req);
     let buf = Buffer.alloc(0);
     const onData = chunk => {
@@ -334,12 +368,11 @@ export function connectViaUpstreamProxy(proxy, targetHost, targetPort, timeoutMs
 
    const sendConnectReq = () => {
     stage = 'connect';
-    const hostBuf = Buffer.from(targetHost, 'utf8');
     const portBuf = Buffer.alloc(2);
     portBuf.writeUInt16BE(Number(targetPort), 0);
     const req = Buffer.concat([
-     Buffer.from([0x05, 0x01, 0x00, 0x03, hostBuf.length]),
-     hostBuf,
+     Buffer.from([0x05, 0x01, 0x00]),
+     encodeProxyAddress(targetHost),
      portBuf
     ]);
     sock.write(req);
@@ -396,148 +429,174 @@ export function connectViaUpstreamProxy(proxy, targetHost, targetPort, timeoutMs
 
 const bridges = new Map();
 
-export async function startProxyRelayServer({upstreamUrl, listenHost = '0.0.0.0', listenPort = 19443} = {}) {
+export async function startProxyRelayServer({
+ upstreamUrl, listenHost = '127.0.0.1', listenPort = 19443, proxyToken = '', allowLanNoAuth = false, directForHost = () => false
+} = {}) {
  const proxy = parseProxyUrl(upstreamUrl);
  if (!proxy) throw Error('缺少有效的上游家宽代理地址');
- const port = Number(listenPort || 0);
+ if (!['127.0.0.1', '::1'].includes(listenHost) && !proxyToken && !allowLanNoAuth) throw Error('开放局域网代理中转必须设置代理认证凭证');
+ const port = Number(listenPort);
  if (!Number.isInteger(port) || port < 0 || port > 65535) throw Error('中转端口无效');
+ const challenge = 'Basic realm="Proxy Relay"';
+ const expectedAuth = proxyToken ? 'Basic ' + Buffer.from('relay:' + proxyToken).toString('base64') : '';
+ const authorized = req => {
+  if (expectedAuth) return equalSecret(req.headers['proxy-authorization'], expectedAuth);
+  if (!allowLanNoAuth) return true;
+  const remote = String(req.socket?.remoteAddress || '').replace(/^::ffff:/, '');
+  return isLocalOrLan(remote);
+ };
 
- const server = http.createServer((req, res) => {
-  let targetUrl;
-  try {
-   targetUrl = new URL(req.url);
-  } catch {
+ async function open(host, targetPort, tunnel = false) {
+  let safeHost;
+  try {safeHost = assertSafeProxyTarget(host);}
+  catch {throw Object.assign(Error('代理仅允许公网目标'), {statusCode: 403});}
+  // 走上游代理时直接透传域名（由远端代理解析 DNS），避免本机 Clash/Mihomo Fake-IP 或 DNS 污染导致全部代理失效
+  if (!tunnel || !directForHost(safeHost)) return connectViaUpstreamProxy(proxy, safeHost, targetPort);
+  let address = '';
+  try {address = await resolvePublicProxyTarget(safeHost);}
+  catch {
+   // 静态 CDN 域名已通过 assertSafeProxyTarget 公网域名校验；本机 Clash/Mihomo TUN 返回 198.18.x.x Fake-IP 时仍直连该域名，避免白烧家宽代理流量
+   if (net.isIP(safeHost)) return connectViaUpstreamProxy(proxy, safeHost, targetPort);
+   address = safeHost;
+  }
+  return new Promise((resolve, reject) => {
+   const socket = net.connect({host: address, port: targetPort});
+   const timer = setTimeout(() => socket.destroy(Error('CDN timeout')), 10000);
+   socket.once('connect', () => {clearTimeout(timer); resolve(socket);});
+   socket.once('error', error => {clearTimeout(timer); reject(error);});
+  });
+ }
+
+ const server = http.createServer(async (req, res) => {
+  if (!authorized(req)) {res.writeHead(407, {'Proxy-Authenticate': challenge}); return res.end();}
+  const target = URL.parse(req.url);
+  if (target?.protocol !== 'http:' || target.username || target.password || target.hash || target.port === '0') {
    res.writeHead(400);
    return res.end('Bad proxy request');
   }
-  const targetPort = Number(targetUrl.port || 80);
-  connectViaUpstreamProxy(proxy, targetUrl.hostname, targetPort)
-   .then(upstream => {
-    const pathWithQuery = (targetUrl.pathname || '/') + (targetUrl.search || '');
-    const headers = [`${req.method} ${pathWithQuery} HTTP/1.1`];
-    for (let i = 0; i < req.rawHeaders.length; i += 2) {
-     const k = req.rawHeaders[i], v = req.rawHeaders[i + 1];
-     if (/^proxy-/i.test(k)) continue;
-     headers.push(`${k}: ${v}`);
-    }
-    upstream.write(headers.join('\r\n') + '\r\n\r\n');
-    req.pipe(upstream);
-    upstream.pipe(res.socket || res);
-    upstream.on('error', () => { try { res.destroy(); } catch {} });
-   })
-   .catch(err => {
-    res.writeHead(502, {'Content-Type': 'text/plain; charset=utf-8'});
-    res.end('Proxy relay error: ' + err.message);
+  try {
+   const upstream = await open(target.hostname, Number(target.port || 80));
+   if (res.destroyed) {upstream.destroy(); return;}
+   const agent = new http.Agent();
+   agent.createConnection = () => upstream;
+   const outbound = http.request({agent, hostname: target.hostname, port: Number(target.port || 80), method: req.method,
+    path: (target.pathname || '/') + target.search, headers: {...forwardedProxyHeaders(req.headers),host:target.host,connection:'close'}}, response => {
+    res.writeHead(response.statusCode, forwardedProxyHeaders(response.headers));
+    response.once('error', error => res.destroy(error));
+    response.pipe(res);
    });
+   outbound.once('error', () => {
+    if (res.headersSent) res.destroy();
+    else {res.writeHead(502);res.end();}
+   });
+   res.once('close', () => agent.destroy());
+   req.pipe(outbound);
+  } catch (error) {
+   res.writeHead(error.statusCode || 502);
+   res.end();
+  }
  });
 
- server.on('connect', (req, clientSocket, head) => {
-  const [host, portStr] = String(req.url || '').split(':');
-  const targetPort = Number(portStr || 443);
-  connectViaUpstreamProxy(proxy, host, targetPort)
-   .then(upstream => {
-    clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
-    if (head && head.length) upstream.write(head);
-    upstream.pipe(clientSocket);
-    clientSocket.pipe(upstream);
-    upstream.on('error', () => { try { clientSocket.destroy(); } catch {} });
-    clientSocket.on('error', () => { try { upstream.destroy(); } catch {} });
-   })
-   .catch(() => {
-    try {
-     clientSocket.write('HTTP/1.1 502 Bad Gateway\r\n\r\n');
-     clientSocket.destroy();
-    } catch {}
-   });
+ server.on('connect', async (req, client, head) => {
+  const end = status => client.end('HTTP/1.1 ' + status + '\r\nConnection: close\r\n' + (status.startsWith('407') ? 'Proxy-Authenticate: ' + challenge + '\r\n' : '') + '\r\n');
+  client.on('error', () => client.destroy());
+  if (!authorized(req)) return end('407 Proxy Authentication Required');
+  let target;
+  try {target = parseTunnelTarget(req.url);}
+  catch {return end('400 Bad Request');}
+  try {
+   const upstream = await open(target.host, target.port, true);
+   if (client.destroyed) {upstream.destroy(); return;}
+   client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+   if (head.length) upstream.write(head);
+   upstream.pipe(client);
+   client.pipe(upstream);
+   upstream.on('error', () => client.destroy());
+   client.once('close', () => upstream.destroy());
+  } catch (error) {end(error.statusCode === 403 ? '403 Forbidden' : '502 Bad Gateway');}
  });
 
- const actualPort = await new Promise((resolve, reject) => {
+ const sockets = new Set();
+ server.on('connection', socket => {
+  sockets.add(socket);
+  socket.once('close', () => sockets.delete(socket));
+ });
+ await new Promise((resolve, reject) => {
   server.once('error', reject);
-  server.listen(port, listenHost, () => {
-   const addr = server.address();
-   resolve(addr.port);
-  });
+  server.listen(port, listenHost, resolve);
  });
- server.unref?.();
+ server.unref();
  return {
-  server,
-  listenHost,
-  listenPort: actualPort,
-  upstreamUrl,
-  close: () => new Promise(r => server.close(() => r()))
+  server, listenHost, listenPort: server.address().port, upstreamUrl,
+  close: () => new Promise(resolve => {
+   server.close(resolve);
+   for (const socket of sockets) socket.destroy();
+  })
  };
 }
 
-// 启动本地无密码 HTTP 代理桥接（使 Edge 原生支持带账号密码的 SOCKS5 / HTTP 家宽代理，绝不弹密码框）
-export async function ensureLocalProxyBridge(rawProxyUrl) {
+function forwardedProxyHeaders(headers) {
+ const hop = new Set(['connection','keep-alive','transfer-encoding','te','trailer','upgrade',...String(headers.connection||'').toLowerCase().split(',').map(key=>key.trim())]);
+ return Object.fromEntries(Object.entries(headers).filter(([key])=>!hop.has(key)&&!key.startsWith('proxy-')));
+}
+
+// 上游代理规范化指纹（用于判断是否真正更换了上游代理，避免随机本地桥接端口变更导致强杀浏览器）
+export function proxyFingerprint(rawProxyUrl) {
+ const proxy = parseProxyUrl(rawProxyUrl);
+ if (!proxy) return 'direct';
+ const digest = crypto.createHash('sha256').update(JSON.stringify(proxy)).digest('hex').slice(0, 16);
+ return `${proxy.protocol}://${proxy.host}:${proxy.port}#${digest}`;
+}
+
+// 轻量 TCP 探活（不依赖外部 ip-api.com，避免免费 API 限流导致全站熔断）
+export function probeProxyTcp(rawProxyUrl, timeoutMs = 4000) {
+ const proxy = parseProxyUrl(rawProxyUrl);
+ const at = new Date().toISOString();
+ if (!proxy) return Promise.resolve({ok: true, mode: 'direct', at});
+ const start = Date.now();
+ return new Promise(resolve => {
+  const sock = net.connect({host: proxy.host, port: proxy.port});
+  let settled = false;
+  const finish = result => {
+   if (settled) return;
+   settled = true;
+   clearTimeout(timer);
+   try { sock.destroy(); } catch {}
+   resolve(result);
+  };
+  const timer = setTimeout(() => finish({ok: false, error: '代理端口 TCP 连接超时', at}), timeoutMs);
+  sock.once('connect', () => finish({ok: true, mode: 'proxy', lightweight: true, latencyMs: Date.now() - start, at}));
+  sock.once('error', err => finish({ok: false, error: err.message || '代理端口不可达', at}));
+ });
+}
+
+// Edge 通过本机桥接使用需要认证或额外握手的上游。
+export async function ensureLocalProxyBridge(rawProxyUrl, {preferredPort = 0} = {}) {
  const proxy = parseProxyUrl(rawProxyUrl);
  if (!proxy) return '';
- // 若上游本身就是无账密的 HTTP 代理（例如主控局域网中转 http://192.167.108.121:19443），直接返回免二次桥接，避免重启后随机端口失效
- if ((proxy.protocol === 'http' || proxy.protocol === 'https') && !proxy.username && !proxy.password) {
-  return `http://${proxy.host}:${proxy.port}`;
+ if (proxy.protocol === 'http' && !proxy.username && !proxy.password) {
+  const host = net.isIPv6(proxy.host) ? '[' + proxy.host + ']' : proxy.host;
+  return 'http://' + host + ':' + proxy.port;
  }
- const key = `${proxy.protocol}://${proxy.username}:${proxy.password}@${proxy.host}:${proxy.port}`;
- if (bridges.has(key)) return bridges.get(key);
+ const key = JSON.stringify({proxy, preferredPort: Number(preferredPort) || 0});
+ if (!bridges.has(key)) {
+  const start = async () => {
+   if (preferredPort > 0) {
+    try { return await startProxyRelayServer({upstreamUrl: rawProxyUrl, listenPort: preferredPort}); } catch {}
+   }
+   return startProxyRelayServer({upstreamUrl: rawProxyUrl, listenPort: 0});
+  };
+  const pending = start().catch(error => {bridges.delete(key); throw error;});
+  bridges.set(key, pending);
+ }
+ const relay=await bridges.get(key);
+ return 'http://127.0.0.1:'+relay.listenPort;
+}
 
- const server = http.createServer((req, res) => {
-  let targetUrl;
-  try {
-   targetUrl = new URL(req.url);
-  } catch {
-   res.writeHead(400);
-   return res.end('Bad proxy request');
-  }
-  const targetPort = Number(targetUrl.port || 80);
-  connectViaUpstreamProxy(proxy, targetUrl.hostname, targetPort)
-   .then(upstream => {
-    const pathWithQuery = (targetUrl.pathname || '/') + (targetUrl.search || '');
-    const headers = [`${req.method} ${pathWithQuery} HTTP/1.1`];
-    for (let i = 0; i < req.rawHeaders.length; i += 2) {
-     const k = req.rawHeaders[i], v = req.rawHeaders[i + 1];
-     if (/^proxy-/i.test(k)) continue;
-     headers.push(`${k}: ${v}`);
-    }
-    upstream.write(headers.join('\r\n') + '\r\n\r\n');
-    req.pipe(upstream);
-    upstream.pipe(res.socket || res);
-    upstream.on('error', () => { try { res.destroy(); } catch {} });
-   })
-   .catch(err => {
-    res.writeHead(502, {'Content-Type': 'text/plain; charset=utf-8'});
-    res.end('Proxy bridge error: ' + err.message);
-   });
- });
-
- server.on('connect', (req, clientSocket, head) => {
-  const [host, portStr] = String(req.url || '').split(':');
-  const targetPort = Number(portStr || 443);
-  connectViaUpstreamProxy(proxy, host, targetPort)
-   .then(upstream => {
-    clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
-    if (head && head.length) upstream.write(head);
-    upstream.pipe(clientSocket);
-    clientSocket.pipe(upstream);
-    upstream.on('error', () => { try { clientSocket.destroy(); } catch {} });
-    clientSocket.on('error', () => { try { upstream.destroy(); } catch {} });
-   })
-   .catch(() => {
-    try {
-     clientSocket.write('HTTP/1.1 502 Bad Gateway\r\n\r\n');
-     clientSocket.destroy();
-    } catch {}
-   });
- });
-
- const localUrl = await new Promise((resolve, reject) => {
-  server.once('error', reject);
-  server.listen(0, '127.0.0.1', () => {
-   const addr = server.address();
-   resolve(`http://127.0.0.1:${addr.port}`);
-  });
- });
- server.unref?.();
- bridges.set(key, localUrl);
- return localUrl;
+export async function closeLocalProxyBridges() {
+ const pending=[...bridges.values()];
+ bridges.clear();
+ await Promise.allSettled(pending.map(async entry=>(await entry).close()));
 }
 
 export function buildSandboxEdgeFlags({localProxyUrl = '', windowSize = '1440,900'} = {}) {
@@ -545,7 +604,7 @@ export function buildSandboxEdgeFlags({localProxyUrl = '', windowSize = '1440,90
  if (localProxyUrl) {
   flags.push(
    `--proxy-server=${localProxyUrl}`,
-   '--proxy-bypass-list=<-loopback>',
+   '--proxy-bypass-list=localhost;127.0.0.1;::1',
    '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
    '--enforce-webrtc-ip-permission-check'
   );
@@ -567,26 +626,46 @@ export async function applyCdpSandboxEmulation(cdp, account = {}) {
  }
 }
 
-// 代理出口 IP 与国家属地自检（通过真实代理隧道请求 ip-api.com 校验出口 IP 是否为日本/韩国）
-export async function probeAccountProxy(account = {}) {
+const probeCache = new Map();
+const PROBE_CACHE_TTL_MS = 600000;
+
+// 代理出口 IP 与国家属地自检（优先复用缓存；lightweight 模式仅做 TCP 连通性探活，避免 ip-api.com 限流熔断全站）
+export async function probeAccountProxy(account = {}, {fresh = false, lightweight = false} = {}) {
  const p = normalizeAccountProfile(account);
  const at = new Date().toISOString();
  if (!p.proxyUrl) {
   return {ok: true, mode: 'direct', ip: '本机直连', country: '中国大陆直连', countryCode: 'CN', city: '', isp: '', latencyMs: 0, at};
  }
  const proxy = parseProxyUrl(p.proxyUrl);
+ const cacheKey = `${lightweight ? 'tcp:' : 'ip:'}${p.proxyUrl}`;
+ const cached = !fresh ? probeCache.get(cacheKey) : null;
+ if (cached && Date.now() - cached.ts < PROBE_CACHE_TTL_MS) return cached.result;
+ if (lightweight) {
+  const tcp = await probeProxyTcp(p.proxyUrl, 4000);
+  if (tcp.ok) probeCache.set(cacheKey, {ts: Date.now(), result: tcp});
+  return tcp;
+ }
  const start = Date.now();
- const sock = await connectViaUpstreamProxy(proxy, 'ip-api.com', 80, 10000);
+ let sock;
+ try {
+  sock = await connectViaUpstreamProxy(proxy, 'ip-api.com', 80, 10000);
+ } catch (err) {
+  return {ok: false, error: err.message, at};
+ }
  return new Promise(resolve => {
+  const finish = result => {
+   if (result.ok) probeCache.set(cacheKey, {ts: Date.now(), result});
+   resolve(result);
+  };
   let raw = '';
   const timer = setTimeout(() => {
    try { sock.destroy(); } catch {}
-   resolve({ok: false, error: '代理出口 IP 查询超时', at});
+   finish({ok: false, error: '代理出口 IP 查询超时', at});
   }, 10000);
   sock.on('data', chunk => { raw += chunk.toString('utf8'); });
   sock.on('error', err => {
    clearTimeout(timer);
-   resolve({ok: false, error: err.message, at});
+   finish({ok: false, error: err.message, at});
   });
   sock.on('close', () => {
    clearTimeout(timer);
@@ -602,7 +681,7 @@ export async function probeAccountProxy(account = {}) {
      const city = String(data.city || data.regionName || '');
      const ip = String(data.query || data.ip || '');
      const isp = String(data.isp || data.org || '');
-     resolve({
+     finish({
       ok: true,
       mode: 'proxy',
       ip,
@@ -617,7 +696,7 @@ export async function probeAccountProxy(account = {}) {
      return;
     }
    } catch {}
-   resolve({ok: false, error: '代理可连通但出口 IP 识别响应异常', at});
+   finish({ok: false, error: '代理可连通但出口 IP 识别响应异常', at});
   });
   sock.write('GET /json/?fields=status,message,country,countryCode,regionName,city,isp,query&lang=zh-CN HTTP/1.1\r\nHost: ip-api.com\r\nUser-Agent: curl/8.0\r\nConnection: close\r\n\r\n');
  });

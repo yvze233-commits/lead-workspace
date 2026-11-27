@@ -2,7 +2,7 @@
 // 承接 4 类高转化人设调研与冲鸭教育品牌知识库 v1.9 合规红线，支持小红书 & 抖音跨沙箱错峰接力盖楼
 import {randomUUID} from 'node:crypto';
 
-const FORBIDDEN_REDLINE_RE = /公证处|麓山公证|3045号公证|加我微信|加我v|加v|私我发|vx[:：]?\s*[a-z0-9_-]{4,}/i;
+const FORBIDDEN_REDLINE_RE = /公证处|麓山公证|3045号公证|加我微信|加我v(?![a-z])|加v(?![a-z])|私我发|vx[:：]?\s*[a-z0-9_-]{4,}/i;
 
 export const SEEDING_TEMPLATES = [
  {
@@ -177,7 +177,7 @@ export function assertSeedingContentSafe(text) {
  const s = String(text || '').trim();
  if (!s) throw Error('控评台词不能为空');
  if (s.length > 260) throw Error('单条控评台词请控制在 260 字以内');
- if (FORBIDDEN_REDLINE_RE.test(s)) {
+ if (FORBIDDEN_REDLINE_RE.test(s.normalize('NFKC').replace(/[\s\p{P}\p{S}\p{Cf}]/gu,''))) {
   throw Error('台词命中合规红线（禁止出现公证处相关表述或直接留微信/加V硬导流），请修改');
  }
  return s;
@@ -238,9 +238,14 @@ export function buildSeedingPlan({
   }
   const delayMin = Math.max(0, Number(st.delayMin ?? (idx === 0 ? 0 : 4)));
   const delayMax = Math.max(delayMin, Number(st.delayMax ?? (idx === 0 ? 1 : delayMin + 5)));
+  const replyToStep = Number(st.replyToStep ?? (idx === 0 ? 0 : 1));
+  if (!Number.isFinite(delayMin)||!Number.isFinite(delayMax)||delayMax>1440*365) throw Error(`第 ${idx+1} 步延迟时间无效`);
+  if (!Number.isInteger(replyToStep)||replyToStep<0||replyToStep>idx) throw Error(`第 ${idx+1} 步只能回复已定义的前置步骤`);
   let scheduledAt;
   if (st.scheduledAt) {
-   scheduledAt = new Date(st.scheduledAt).toISOString();
+   const scheduledMs=Date.parse(st.scheduledAt);
+   if(!Number.isFinite(scheduledMs))throw Error(`第 ${idx+1} 步执行时间无效`);
+   scheduledAt = new Date(scheduledMs).toISOString();
    cursorMs = Math.max(cursorMs, Date.parse(scheduledAt) || cursorMs);
   } else if (idx === 0) {
    const offsetSec = Math.round((delayMin * 60) + randomFn() * Math.max(10, (delayMax - delayMin) * 60));
@@ -260,7 +265,7 @@ export function buildSeedingPlan({
    role: st.role || `step-${idx + 1}`,
    roleLabel: st.roleLabel || (idx === 0 ? '1楼痛点托' : `第${idx + 1}步接力`),
    preferredPersona: st.preferredPersona || 'student',
-   replyToStep: Math.max(0, Number(st.replyToStep ?? (idx === 0 ? 0 : 1))),
+   replyToStep,
    accountId: picked?.id || '',
    accountName: picked?.name || '未分配账号',
    accountSlot: picked?.slot || 'default',
@@ -293,6 +298,28 @@ export function buildSeedingPlan({
 export function installMatrixSeeding({all, get, put, now, xhsExec, douyinExec, log}) {
  const emit = (level, msg, meta) => { try { log?.(level, 'seeding', msg, meta); } catch {} };
  let busy = false;
+ const activePlans=new Set();
+
+ function reconcilePlan(plan,steps){
+  const reconciled=[];
+  for(const step of steps){
+   const parent=step.replyToStep>0?reconciled[step.replyToStep-1]:null;
+   // 仅在整条计划或前置步骤明确「已取消」时级联取消；前置偶发失败或暂缺 cid 时保留待执行，允许人工重跑恢复
+   const parentCancelled=step.replyToStep>0&&(!parent||parent.status==='已取消');
+   reconciled.push(step.status==='待执行'&&(plan.status==='已取消'||parentCancelled)?{...step,status:'已取消',error:`前置第 ${step.replyToStep} 步已取消`}:step);
+  }
+  const hasFailed=reconciled.some(step=>step.status==='失败');
+  const hasUnknown=reconciled.some(step=>step.status==='结果未知');
+  const hasPending=reconciled.some(step=>['待执行','执行中'].includes(step.status));
+  const status=plan.status==='已取消'?'已取消':hasUnknown?'结果未知':hasFailed?'部分完成':hasPending?'进行中':'已完成';
+  return {...plan,status,steps:reconciled,updatedAt:now()};
+ }
+
+ for(const plan of all('seeding-plan')){
+  const steps=plan.steps.map(step=>step.status==='执行中'?{...step,status:'结果未知',error:'执行期间服务重启，未自动重发'}:step);
+  const recovered=reconcilePlan(plan,steps);
+  if(plan.status!==recovered.status||recovered.steps.some((step,index)=>step!==plan.steps[index]))put('seeding-plan',recovered);
+ }
 
  function plans() {
   return all('seeding-plan').sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
@@ -342,6 +369,8 @@ export function installMatrixSeeding({all, get, put, now, xhsExec, douyinExec, l
   const step = plan.steps[idx];
   if (!step) throw Error('控评步骤不存在');
   if (step.status === '已完成') return {ok: true, alreadyDone: true, plan};
+  if (activePlans.has(planId)||step.status==='执行中') return {ok:false,alreadyRunning:true,plan};
+  if (plan.status==='已取消'||step.status==='已取消'||step.status==='结果未知') throw Error('该步骤已取消或结果未知，不能重复提交');
 
   // 若该步骤需要回复前一步（楼中楼接力），检查前一步是否已有 commentId
   let parentCommentId = '';
@@ -351,6 +380,7 @@ export function installMatrixSeeding({all, get, put, now, xhsExec, douyinExec, l
     throw Error(`需先完成第 ${step.replyToStep} 步才能进行楼中楼接力`);
    }
    parentCommentId = parentStep.commentId || '';
+   if(!parentCommentId)throw Error(`第 ${step.replyToStep} 步缺少评论回执，不能提交楼中楼回复`);
   }
 
   const acc = step.accountId ? get(step.accountId) : null;
@@ -359,6 +389,7 @@ export function installMatrixSeeding({all, get, put, now, xhsExec, douyinExec, l
   // 标记执行中
   const runningSteps = plan.steps.map((s, i) => i === idx ? {...s, status: '执行中', error: ''} : s);
   put('seeding-plan', {...plan, steps: runningSteps, updatedAt: now()});
+  activePlans.add(planId);
 
   try {
    let res;
@@ -380,7 +411,7 @@ export function installMatrixSeeding({all, get, put, now, xhsExec, douyinExec, l
      account: acc
     });
    }
-   const cid = String(res?.verifiedCommentId || res?.commentId || res?.replyId || '');
+   const cid = String(res?.cid || res?.verifiedCommentId || res?.commentId || res?.replyId || '');
    const latest = get(planId) || plan;
    const doneSteps = latest.steps.map((s, i) => i === idx ? {
     ...s,
@@ -389,26 +420,22 @@ export function installMatrixSeeding({all, get, put, now, xhsExec, douyinExec, l
     error: '',
     executedAt: now()
    } : s);
-   const allDone = doneSteps.every(s => ['已完成', '已取消'].includes(s.status));
-   const updated = put('seeding-plan', {
-    ...latest,
-    status: allDone ? '已完成' : '进行中',
-    steps: doneSteps,
-    updatedAt: now()
-   });
+   const updated = put('seeding-plan',reconcilePlan(latest,doneSteps));
    emit('info', `双簧控评「${plan.title}」第 ${step.index} 步（${step.roleLabel} · ${acc.name}）发送成功`, {planId, stepIndex: step.index, commentId: cid});
    return {ok: true, plan: updated, commentId: cid};
   } catch (e) {
    const latest = get(planId) || plan;
    const failSteps = latest.steps.map((s, i) => i === idx ? {
     ...s,
-    status: '失败',
+    status: e?.uncertain?'结果未知':'失败',
     error: String(e?.message || e),
     executedAt: now()
    } : s);
-   const updated = put('seeding-plan', {...latest, steps: failSteps, updatedAt: now()});
+   put('seeding-plan',reconcilePlan(latest,failSteps));
    emit('warn', `双簧控评「${plan.title}」第 ${step.index} 步发送失败：${e?.message || e}`, {planId, stepIndex: step.index});
    throw e;
+  } finally {
+   activePlans.delete(planId);
   }
  }
 
@@ -419,8 +446,8 @@ export function installMatrixSeeding({all, get, put, now, xhsExec, douyinExec, l
   try {
    const nowIso = now();
    for (const plan of plans()) {
-    if (plan.status !== '进行中' || plan.paused) continue;
-    const dueStep = plan.steps.find(s => s.status === '待执行' && String(s.scheduledAt || '') <= nowIso);
+    if (!['进行中', '部分完成'].includes(plan.status) || plan.paused || activePlans.has(plan.id)) continue;
+    const dueStep = plan.steps.find(s => s.status === '待执行' && String(s.scheduledAt || '') <= nowIso && (s.replyToStep===0||(plan.steps[s.replyToStep-1]?.status==='已完成'&&plan.steps[s.replyToStep-1].commentId)));
     if (!dueStep) continue;
     // 如果依赖的前置步骤还未完成，跳过等待
     if (dueStep.replyToStep > 0) {
@@ -443,7 +470,7 @@ export function installMatrixSeeding({all, get, put, now, xhsExec, douyinExec, l
  let timer = null;
  function start() {
   if (timer) return;
-  timer = setInterval(() => { tick().catch(() => {}); }, 20000);
+  timer = setInterval(() => { tick().catch(error=>emit('warn',`控评调度失败：${error.message}`)); }, 20000);
   timer.unref?.();
  }
  function stop() {
@@ -451,6 +478,7 @@ export function installMatrixSeeding({all, get, put, now, xhsExec, douyinExec, l
  }
 
  return {
+  isBusy:()=>activePlans.size>0,
   state: () => ({
    seedingPlans: plans(),
    seedingTemplates: SEEDING_TEMPLATES

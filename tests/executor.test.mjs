@@ -2,6 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {installExecutor} from '../src/executor.mjs';
 import {installWorkflow} from '../src/workflow.mjs';
+import {installAutomation} from '../src/automation.mjs';
 import {assertCommentStyle,experienceExample} from '../src/comment-style.mjs';
 
 test('评论规则只陈述亲历，入门问题允许起步建议，禁止主动推荐',()=>{
@@ -189,7 +190,7 @@ test('仅当前账号的确认亲历可用于自动回复，改动亲历后旧�
  const base={enabled:true,accountId:'a',dailyDraftLimit:3};
  workflow.configure({...base,commentExperience:experience});
  assert.equal(workflow.configure(base).commentExperience,experience);
- await assert.rejects(service.route('/api/executor/prepare',{...body,content:'试听别光听老师讲。'},automatic),/指导口吻/);
+ await assert.rejects(service.route('/api/executor/prepare',{...body,content:'方便的话说下你的基础。'},automatic),/指导口吻/);
  const prepared=await service.route('/api/executor/prepare',body,automatic);
  assert.equal(prepared.content,experience);
  put('account',{id:'other',platformId:'platform-b'});
@@ -197,17 +198,19 @@ test('仅当前账号的确认亲历可用于自动回复，改动亲历后旧�
  await assert.rejects(service.route('/api/executor/send',{id:prepared.id},automatic),/亲历已更新/);
  assert.equal(control.writes,0);
 });
-test('回复按钮或提交渲染失败自动重试一次，模糊500不重复发送且保留详情',async()=>{
- for(const [detail,expected] of [['点击回复按钮失败: element detached',2],['回复提交后未在评论区渲染: 未发现新回复',2],['评论未确认成功：提交后未出现',1]]){
-  let replies=0;
+test('P0-02 MCP 只重试提交前 UI 失败，提交后未渲染立即回读',async()=>{
+ for(const [detail,expected] of [['无法找到回复按钮: missing',2],['点击回复按钮失败: element detached',2],['无法找到回复输入框: missing',2],['回复提交后未在评论区渲染: 未发现新回复',1],['评论未确认成功：提交后未出现',1]]){
+  let replies=0,reads=0;
   const {service}=fixture({fetcher:async(url,opts)=>{
    if(url.endsWith('/status'))return {ok:true,json:async()=>({success:true,data:{is_logged_in:true,user_id:'platform-a'}})};
-   if(url.endsWith('/detail'))return {ok:true,json:async()=>({success:true,data:{comments:[]}})};
+   if(url.endsWith('/detail')){reads++;return {ok:true,json:async()=>({success:true,data:{comments:[]}})};}
    replies++;assert.equal(JSON.parse(opts.body).user_id,'u');return {ok:false,status:500,json:async()=>({error:'回复失败',details:detail})};
   }});
   const x=await service.route('/api/executor/prepare',{taskId:'t',kind:'reply',content:'回复内容'});
   const result=await service.route('/api/executor/send',{id:x.id,confirmedAccountId:'a'});
   assert.equal(replies,expected);assert.ok(result.error.includes(detail));assert.equal(result.status,'结果未知');
+  assert.equal(reads,2);
+  assert.ok(result.nextVerificationAt);
  }
 });
 test('总部确认等待期间客户停止触达时不提交',async()=>{
@@ -227,3 +230,150 @@ test('准备后更新笔记凭据，发送前读取和提交都使用最新凭�
 });
 
 test('成功后重新核验必须读取平台，消失后不能沿用旧成功且不重发',async()=>{const f=fixture();const x=await f.service.route('/api/executor/prepare',{taskId:'t',kind:'reply',content:'回复'});await f.service.route('/api/executor/send',{id:x.id,confirmedAccountId:'a'});assert.equal(f.get(x.id).lastCommentVisible,true);f.control.rows=[];const missing=await f.service.route('/api/executor/verify',{id:x.id});assert.equal(missing.lastCommentVisible,false);assert.equal(missing.visibilityStatus,'本次读取未匹配');assert.equal(f.control.writes,1);const history=f.all('verification-evidence');assert.equal(history.length,2);assert.equal(history[0].matches.length,1);assert.equal(history[1].matches.length,0);});
+
+test('抖音 checkLogin 退回 dy:session/cookie 兜底标识时不误报账号不一致，但真实不同数字 UID 仍拦截',async()=>{
+ const rows=new Map(),get=id=>structuredClone(rows.get(id)?.body),all=k=>[...rows.values()].filter(x=>x.kind===k).map(x=>structuredClone(x.body)),put=(kind,body)=>{rows.set(body.id,{kind,body:structuredClone(body)});return body;};
+ put('account',{id:'acc-dy',platform:'douyin',name:'林柚在东京',platformId:'2986720447695383',enabled:true});
+ put('lead',{id:'l1',platform:'douyin',userId:'u1',name:'测试客户',feedId:'7323204960601132329',commentId:'7358131991630349106',sourceType:'comment',content:'求推荐日语网课',noteAuthorId:'author1',analysis:{value:'可跟进',intent:'高',demandType:'寻找机构'}});
+ put('task',{id:'t1',leadId:'l1',userId:'u1',accountId:'acc-dy',status:'待处理'});
+ let loginPid='dy:session',sentCount=0;
+ const service=installExecutor({
+  all,get,put,now:()=>'2026-11-26T08:40:00Z',
+  douyinExec:{
+   checkLogin:async()=>({loggedIn:true,platformId:loginPid,username:'林柚在东京'}),
+   readThread:async()=>[],
+   replyComment:async()=>{sentCount++;return {ok:true,cid:'7777777777'};}
+  }
+ });
+ const x1=await service.route('/api/executor/prepare',{taskId:'t1',kind:'reply',content:'试听时可以带一道错题看老师能不能讲透。'});
+ const r1=await service.route('/api/executor/send',{id:x1.id,confirmedAccountId:'acc-dy'});
+ assert.equal(sentCount,1,'dy:session 兜底标识不应误触发 ACCOUNT_MISMATCH');
+ assert.equal(r1.status,'已核验成功');
+ assert.equal(r1.platformId,'2986720447695383');
+
+ put('lead',{id:'l2',platform:'douyin',userId:'u2',name:'测试客户2',feedId:'7323204960601132329',commentId:'7358131991630349107',sourceType:'comment',content:'同问网课',noteAuthorId:'author1',analysis:{value:'可跟进',intent:'高',demandType:'寻找机构'}});
+ put('task',{id:'t2',leadId:'l2',userId:'u2',accountId:'acc-dy',status:'待处理'});
+ loginPid='9999999999999999';
+ const x2=await service.route('/api/executor/prepare',{taskId:'t2',kind:'reply',content:'可以先听两节试听课对比一下节奏。'});
+ const r2=await service.route('/api/executor/send',{id:x2.id,confirmedAccountId:'acc-dy'});
+ assert.equal(sentCount,1,'真实不同数字 UID 必须拦截发送');
+ assert.equal(r2.status,'发送前失败');
+ assert.match(r2.error,/不一致/);
+});
+
+test('抖音已核验评论巡检返回空列表时不误判为不可见',async()=>{
+ const rows=new Map(),get=id=>structuredClone(rows.get(id)?.body),all=k=>[...rows.values()].filter(x=>x.kind===k).map(x=>structuredClone(x.body)),put=(kind,body)=>{rows.set(body.id,{kind,body:structuredClone(body)});return body;};
+ put('account',{id:'acc-dy',platform:'douyin',platformId:'2986720447695383',enabled:true});
+ put('lead',{id:'l1',platform:'douyin',userId:'u1',feedId:'v1',commentId:'c1',sourceType:'comment',content:'求推荐',noteAuthorId:'au',analysis:{value:'可跟进',intent:'高',demandType:'寻找机构'}});
+ put('execution',{id:'x1',platform:'douyin',taskId:'t1',leadId:'l1',accountId:'acc-dy',feedId:'v1',commentId:'c1',kind:'reply',status:'已核验成功',verifiedCommentId:'7711980844567315226',lastCommentVisible:true});
+ const service=installExecutor({all,get,put,now:()=>'2026-11-26T09:06:00Z',douyinExec:{readThread:async()=>[]}});
+ await service.route('/api/executor/replies',{id:'x1'});
+ assert.equal(get('x1').lastCommentVisible,true,'接口返回 0 条时不应把已核验成功误判为不可见');
+});
+
+for(const platform of ['douyin','xhs']){
+ const engineKey=platform==='douyin'?'douyinExec':'xhsExec';
+ const content='试听时可以带一道错题看老师能不能讲透。';
+ const setup=options=>{
+  const f=fixture(options);
+  f.put('lead',{...f.get('l'),platform});
+  f.put('account',{...f.get('a'),platform});
+  return f;
+ };
+ const publish=async f=>{
+  const draft=await f.service.route('/api/executor/prepare',{taskId:'t',kind:'reply',content});
+  return f.service.route('/api/executor/send',{id:draft.id,confirmedAccountId:'a'});
+ };
+ test(`P0-04 ${platform} 官方回执延迟复核账号可见性并调用独立核验`,async()=>{
+  let time=Date.parse('2026-11-26T08:00:00Z'),writes=0,reads=0,independent=0;
+  const options={
+   now:()=>new Date(time).toISOString(),
+   independentRead:async receipt=>{
+    independent++;
+    assert.equal(receipt.verifiedCommentId,'new-cid');
+    return {visible:false,complete:true};
+   },
+   [engineKey]:{
+    checkLogin:async()=>({loggedIn:true,platformId:'platform-a'}),
+    readThread:async()=>{reads++;return writes?[{id:'new-cid',content,parentId:'parent',create_time:Date.parse('2026-11-26T08:00:00Z')}]:[];},
+    replyComment:async()=>{writes++;return {cid:'new-cid'};}
+   }
+  };
+  const f=setup(options);
+  f.put('config',{id:'automation-config',enabled:false,intervalMinutes:10,maxPerRun:3,lookbackDays:7});
+  const sent=await publish(f);
+  assert.equal(sent.status,'已核验成功');
+  assert.equal(sent.visibilityAuditStartedAt,options.now());
+  assert.equal(sent.nextVisibilityAuditAt,'2026-11-26T08:02:00.000Z');
+  assert.equal(sent.lastCommentVisible,undefined);
+  const automation=installAutomation({...f,now:options.now,executor:f.service});
+  assert.equal((await automation.tick()).checked,0);
+  time+=120000;
+  assert.equal((await automation.tick()).checked,1);
+  assert.equal(reads,2);
+  assert.equal(independent,1);
+  assert.equal(writes,1);
+  assert.equal(f.get(sent.id).lastCommentVisible,true);
+  assert.equal(f.get(sent.id).independentVisible,false);
+  assert.equal(f.get(sent.id).visibilityAuditCount,1);
+  assert.equal(f.get(sent.id).nextVisibilityAuditAt,'2026-11-26T08:07:00.000Z');
+ });
+
+ test(`P0-07 ${platform} 实时防止本账号重复和团队撞车，预读异常降级放行不阻断自动化`,async()=>{
+  for(const scenario of [
+   {rows:[{id:'old',content,parentId:'parent',user_info:{user_id:'platform-a'}}],error:/已发布相同正文/},
+   {rows:[{id:'team-reply',content:'另一条正文',parentId:'parent',user_info:{user_id:'peer'}}],error:/团队账号已在该评论下回复/}
+  ]){
+   let began=0,writes=0,released=0;
+   const f=setup({
+    coordinator:{reserve:async()=>{},begin:async()=>{began++;},release:async()=>{released++;}},
+    [engineKey]:{
+     checkLogin:async()=>({loggedIn:true,platformId:'platform-a'}),
+     readThread:async({preflight,commentId})=>{
+      assert.equal(preflight,true);
+      assert.equal(commentId,'parent');
+      return scenario.rows;
+     },
+     replyComment:async()=>{writes++;}
+    }
+   });
+   f.put('team-sync-roster',{id:'team-sync-roster',accounts:[{platformId:'peer'}]});
+   const result=await publish(f);
+   assert.equal(result.status,'发送前失败');
+   assert.match(result.error,scenario.error);
+   assert.deepEqual({began,writes,released},{began:0,writes:0,released:1});
+  }
+  // 预读瞬态失败时降级放行，不阻断自动化发送
+  let degradedWrites=0;
+  const df=setup({
+   [engineKey]:{
+    checkLogin:async()=>({loggedIn:true,platformId:'platform-a'}),
+    readThread:async()=>{throw Error('评论读取失败');},
+    replyComment:async()=>{degradedWrites++;return {ok:true,cid:'degraded-cid'};}
+   }
+  });
+  const degraded=await publish(df);
+  assert.equal(degradedWrites,1);
+  assert.equal(degraded.status,'已核验成功');
+ });
+
+ test(`P0-07 ${platform} 核验排除发送前已有的评论 ID`,async()=>{
+  const time=Date.parse('2026-11-26T08:00:00Z');
+  const old={id:'old',content,parentId:'parent',create_time:time,user_info:{user_id:'previous-author'}};
+  let writes=0;
+  const f=setup({
+   now:()=>new Date(time).toISOString(),
+   [engineKey]:{
+    checkLogin:async()=>({loggedIn:true,platformId:'platform-a'}),
+    readThread:async({preflight})=>preflight?[old]:[{...old,user_info:{user_id:'platform-a'}}],
+    replyComment:async()=>{writes++;return {ok:true};}
+   }
+  });
+  const result=await publish(f);
+  assert.equal(writes,1);
+  assert.deepEqual(result.beforeIds,['old']);
+  assert.equal(result.status,'执行器报告成功');
+  assert.equal(result.verifiedCommentId,'');
+  assert.match(result.verificationError,/暂未找到唯一匹配/);
+ });
+}

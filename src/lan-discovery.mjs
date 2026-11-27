@@ -1,7 +1,8 @@
 // 零配置局域网 UDP 自动发现模块（纯 Node 24 原生 dgram，零依赖）
-// 主控机每 3 秒广播一次不含密钥的局域网信标；运营分机自动感知主控机新 IP 并 3 秒无感重连。
+// 主控机广播地址提示，分机须经人工核对后配对。
 import dgram from 'node:dgram';
 import {hostname as osHostname, networkInterfaces} from 'node:os';
+import {isLocalOrLan} from './reporting-url.mjs';
 
 const DEFAULT_UDP_PORT = Number(process.env.LEAD_LAN_DISCOVERY_PORT || 48780);
 const APP_TAG = 'lead-workspace-lan-v1';
@@ -35,7 +36,7 @@ export function createLanDiscovery({
  getLanIps = () => [],
  getPairOpen = () => false,
  getClientMeta = () => ({}),
- onHubFound = () => {},
+ onHubFound = null,
  log = () => {},
  udpPort = DEFAULT_UDP_PORT,
  disabled = process.env.NODE_ENV === 'test' || process.env.LEAD_NO_LAN_DISCOVERY === '1'
@@ -80,30 +81,34 @@ export function createLanDiscovery({
  function start() {
   if (disabled || socket) return;
   try {
-   socket = dgram.createSocket({type: 'udp4', reuseAddr: true});
+   const listeningSocket = socket = dgram.createSocket({type: 'udp4', reuseAddr: true});
    socket.on('error', err => {
     log('warn', 'lan', '局域网自动发现端口监听失败（不影响正常业务）：' + err.message);
-    try { socket?.close(); } catch {}
-    socket = null;
+    if(socket===listeningSocket)stop();
    });
    socket.on('message', (msg, rinfo) => {
     let data;
     try { data = JSON.parse(msg.toString('utf8')); } catch { return; }
     if (data?.app !== APP_TAG) return;
     const remoteIp = rinfo.address;
-    if (!remoteIp || remoteIp.startsWith('198.18.')) return;
+    if (!remoteIp || !isLocalOrLan(remoteIp)) return;
 
     if (role === 'client' && data.type === 'hub-beacon' && data.hubId) {
+     const port = Number(data.hubPort || 8780);
+     if (!Number.isInteger(port) || port < 1 || port > 65535) return;
      const hub = {
-      hubId: String(data.hubId),
-      hubName: String(data.hubName || remoteIp),
+      hubId: String(data.hubId).slice(0, 200),
+      hubName: String(data.hubName || remoteIp).slice(0, 100),
       ip: remoteIp,
-      port: Number(data.hubPort || 8780),
+      port,
       pairOpen: !!data.pairOpen,
       seenAt: Date.now()
      };
+     if (!discoveredHubs.has(hub.hubId) && discoveredHubs.size >= 100) discoveredHubs.delete(discoveredHubs.keys().next().value);
      discoveredHubs.set(hub.hubId, hub);
-     try { onHubFound(hub); } catch {}
+     if (typeof onHubFound === 'function') {
+      try { onHubFound(hub); } catch {}
+     }
     } else if (role === 'client' && data.type === 'hub-scan') {
      const meta = getClientMeta() || {};
      sendUnicast({
@@ -117,6 +122,7 @@ export function createLanDiscovery({
       dyLoggedIn: !!meta.dyLoggedIn
      }, remoteIp, rinfo.port);
     } else if (role === 'master' && data.type === 'peer-reply' && data.deviceId) {
+     if (discoveredPeers.size >= 200 && !discoveredPeers.has(String(data.deviceId))) return;
      discoveredPeers.set(String(data.deviceId), {
       deviceId: String(data.deviceId),
       deviceName: String(data.deviceName || remoteIp),
@@ -140,6 +146,7 @@ export function createLanDiscovery({
     }
    });
    socket.bind(udpPort, () => {
+    if(socket!==listeningSocket)return;
     try { socket.setBroadcast(true); } catch {}
     if (role === 'master') {
      broadcastHubBeacon();
@@ -153,6 +160,7 @@ export function createLanDiscovery({
     }
    });
   } catch (err) {
+   stop();
    log('warn', 'lan', '局域网自动发现初始化跳过：' + err.message);
   }
  }

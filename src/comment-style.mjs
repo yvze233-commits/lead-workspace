@@ -234,8 +234,14 @@ export function similarity(a,b){
  return 2*shared/(x.size+y.size);
 }
 
-const promotion=/推给你|推荐给你|给你推荐|我推荐|推荐你|介绍给你|发给你|可以推|推荐一家|推荐一个|推荐个|我这边有|我们机构|内部名额|名额有限|团报价|报名优惠|加我|加(?:微信|微|vx|wx|v)|私聊|私信|私我|联系方式|二维码|主页找我|主页联系|帮你.{0,6}(约|安排|试听)|需要的话|要不要我帮/;
-const serviceTone=/暂时没有可报|暂无报价|具体条目|方便的话说下|别光|你得|先确定|报名前问清|[？?]$/;
+const promotion=/推给你|推荐给你|给你推荐|我推荐|推荐你|介绍给你|发给你|可以推|推荐一家|推荐一个|推荐个|我这边有|我们机构|内部名额|名额有限|团报价|报名优惠|加我|加(?:微信|微|vx|wx|v(?![a-z]))|私聊|私信|私我|联系方式|二维码|主页找我|主页联系|帮你.{0,6}(约|安排|试听)|需要的话|要不要我帮/i;
+const serviceTone=/暂时没有可报|暂无报价|具体条目|方便的话说下/;
+const contactDiversion=/看(?:我)?主页|点(?:我)?头像|v信/i;
+const warningPrefix=/(?:别|不要|警惕|小心|防着|动不动|催着|诱导|让你)/;
+const fixedCourseQuote=/(?:正式课(?:程)?(?:学费|价格|报价)?|(?:本|该)课程(?:学费|价格|报价)|(?:学费|课程报价)(?:是|为)|(?:我们|这边)(?:的)?(?:报价|学费))\s*[：:是为要]?\s*(?:[¥￥]\d+(?:\.\d+)?(?:元|块|人民币)?|\d+(?:\.\d+)?(?:元|块|人民币))(?![\d.起左右])/u;
+const pastCost=/(?:我(?:当时|那时|之前|原来|以前|报的|买的|学的|问的|(?:报|学|买).{0,8}时)|之前|原来|外面|别的机构|好几家|大机构|问过|听过|对比过|踩过|避雷|别信|别被|坑|逼单)/;
+const directQuote=/(?:^|[。！!；;])只要[¥￥]?\d+(?:\.\d+)?(?:元|块|人民币)(?![起左右])/u;
+const quoteWarningContext=/(?:别信|别被|逼单|套路|坑|避雷|警惕|小心|割韭菜|后面大多)/;
 const bystanderMisplacedEmpathy=/太懂这种(?:憋屈|委屈|崩溃|无语|糟心|心情|遭遇)|抱抱你|心疼你|辛苦了/;
 const softAdCliche=/后来(?:跟|换|找)(?:的|了)(?:一位|个)?老师|没(?:那些)?(?:推销)?套路|学得挺踏实|学起来踏实|学得还挺顺/;
 const zeroBasicPhrase=/专门带零基础|纯零基础入门/;
@@ -243,14 +249,25 @@ const zeroBasicPhrase=/专门带零基础|纯零基础入门/;
 const forbiddenNotaryRe=/公证处|麓山公证|3045号公证/;
 const teacherFakeStudentRe=/我(?:之前|当初|后来)?(?:跟|换|找)(?:的|了)(?:一位|个)?老师|我现在跟的老师|我报课前/;
 
-export function assertCommentStyle(content,{automatic=false,experience='',leadContent='',leadContext='',recent=[],persona='student'}={}){
+export function assertCommentStyle(content,{automatic=false,leadContent='',leadContext='',recent=[],persona='student'}={}){
  const text=compact(content);
  const keywords=plainChars(text).toLowerCase();
- if(forbiddenNotaryRe.test(text))throw Error('触发品牌零号红线：严禁出现“公证处公证”相关字样，请改用“正式合同写明师资标准，未达标三倍赔偿”');
- if(promotion.test(keywords))throw Error('评论含主动推销或引导联系话术，请重新生成评论');
+ if(forbiddenNotaryRe.test(keywords))throw Error('触发品牌零号红线：严禁出现“公证处公证”相关字样，请改用“正式合同写明师资标准，未达标三倍赔偿”');
+ if(keywords.includes('冲鸭教育'))throw Error('评论不得直接出现品牌全称');
+ if(text.split(/[。！!；;？?]/).some(sentence=>{
+  const quote=fixedCourseQuote.exec(sentence);
+  const direct=directQuote.test(sentence)&&!quoteWarningContext.test(sentence);
+  return direct||(quote&&!pastCost.test(sentence.slice(0,quote.index))&&!quoteWarningContext.test(sentence));
+ }))throw Error('评论不得给出正式课程固定报价');
+ if(text.toLowerCase().split(/[。！!；;？?，,]/).some(rawClause=>{
+  const clause=rawClause.replace(/[、·・]/g,'');
+  const hit=promotion.exec(clause)||contactDiversion.exec(clause);
+  if(!hit)return false;
+  return !warningPrefix.test(clause.slice(Math.max(0,hit.index-8),hit.index));
+ }))throw Error('评论含主动推销或引导联系话术，请重新生成评论');
  if(!automatic)return;
  if(text.length>commentMaxLength)throw Error(`自动回复需控制在${commentMaxLength}字以内，像随手回复一样简短`);
- if(serviceTone.test(text))throw Error('自动回复有客服或指导口吻，请改为贴合留言的一句自然回应');
+ if(serviceTone.test(text)||/[？?][\p{P}\p{S}\p{M}\p{Cf}\s]*$/u.test(text.replace(/(?:\[[^[\]]{1,12}\][\p{P}\p{S}\p{M}\p{Cf}\s]*)+$/u,'')))throw Error('自动回复有客服或指导口吻，请改为贴合留言的一句自然回应');
 
  const lead=compact(leadContent);
  const asksFound=foundAsk.test(lead);

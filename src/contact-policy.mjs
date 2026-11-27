@@ -31,7 +31,8 @@ export const sellerOrShill = /出(?:二手|闲置|剩余).{0,6}(?:网课|课程|
 export const peerNickname = /(?:日语|韩语|外语|小语种|留学|赴日|赴韩|考级|考研|TOPIK|JLPT|语言|教培|网校).{0,8}(?:老师|先生|sensei|教学|私教|教研|外教|机构|学院|学校|学堂|私塾|工作室|课堂|中心|顾问|规划师?|小助手|助手|客服|官方|招生)|(?:老师|先生|sensei).{0,6}(?:日语|教日语|带日语|韩语|教韩语|带韩语|留学)|(?:日语|韩语|留学)(?:塾|学堂|私塾|网校|教研|工作室)/i;
 
 // 1c. 明确非日韩语选课或代考作弊需求
-export const nonTargetDemand = /(?:求|找|报|想学).{0,6}(?:英语|雅思|托福|法语|德语|西班牙语|俄语)(?:老师|私教|班|课|网课|机构|一对一)|(?:只要|只找|只考虑|仅限)(?:线下|实体班|面授)|(?:代考|替考|包过|保过|买答案)/i;
+export const nonTargetDemand = /(?:求|找|报|想学).{0,6}(?:英语|雅思|托福|法语|德语|西班牙语|俄语)(?:老师|私教|班|课|网课|机构|一对一)|(?:只要|只找|只考虑|仅限)(?:线下|实体班|面授)|(?:代考|替考|买答案|卖答案|枪手)/i;
+const cheatingDemand = /代考|替考|买答案|卖答案|枪手/;
 
 // 2. 已经报完/已学完/已考过且无换课需求（排除已转化或过来人炫耀）
 export const alreadyEnrolled = /(?:我|本人)(?:已经|当时|之前|早就)(?:报了|报名了|上完|学完|考过)|(?:已经|早就)过(?:N[123]|TOPIK\s*[3-6])|报的.{1,10}(?:还不错|挺好|超级好|很稳|很推荐)/i;
@@ -47,12 +48,15 @@ const onlyEmojiOrPunct = /^(?:\[[^[\]]{1,12}\]|[\p{P}\p{S}\s])+$/u;
 const waterWords = /^(?:d+|dd+|顶+|蹲|蹲一个|蹲蹲|码住|插眼|mark|马住|收藏了?|已收藏|哈哈+|笑死|支持|加油|沙发|前排|来啦|来了|打卡|已三连|沾沾喜气|好厉害|牛哇|赞+|666+|谢谢(?:分享|博主)?|感谢(?:分享|博主)?)$/iu;
 const freebieBegging = /^(?:求|发我|蹲|有)?(?:一份|个)?(?:免费|电子版)?(?:资料|电子版|pdf|百度网盘|网盘|字帖|教材|词库|思维导图|安装包|链接|壁纸)+(?:谢谢|感谢|姐妹|宝|吗|呀)?$/iu;
 
+const plainComment = text => compact(String(text || '').replace(/\[[^[\]]{1,12}\]/g, '')).replace(/[\p{P}\p{S}\p{Cf}]/gu, '');
+
 export function disqualifyReason(text, meta) {
  const ownWords = compact(text);
  if (!ownWords) return '空白留言';
  const nickname = compact(typeof meta === 'string' ? meta : meta?.name || '');
  if (nickname && peerNickname.test(nickname)) return '账号昵称为同行老师、机构或课程顾问';
  if (sellerOrShill.test(ownWords)) return '同行引流、自荐招生或二手转课';
+ if (cheatingDemand.test(ownWords.replace(/[、·・]/g, ''))) return '非日韩语选课或违规需求';
  if (nonTargetDemand.test(ownWords) && !/日语|五十音|N[1-5]|JLPT|EJU|韩语|韩文|四十音|收音|TOPIK|延世|首尔大|赴韩/i.test(ownWords)) return '非日韩语选课或违规需求';
  if (alreadyEnrolled.test(ownWords) && !switchCourseIntent.test(ownWords)) return '已报课或已考过，且未表达换课需求';
  if (antiCourseSentiment.test(ownWords) && !switchCourseIntent.test(ownWords)) return '明确排斥报班或已放弃报课';
@@ -69,10 +73,12 @@ export function hasCourseSignal(text, meta) {
 export function isLowValueComment(text, meta) {
  const raw = String(text || '').trim();
  if (!raw || onlyEmojiOrPunct.test(raw)) return true;
- const stripped = compact(raw.replace(/\[[^[\]]{1,12}\]/g, '')).replace(/[\p{P}\p{S}]/gu, '');
+ const stripped = plainComment(raw);
  if (!stripped) return true;
  if (disqualifyReason(raw, meta)) return true;
  if (hasCourseSignal(raw, meta)) return false;
+ const ctx = typeof meta === 'object' ? String(meta?.context || '') : '';
+ if (/^(?:蹲|蹲一个|蹲蹲)$/u.test(stripped) && /避雷|排雷|踩坑|吐槽|哪家|机构|网课|日语|韩语/i.test(ctx)) return false;
  return waterWords.test(stripped) || freebieBegging.test(stripped);
 }
 
@@ -86,7 +92,10 @@ export function hasCourseIntent(lead) {
  // 若原文直接命中选课信号词直接通过；若为高/中意向且原文非水词、长度>=4且AI给出了原文锚定证据，也允许通过（避免口语选课追问被死正则漏杀）
  if (courseIntentSignals.some(signal => signal.test(ownWords))) return true;
  const evidence = compact(analysis.evidence || '');
- return ['高', '中'].includes(analysis.intent) && ownWords.length >= 4 && !!evidence && ownWords.includes(evidence) && !waterWords.test(ownWords);
+ const stripped = plainComment(ownWords);
+ const ctx = String(lead?.context || '');
+ if (/^(?:蹲|蹲一个|蹲蹲)$/u.test(stripped) && /避雷|排雷|踩坑|吐槽|哪家|机构|网课|日语|韩语/i.test(ctx) && !!evidence && ownWords.includes(evidence)) return true;
+ return ['高', '中'].includes(analysis.intent) && ownWords.length >= 4 && !!evidence && ownWords.includes(evidence) && !waterWords.test(stripped);
 }
 
 // 线索价值与新鲜度打分：用于分析队列插队和自动回复派单排序，优先触达刚发出、高意向、直接求推的真实学员。

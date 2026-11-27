@@ -1,99 +1,18 @@
 // 小红书本机 Edge 持久化浏览器引擎（零外部依赖，基于 Node 24 原生 WebSocket + CDP）
 // 核心策略：与抖音执行器同款架构，复用本机 Edge + 独立持久化 Profile（data/xhs-profile）保留真实指纹与长期登录态；
 // 通过 CDP 拦截官方 XHR JSON 响应（搜索/评论/发评回执），无需第三方无头二进制，彻底告别反复掉线与 75 秒黑盒超时。
-import {spawn} from 'node:child_process';
-import {existsSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
-import net from 'node:net';
-import path from 'node:path';
+import {existsSync} from 'node:fs';
 import {randomUUID} from 'node:crypto';
-import {enableProfileSecureDns, shouldBypassLocalProxy, summarizeDiagnosis} from './network-doctor.mjs';
-import {resolveSandboxSpec, ensureLocalProxyBridge, buildSandboxEdgeFlags, applyCdpSandboxEmulation, probeAccountProxy} from './account-sandbox.mjs';
-
-const BROWSER_CANDIDATES = [
- 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
- 'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
- 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
- 'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe'
-];
+import {summarizeDiagnosis} from './network-doctor.mjs';
+import {resolveSandboxSpec} from './account-sandbox.mjs';
+import {createBrowserLifecycle,findBrowser} from './cdp-browser.mjs';
+import {observeCommentPost} from './comment-submission.mjs';
 
 export function findXhsBrowser() {
- const custom = process.env.LEAD_XHS_BROWSER_PATH?.trim() || process.env.LEAD_DOUYIN_BROWSER_PATH?.trim();
- if (custom && existsSync(custom)) return custom;
- return BROWSER_CANDIDATES.find(p => existsSync(p)) || null;
+ return findBrowser(process.env.LEAD_XHS_BROWSER_PATH?.trim() || process.env.LEAD_DOUYIN_BROWSER_PATH?.trim());
 }
 
-function pickFreePort() {
- return new Promise((resolve, reject) => {
-  const srv = net.createServer();
-  srv.once('error', reject);
-  srv.listen({host: '127.0.0.1', port: 0, exclusive: true}, () => {
-   const addr = srv.address();
-   srv.close(() => resolve(addr.port));
-  });
- });
-}
-
-class CDPClient {
- constructor(wsUrl) {
-  this.wsUrl = wsUrl;
-  this.seq = 0;
-  this.pending = new Map();
-  this.listeners = new Map();
-  this.ws = null;
- }
- async connect(timeoutMs = 10000) {
-  await new Promise((resolve, reject) => {
-   const timer = setTimeout(() => reject(Error('连接小红书浏览器调试通道超时')), timeoutMs);
-   const ws = new WebSocket(this.wsUrl);
-   this.ws = ws;
-   ws.addEventListener('open', () => { clearTimeout(timer); resolve(); }, {once: true});
-   ws.addEventListener('error', () => { clearTimeout(timer); reject(Error('无法连接小红书浏览器调试通道')); }, {once: true});
-   ws.addEventListener('message', ev => {
-    let msg;
-    try { msg = JSON.parse(String(ev.data)); } catch { return; }
-    if (msg.id && this.pending.has(msg.id)) {
-     const {resolve: res, reject: rej} = this.pending.get(msg.id);
-     this.pending.delete(msg.id);
-     if (msg.error) rej(Error(msg.error.message || 'CDP 调用失败'));
-     else res(msg.result);
-    } else if (msg.method) {
-     const handlers = this.listeners.get(msg.method);
-     if (handlers) for (const fn of handlers) { try { fn(msg.params); } catch {} }
-    }
-   });
-   ws.addEventListener('close', () => {
-    for (const [, {reject: rej}] of this.pending) rej(Error('小红书浏览器调试通道已断开'));
-    this.pending.clear();
-   });
-  });
- }
- on(method, fn) {
-  if (!this.listeners.has(method)) this.listeners.set(method, new Set());
-  this.listeners.get(method).add(fn);
-  return () => this.listeners.get(method)?.delete(fn);
- }
- send(method, params = {}, timeoutMs = 25000) {
-  if (!this.ws || this.ws.readyState !== 1) return Promise.reject(Error('小红书浏览器未连接'));
-  const id = ++this.seq;
-  return new Promise((resolve, reject) => {
-   const timer = setTimeout(() => {
-    this.pending.delete(id);
-    reject(Error('小红书浏览器指令超时: ' + method));
-   }, timeoutMs);
-   this.pending.set(id, {
-    resolve: v => { clearTimeout(timer); resolve(v); },
-    reject: e => { clearTimeout(timer); reject(e); }
-   });
-   this.ws.send(JSON.stringify({id, method, params}));
-  });
- }
- close() {
-  try { this.ws?.close(); } catch {}
- }
-}
-
-// 标准化小红书搜索接口响应为 collector 通用笔记结构
-export function normalizeXhsSearchPayload(payload) {
+export function normalizeXhsSearchPayload(payload,{timeFilter='不限',noteType='不限',at=Date.now()}={}) {
  const raw = payload?.data?.items || payload?.items || payload?.data?.feeds || payload?.feeds || [];
  if (!Array.isArray(raw)) return [];
  const items = [];
@@ -104,6 +23,13 @@ export function normalizeXhsSearchPayload(payload) {
   const id = String(item.id || item.note_id || card.note_id || card.id || '');
   if (!id || seen.has(id)) continue;
   if (item.model_type && item.model_type !== 'note') continue;
+  const type=String(card.type||card.note_type||card.noteType||'').toLowerCase();
+  if((noteType==='视频笔记'&&['normal','image'].includes(type))||(noteType==='普通笔记'&&type==='video'))continue;
+  const time=card.create_time??card.createTime??card.publish_time??card.publishTime??card.time??item.create_time??item.publish_time;
+  const timestamp=Number(time);
+  const published=timestamp>0?(timestamp<1e12?timestamp*1000:timestamp):Date.parse(time);
+  const days=({'一天内':1,'一周内':7,'半年内':183})[timeFilter];
+  if(days&&Number.isFinite(published)&&published<at-days*86400000)continue;
   seen.add(id);
   const user = card.user || card.user_info || item.user || {};
   const interact = card.interact_info || card.interactInfo || item.interact_info || {};
@@ -185,180 +111,13 @@ export function flattenXhsComments(tree = []) {
 }
 
 export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, doctor = null, log = () => {}}) {
- const profileDir = path.join(root, 'data', 'xhs-profile');
- const portFile = path.join(root, 'data', 'xhs-port.json');
- let browserProc = null;
- let debugPort = 0;
- let busy = false;
+ const {withPage,setWindowVisibility,close,closeAll,isPortAlive,readSavedPort,currentPort}=createBrowserLifecycle({root,platform:'xhs',label:'小红书',homepage:'https://www.xiaohongshu.com/explore',defaultPort:9223,findExecutable:findXhsBrowser,fetcher,doctor,log,now,pickAccount:pickFallbackAccount});
 
  const checkState = () => get('executor-check') || {id: 'executor-check', connected: false, loggedIn: false, username: '', platformId: '', at: ''};
-
- function readSavedPortMeta(pFile = portFile) {
-  try {
-   const j = JSON.parse(readFileSync(pFile, 'utf8'));
-   return {port: Number(j?.port) || 0, proxyKey: String(j?.proxyKey || '')};
-  } catch { return {port: 0, proxyKey: ''}; }
- }
- function readSavedPort(pFile = portFile) {
-  return readSavedPortMeta(pFile).port;
- }
- function savePort(port, pFile = portFile, proxyKey = undefined) {
-  try {
-   mkdirSync(path.dirname(pFile), {recursive: true});
-   const finalProxyKey = proxyKey !== undefined ? proxyKey : readSavedPortMeta(pFile).proxyKey;
-   writeFileSync(pFile, JSON.stringify({port, proxyKey: finalProxyKey, at: now()}));
-  } catch {}
- }
- async function closeBrowserPort(port) {
-  if (!port) return;
-  try {
-   const r = await fetcher(`http://127.0.0.1:${port}/json/version`, {signal: AbortSignal.timeout(1500)});
-   if (!r.ok) return;
-   const info = await r.json().catch(() => null);
-   if (info?.webSocketDebuggerUrl) {
-    const c = new CDPClient(info.webSocketDebuggerUrl);
-    await c.connect(3000);
-    await c.send('Browser.close').catch(() => {});
-    c.close();
-   }
-  } catch {}
- }
-
- async function isPortAlive(port) {
-  if (!port) return false;
-  try {
-   const r = await fetcher(`http://127.0.0.1:${port}/json/version`, {signal: AbortSignal.timeout(1500)});
-   return r.ok;
-  } catch { return false; }
- }
 
  function pickFallbackAccount(account = null) {
   if (account) return account;
   return all('account').find(a => a.enabled !== false && a.platform !== 'douyin' && !String(a.platformId || '').startsWith('dy:')) || null;
- }
-
- async function ensureBrowser({visible = true, minimized = true, account = null} = {}) {
-  const effAccount = pickFallbackAccount(account);
-  const spec = resolveSandboxSpec(root, 'xhs', effAccount);
-  const isDefaultSlot = spec.slot === 'default' && !spec.account?.proxyUrl;
-  const fixedPort = isDefaultSlot ? Number(process.env.LEAD_XHS_DEBUG_PORT || 9223) : spec.basePort;
-  if (isDefaultSlot && await isPortAlive(fixedPort)) {
-   debugPort = fixedPort;
-   savePort(fixedPort, spec.portFile);
-   return fixedPort;
-  }
-  if (isDefaultSlot && await isPortAlive(debugPort)) return debugPort;
-  const savedMeta = readSavedPortMeta(spec.portFile);
-  const savedPort = savedMeta.port;
-  const expectedProxyKey = spec.account?.proxyUrl ? await ensureLocalProxyBridge(spec.account.proxyUrl).catch(() => '') : '';
-  if (await isPortAlive(savedPort)) {
-   if (!spec.account?.proxyUrl || (savedMeta.proxyKey && savedMeta.proxyKey === expectedProxyKey)) {
-    if (isDefaultSlot) debugPort = savedPort;
-    return savedPort;
-   }
-   log('warn', 'xhs', `小红书沙箱 [${spec.slot}] 代理地址已更新（旧：${savedMeta.proxyKey || '随机端口'} → 新：${expectedProxyKey}），正在自动重启沙箱浏览器...`);
-   await closeBrowserPort(savedPort);
-   await new Promise(r => setTimeout(r, 1000));
-  }
-  const exe = findXhsBrowser();
-  if (!exe) throw Error('未在本机找到 Microsoft Edge 或 Chrome 浏览器，无法启动小红书执行器');
-  mkdirSync(spec.profileDir, {recursive: true});
-
-  let localProxyUrl = '';
-  if (spec.account?.proxyUrl) {
-   if (spec.account.strictProxy !== false) {
-    const check = await probeAccountProxy(spec.account).catch(e => ({ok: false, error: e.message}));
-    if (!check.ok) {
-     throw Error(`账号「${spec.account.name || spec.slot}」专属家宽代理不可达（${check.error || '连接失败'}），已触发断连防泄露保护，阻止国内 IP 裸连发评`);
-    }
-   }
-   localProxyUrl = await ensureLocalProxyBridge(spec.account.proxyUrl);
-  }
-
-  const networkArgs = [];
-  if (localProxyUrl) {
-   networkArgs.push(...buildSandboxEdgeFlags({localProxyUrl, windowSize: spec.windowSize}));
-  } else {
-   try {
-    if (await shouldBypassLocalProxy()) networkArgs.push('--no-proxy-server');
-    const report = doctor?.last?.() || null;
-    const dnsBroken = report?.issues?.some(i => ['DNS_POLLUTED', 'ADAPTER_DNS_HIJACKED', 'TUN_ADAPTER_LEFT'].includes(i.code));
-    if ((dnsBroken || process.env.LEAD_SECURE_DNS === '1') && enableProfileSecureDns(spec.profileDir)) {
-     log('warn', 'xhs', '检测到 DNS 异常，已为小红书浏览器启用安全 DNS（阿里/腾讯 DoH）');
-    }
-   } catch {}
-  }
-  if (networkArgs.length) log('info', 'xhs', `小红书浏览器 [${spec.slot}] 启动参数：` + networkArgs.join(' '));
-  const port = fixedPort || await pickFreePort();
-  const tryPort = async p => {
-   const args = [
-    `--remote-debugging-port=${p}`,
-    `--user-data-dir=${spec.profileDir}`,
-    '--no-first-run',
-    '--no-default-browser-check',
-    '--disable-blink-features=AutomationControlled',
-    ...networkArgs,
-    ...(visible
-     ? (minimized
-      ? [`--window-size=${spec.windowSize || '1536,864'}`, '--window-position=-3200,-3200', 'https://www.xiaohongshu.com/explore']
-      : ['--new-window', `--window-size=${spec.windowSize || '1536,864'}`, 'https://www.xiaohongshu.com/explore'])
-     : ['--headless=new', 'about:blank'])
-   ];
-   browserProc = spawn(exe, args, {stdio: 'ignore', windowsHide: false, detached: true});
-   browserProc.unref();
-   const deadline = Date.now() + 15000;
-   while (Date.now() < deadline) {
-    if (await isPortAlive(p)) {
-     if (isDefaultSlot) debugPort = p;
-     savePort(p, spec.portFile, localProxyUrl);
-     return p;
-    }
-    await new Promise(r => setTimeout(r, 300));
-   }
-   return 0;
-  };
-  let started = await tryPort(port);
-  if (!started) {
-   const fallbackPort = await pickFreePort();
-   started = await tryPort(fallbackPort);
-  }
-  if (!started) throw Error('小红书 Edge 浏览器启动超时，请先双击项目目录的「启动小红书浏览器.cmd」后重试');
-  return started;
- }
-
- async function getPageTarget(port) {
-  const list = await (await fetcher(`http://127.0.0.1:${port}/json/list`, {signal: AbortSignal.timeout(4000)})).json();
-  const pages = list.filter(t => t.type === 'page' && t.webSocketDebuggerUrl);
-  const page = pages.find(t => /^https:\/\/www\.xiaohongshu\.com\//.test(t.url || '')) || pages.find(t => /^(about:blank|chrome:\/\/newtab|edge:\/\/newtab)/.test(t.url || '')) || pages[0];
-  if (page) return page.webSocketDebuggerUrl;
-  const created = await (await fetcher(`http://127.0.0.1:${port}/json/new?https://www.xiaohongshu.com/explore`, {method: 'PUT', signal: AbortSignal.timeout(4000)})).json();
-  if (!created?.webSocketDebuggerUrl) throw Error('无法打开小红书浏览器标签页');
-  return created.webSocketDebuggerUrl;
- }
-
- async function withPage(fn, {visible = true, waitIdleMs = 25000, minimized = true, account = null} = {}) {
-  const effAccount = pickFallbackAccount(account);
-  const deadline = Date.now() + waitIdleMs;
-  while (busy) {
-   if (Date.now() >= deadline) throw Error('小红书浏览器正在执行其他任务，请稍后重试');
-   await new Promise(r => setTimeout(r, 400));
-  }
-  busy = true;
-  let cdp;
-  try {
-   const port = await ensureBrowser({visible, minimized, account: effAccount});
-   const wsUrl = await getPageTarget(port);
-   cdp = new CDPClient(wsUrl);
-   await cdp.connect();
-   await cdp.send('Page.enable');
-   await cdp.send('Network.enable');
-   await cdp.send('Emulation.setFocusEmulationEnabled', {enabled: true}).catch(() => {});
-   if (effAccount) await applyCdpSandboxEmulation(cdp, effAccount);
-   return await fn(cdp);
-  } finally {
-   cdp?.close();
-   busy = false;
-  }
  }
 
  async function readLoginInfo(cdp, navigate = false, targetAccount = null) {
@@ -452,6 +211,7 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
    const wf = get('workflow-config');
    if (!wf?.accountId) {
     put('config', {
+     ...wf,
      id: 'workflow-config',
      enabled: wf?.enabled ?? true,
      accountId: account.id,
@@ -474,16 +234,17 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
   const isDefaultSlot = spec.slot === 'default' && !spec.account?.proxyUrl;
   const fixedPort = isDefaultSlot ? Number(process.env.LEAD_XHS_DEBUG_PORT || 9223) : spec.basePort;
   let activePort = 0;
-  if (isDefaultSlot && await isPortAlive(fixedPort)) activePort = fixedPort;
-  else if (isDefaultSlot && await isPortAlive(debugPort)) activePort = debugPort;
+  if (await isPortAlive(fixedPort)) activePort = fixedPort;
+  else if (isDefaultSlot && await isPortAlive(currentPort())) activePort = currentPort();
   else if (await isPortAlive(readSavedPort(spec.portFile))) activePort = readSavedPort(spec.portFile);
 
   if (!activePort && launch && existsSync(spec.profileDir)) {
    try {
-    activePort = await ensureBrowser({visible: true, minimized: true, account});
-    log('info', 'xhs', `小红书浏览器 [${spec.slot}] 未运行，已自动以最小化方式重新启动`);
-    await new Promise(r => setTimeout(r, 3500));
-    return withPage(cdp => readLoginInfo(cdp, true, account), {visible: true, minimized: true, account});
+    return await withPage(async cdp => {
+     log('info', 'xhs', `小红书浏览器 [${spec.slot}] 未运行，已自动以最小化方式重新启动`);
+     await new Promise(r => setTimeout(r, 3500));
+     return readLoginInfo(cdp, true, effAccount);
+    }, {visible: true, minimized: true, account: effAccount});
    } catch (error) {
     log('error', 'xhs', '自动启动小红书浏览器失败：' + error.message);
    }
@@ -499,8 +260,6 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
     at: now()
    });
   }
-  if (isDefaultSlot) debugPort = activePort;
-  savePort(activePort, spec.portFile);
   return withPage(cdp => readLoginInfo(cdp, false, effAccount), {visible: true, minimized: true, account: effAccount});
  }
 
@@ -614,16 +373,29 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
   }, {visible: true, account});
  }
 
- async function searchFeeds({keyword, sort = 'general', maxNotes = 25, page = 1} = {}) {
+ async function searchFeeds({keyword, sort = 'general', timeFilter='不限', noteType='不限', maxNotes = 25, page = 1} = {}) {
   return withPage(async cdp => {
    const captured = [];
+   const filters={timeFilter,noteType,at:Date.parse(now())};
    const seenIds = new Set();
-   let hasMore = false;
+   const firstPage = Math.max(1, Math.trunc(Number(page) || 1));
+   const limit = Math.max(1, Math.trunc(Number(maxNotes) || 25));
+   let hasMore;
+   let lastPage = 0;
+   let foundRequestedPage = false;
    const reqIds = [];
+   const requestPages = new Map();
 
+   const offRequest = cdp.on('Network.requestWillBeSent', ({requestId, request}) => {
+    if (request.method !== 'POST' || !request.url.includes('/api/sns/web/v1/search/notes')) return;
+    try {
+     const requestPage = Number(JSON.parse(request.postData).page);
+     if (Number.isInteger(requestPage) && requestPage > 0) requestPages.set(requestId, requestPage);
+    } catch {}
+   });
    const offRecv = cdp.on('Network.responseReceived', params => {
     const u = params?.response?.url || '';
-    if (u.includes('/api/sns/web/v1/search/notes') && params.response.status === 200) {
+    if (u.includes('/api/sns/web/v1/search/notes') && params.response.status === 200 && requestPages.has(params.requestId)) {
      reqIds.push(params.requestId);
     }
    });
@@ -651,21 +423,29 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
     }
 
     // 支持多页补采与较大笔记上限：向下滚动页面触发后续搜索分页 XHR
-    const scrollRounds = Math.min(5, Math.max(Number(page) > 1 ? Number(page) : 0, Math.ceil((Number(maxNotes) || 20) / 15) - 1));
+    const scrollRounds = Math.min(9, firstPage - 1 + Math.ceil(limit / 15) - 1);
     for (let s = 0; s < scrollRounds; s++) {
      await cdp.send('Runtime.evaluate', {
-      expression: 'window.scrollBy({top: 1500, behavior: "smooth"})'
+      expression: 'window.scrollTo({top: document.scrollingElement.scrollHeight, behavior: "instant"})'
      }).catch(() => {});
      await new Promise(r => setTimeout(r, 1600));
     }
 
-    for (const rid of reqIds) {
+    for (const rid of reqIds.sort((a, b) => requestPages.get(a) - requestPages.get(b))) {
      try {
       const bodyRes = await cdp.send('Network.getResponseBody', {requestId: rid}, 8000);
       const raw = bodyRes?.base64Encoded ? Buffer.from(bodyRes.body, 'base64').toString('utf8') : bodyRes?.body;
       const parsed = JSON.parse(raw || '{}');
-      if (parsed?.data?.has_more) hasMore = true;
-      for (const item of normalizeXhsSearchPayload(parsed)) {
+      const responsePage = requestPages.get(rid);
+      const data = parsed?.data || parsed;
+      if (parsed.success === false || (parsed.code && Number(parsed.code) !== 0) || !Array.isArray(data?.items || data?.feeds)) continue;
+      if (responsePage === firstPage) foundRequestedPage = true;
+      if (responsePage >= lastPage) {
+       lastPage = responsePage;
+       hasMore = data.has_more;
+      }
+      if (responsePage < firstPage) continue;
+      for (const item of normalizeXhsSearchPayload(parsed,filters)) {
        if (!item.id || seenIds.has(item.id)) continue;
        seenIds.add(item.id);
        captured.push(item);
@@ -674,7 +454,7 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
     }
 
     // 兜底：若 XHR 未捕获，从 __INITIAL_STATE__ 读取
-    if (!captured.length) {
+    if (!captured.length && firstPage === 1 && !lastPage) {
      const initRes = await cdp.send('Runtime.evaluate', {
       expression: `(() => {
        try {
@@ -686,7 +466,7 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
      }, 8000).catch(() => null);
      try {
       const parsed = JSON.parse(initRes?.result?.value || '{}');
-      for (const item of normalizeXhsSearchPayload(parsed)) {
+      for (const item of normalizeXhsSearchPayload(parsed,filters)) {
        if (!item.id || seenIds.has(item.id)) continue;
        seenIds.add(item.id);
        captured.push(item);
@@ -694,28 +474,47 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
      } catch {}
     }
    } finally {
+    offRequest();
     offRecv();
    }
 
-   if (!captured.length) throw Error('小红书搜索未获取到笔记列表（可能登录态失效或触发了验证，请检查小红书浏览器窗口）');
-   return {items: captured.slice(0, Math.max(15, Number(maxNotes) || 25)), has_more: hasMore || captured.length >= 8};
+   if ((!captured.length && hasMore !== false && lastPage < firstPage) || (lastPage > firstPage && !foundRequestedPage)) {
+    throw Error('小红书搜索未获取到第 ' + firstPage + ' 页笔记（请检查网络和小红书浏览器窗口）');
+   }
+   return {items: captured.slice(0, limit), has_more: captured.length > limit || (hasMore ?? captured.length > 0)};
   }, {visible: true, minimized: true});
  }
 
- async function feedDetail({feedId, xsecToken = '', maxComments = 40, account = null} = {}) {
-  return withPage(async cdp => {
+ async function feedDetail({feedId, xsecToken = '', maxComments = 40, account = null, requireCommentList = false, fullCommentList = false} = {}) {
+  return withPage(cdp=>readFeedDetail(cdp,{feedId,xsecToken,maxComments,requireCommentList,fullCommentList}),{visible:true,minimized:true,account});
+ }
+
+ async function readFeedDetail(cdp,{feedId,xsecToken,maxComments,requireCommentList,fullCommentList}) {
    const commentReqIds = [];
    const feedReqIds = [];
    const offRecv = cdp.on('Network.responseReceived', params => {
     const u = params?.response?.url || '';
     if (params.response.status !== 200) return;
-    if (u.includes('/api/sns/web/v2/comment/page')) commentReqIds.push(params.requestId);
+    if (u.includes('/api/sns/web/v2/comment/page')) {
+     if (!requireCommentList || new URL(u).searchParams.get('note_id') === String(feedId)) {
+      commentReqIds.push({id: params.requestId, url: u});
+     }
+    }
     else if (u.includes('/api/sns/web/v1/feed')) feedReqIds.push(params.requestId);
    });
 
    let noteInfo = {id: String(feedId), title: '', desc: '', user_info: {user_id: '', nickname: ''}};
    const comments = [];
    const seen = new Set();
+   let lastCommentPage, commentPageUrl;
+   function addComments(parsed) {
+    for (const c of normalizeXhsCommentsPayload(parsed)) {
+     if (seen.has(c.id)) continue;
+     seen.add(c.id);
+     comments.push(c);
+     if (!fullCommentList && comments.length >= maxComments) break;
+    }
+   }
 
    try {
     // 后台读帖/热帖蹲守/回复核验严禁抢占前台焦点，避免持续弹窗打扰运营
@@ -781,252 +580,307 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
     }
 
     // 解析官方评论分页 XHR
-    for (const rid of commentReqIds) {
+    for (const {id, url} of commentReqIds) {
      try {
-      const bodyRes = await cdp.send('Network.getResponseBody', {requestId: rid}, 8000);
+      const bodyRes = await cdp.send('Network.getResponseBody', {requestId: id}, 8000);
       const raw = bodyRes?.base64Encoded ? Buffer.from(bodyRes.body, 'base64').toString('utf8') : bodyRes?.body;
       const parsed = JSON.parse(raw || '{}');
-      for (const c of normalizeXhsCommentsPayload(parsed)) {
-       if (seen.has(c.id)) continue;
-       seen.add(c.id);
-       comments.push(c);
-       if (comments.length >= maxComments) break;
-      }
+      if (parsed.success === false || (parsed.code && Number(parsed.code) !== 0)) continue;
+      if (Array.isArray(parsed?.data?.comments)) {
+       lastCommentPage = parsed.data;
+       commentPageUrl = url;
+      } else if (requireCommentList) continue;
+      addComments(parsed);
      } catch {}
+    }
+    if (fullCommentList && lastCommentPage?.has_more) {
+     const url = new URL(commentPageUrl);
+     const cursors = new Set([url.searchParams.get('cursor')]);
+     for (let page = 1; page < 3 && lastCommentPage.has_more; page++) {
+      const cursor = lastCommentPage.cursor;
+      if (!cursor || cursors.has(cursor)) break;
+      cursors.add(cursor);
+      url.searchParams.set('cursor', cursor);
+      try {
+       const parsed = await readCommentPage(cdp, url);
+       lastCommentPage = parsed.data;
+       addComments(parsed);
+      } catch { break; }
+     }
     }
    } finally {
     offRecv();
    }
 
    return {note: noteInfo, comments, has_more: false};
-  }, {visible: true, minimized: true, account});
  }
 
- async function readThread({feedId, xsecToken = '', commentId = '', maxComments = 60, account = null} = {}) {
-  const detail = await feedDetail({feedId, xsecToken, maxComments, account});
+ async function readCommentPage(cdp, url) {
+  const res = await cdp.send('Runtime.evaluate', {
+   expression: `(async () => {
+    const response = await fetch(${JSON.stringify(url.href)}, {credentials: 'include',signal:AbortSignal.timeout(8000)});
+    if (!response.ok) throw Error('HTTP ' + response.status);
+    return await response.text();
+   })()`,
+   awaitPromise: true,
+   returnByValue: true
+  }, 10000);
+  const payload = JSON.parse(res?.result?.value || '{}');
+  if (payload.success === false || (payload.code && Number(payload.code) !== 0) || !Array.isArray(payload.data?.comments)) {
+   throw Error('未能读取目标小红书评论列表');
+  }
+  return payload;
+ }
+
+ async function readThread({feedId, xsecToken = '', commentId = '', maxComments = 60, account = null, preflight = false} = {}) {
+  return withPage(async cdp=>{
+  const detail = await readFeedDetail(cdp,{feedId,xsecToken,maxComments,requireCommentList:preflight,fullCommentList:preflight&&!commentId});
   const rows = flattenXhsComments(detail.comments);
   if (commentId) {
-   try {
-    const subRows = await withPage(async cdp => {
-     const res = await cdp.send('Runtime.evaluate', {
-      expression: `(async () => {
-       try {
-        const u = 'https://edith.xiaohongshu.com/api/sns/web/v2/comment/sub/page?note_id=' + encodeURIComponent(${JSON.stringify(String(feedId))})
-         + '&root_comment_id=' + encodeURIComponent(${JSON.stringify(String(commentId))})
-         + '&num=15&cursor=&image_formats=jpg,webp,avif'
-         + (${JSON.stringify(String(xsecToken || ''))} ? '&xsec_token=' + encodeURIComponent(${JSON.stringify(String(xsecToken || ''))}) : '');
-        const r = await fetch(u, { credentials: 'include' });
-        return await r.text();
-       } catch { return '{}'; }
-      })()`,
-      awaitPromise: true,
-      returnByValue: true
-     }, 10000);
-     const parsed = JSON.parse(res?.result?.value || '{}');
-     const list = parsed?.data?.comments || [];
-     return list.map(c => {
-      const u = c.user_info || c.userInfo || {};
-      const target = c.target_comment || c.targetComment || {};
-      const id = String(c.id || c.comment_id || '');
-      return {
-       id,
-       comment_id: id,
-       content: String(c.content || c.text || ''),
-       create_time: Number(c.create_time || c.createTime || 0),
-       parentId: String(commentId),
-       target_comment_id: String(target.id || commentId),
-       target_comment: target.id ? {id: String(target.id)} : {id: String(commentId)},
-       user_info: {user_id: String(u.user_id || u.userId || ''), nickname: String(u.nickname || '')}
-      };
-     }).filter(x => x.id);
-    }, {visible: true, minimized: true, account});
-    const seen = new Set(rows.map(r => r.id));
-    for (const s of subRows || []) {
-     if (!seen.has(s.id)) { seen.add(s.id); rows.push(s); }
-    }
-   } catch {}
+   const rootId = rows.find(row => row.id === String(commentId))?.parentId || String(commentId);
+   const seen = new Set(rows.map(row=>row.id));
+   const limit=Math.max(1,Math.trunc(Number(maxComments)||60));
+   const pageSize=Math.min(20,limit);
+   const maxPages=Math.min(5,Math.ceil(limit/pageSize));
+   let cursor='', count=0;
+   for(let page=0;page<maxPages&&count<limit;page++){
+    try{
+      const url = new URL('https://edith.xiaohongshu.com/api/sns/web/v2/comment/sub/page');
+      for (const [name, value] of Object.entries({note_id: feedId, root_comment_id: rootId, num: pageSize, cursor, image_formats: 'jpg,webp,avif'})) {
+       url.searchParams.set(name, String(value));
+      }
+      if (xsecToken) url.searchParams.set('xsec_token', xsecToken);
+      const payload = await readCommentPage(cdp, url);
+      const data = payload.data;
+      for (const row of flattenXhsComments(normalizeXhsCommentsPayload(payload))) {
+       if(seen.has(row.id))continue;
+       seen.add(row.id);
+       rows.push({...row, parentId: row.parentId || rootId, target_comment_id: row.target_comment_id || rootId});
+       if(++count>=limit)break;
+      }
+      if (!data.has_more) break;
+      if (!data.cursor || data.cursor === cursor) break;
+      cursor = data.cursor;
+    }catch(error){log('warn','xhs','小红书楼中楼暂不可读，保留已读取评论：'+error.message);break;}
+   }
   }
   return rows;
+  },{visible:true,minimized:true,account});
+ }
+
+ async function prepareReplyPage(cdp,feedId,xsecToken,commentId,content) {
+  // 后台读帖/热帖蹲守/回复核验严禁抢占前台焦点，避免持续弹窗打扰运营
+  const targetUrl = `https://www.xiaohongshu.com/explore/${encodeURIComponent(feedId)}${xsecToken ? `?xsec_token=${encodeURIComponent(xsecToken)}&xsec_source=pc_feed` : ''}`;
+  // 若当前标签页已停留在目标笔记页且内容已就绪（如发前预读刚打开），直接复用避免短时间重复加载触发风控
+  const alreadyRes = await cdp.send('Runtime.evaluate', {
+   expression: `(() => {
+    const onFeed = location.pathname.includes('/explore/' + ${JSON.stringify(encodeURIComponent(feedId))});
+    const hasNote = !!document.querySelector('#detail-title, .note-content, .comments-container, #content-textarea, .engage-bar-container');
+    const txt = (document.body?.innerText || '').slice(0, 600);
+    const blocked = /安全验证|滑块验证|请完成验证|验证码|当前笔记暂时无法浏览|笔记不存在|已被删除/.test(txt);
+    return onFeed && hasNote && !blocked;
+   })()`,
+   returnByValue: true
+  }, 4000).catch(() => null);
+  if (!alreadyRes?.result?.value) {
+   await cdp.send('Page.navigate', {url: targetUrl});
+   await new Promise(r => setTimeout(r, 3500));
+  }
+
+  // 检查是否触发小红书安全验证或笔记不可访问
+  const pageCheck = await cdp.send('Runtime.evaluate', {
+   expression: `(() => {
+    const txt = (document.body?.innerText || '').slice(0, 600);
+    const captcha = /安全验证|滑块验证|请完成验证|验证码/.test(txt);
+    const gone = /当前笔记暂时无法浏览|笔记不存在|已被删除/.test(txt);
+    const hasNote = !!document.querySelector('#detail-title, .note-content, .comments-container, #content-textarea, .engage-bar-container');
+    return { captcha, gone, hasNote, url: location.href };
+   })()`,
+   returnByValue: true
+  }, 8000);
+  const pc = pageCheck?.result?.value || {};
+  if (pc.captcha) {
+   throw Object.assign(Error('小红书触发安全验证：请在已打开的小红书 Edge 窗口中手动完成滑块验证后重试'), {definitelyUnsent: true});
+  }
+  if (pc.gone) {
+   throw Object.assign(Error('目标小红书笔记已删除或不可访问'), {definitelyUnsent: true});
+  }
+  if (!pc.hasNote) {
+   throw Object.assign(Error('小红书笔记详情页未完整加载（可能 xsec_token 已失效，请先重新采集刷新）'), {definitelyUnsent: true});
+  }
+
+  // 若为二级回复：在评论区定位目标评论并点击「回复」按钮（最多滚动 18 屏，触底提前结束）
+  if (commentId) {
+   let clickedReply = false;
+   let stuckCount = 0;
+   let lastScrollTop = -1;
+   for (let attempt = 0; attempt < 18 && !clickedReply; attempt++) {
+    const locate = await cdp.send('Runtime.evaluate', {
+     expression: `(() => {
+      const cid = ${JSON.stringify(String(commentId))};
+      const item = document.querySelector('#comment-' + cid)
+       || document.querySelector('[id*="' + cid + '"]')
+       || document.querySelector('[data-comment-id="' + cid + '"]');
+      if (!item) {
+       // 展开折叠的二级回复（最多点 2 个，避免瞬间触发过多请求）
+       let expanded = 0;
+       for (const el of Array.from(document.querySelectorAll('.show-more, [class*="show-more"], span, div'))) {
+        if (expanded >= 2) break;
+        const t = (el.innerText || '').trim();
+        if (/^展开\s*\d*\s*条?回复$|^展开更多回复$/.test(t)) {
+         const r = el.getBoundingClientRect();
+         if (r.width > 10 && r.height > 10 && r.top >= -100 && r.top <= window.innerHeight + 200) {
+          el.click();
+          expanded++;
+         }
+        }
+       }
+       const candidates = [
+        document.querySelector('.note-scroller'),
+        document.querySelector('.interaction-container'),
+        document.querySelector('.comments-container'),
+        document.scrollingElement
+       ].filter(Boolean);
+       const scroller = candidates.find(el => el.scrollHeight > el.clientHeight + 20) || document.scrollingElement;
+       const prev = scroller ? scroller.scrollTop : window.scrollY;
+       if (scroller && scroller.scrollHeight > scroller.clientHeight + 20) {
+        scroller.scrollTop += 750;
+       } else {
+        window.scrollBy(0, 750);
+       }
+       const next = scroller ? scroller.scrollTop : window.scrollY;
+       return { found: false, prev, next, expanded };
+      }
+      item.scrollIntoView({ behavior: 'instant', block: 'center' });
+      const replyBtn = item.querySelector('.reply.icon-container, .reply, [class*="reply-btn"]')
+       || Array.from(item.querySelectorAll('span, div, button')).find(el => (el.innerText || '').trim() === '回复');
+      if (!replyBtn) return { found: true, btn: null };
+      const r = replyBtn.getBoundingClientRect();
+      return { found: true, btn: { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) } };
+     })()`,
+     returnByValue: true
+    }, 8000);
+    const loc = locate?.result?.value;
+    if (loc?.btn && Number.isFinite(loc.btn.x)) {
+     await cdp.send('Input.dispatchMouseEvent', {type: 'mouseMoved', x: loc.btn.x, y: loc.btn.y});
+     await cdp.send('Input.dispatchMouseEvent', {type: 'mousePressed', x: loc.btn.x, y: loc.btn.y, button: 'left', clickCount: 1});
+     await cdp.send('Input.dispatchMouseEvent', {type: 'mouseReleased', x: loc.btn.x, y: loc.btn.y, button: 'left', clickCount: 1});
+     await new Promise(r => setTimeout(r, 550));
+     // 校验输入框是否真正进入「回复」态；未进入则补发一次 DOM click() 防止物理坐标在最小化窗口下失效
+     const inReply = await cdp.send('Runtime.evaluate', {
+      expression: `(() => {
+       const cid = ${JSON.stringify(String(commentId))};
+       const ph = document.querySelector('#content-textarea, [contenteditable="true"].content-input')?.getAttribute('placeholder')
+        || document.querySelector('.input-box, .comment-wrapper, .bottom')?.innerText || '';
+       if (/回复/.test(ph)) return true;
+       const item = document.querySelector('#comment-' + cid) || document.querySelector('[id*="' + cid + '"]');
+       const btn = item?.querySelector('.reply.icon-container, .reply, [class*="reply-btn"]')
+        || Array.from(item?.querySelectorAll('span, div, button') || []).find(el => (el.innerText || '').trim() === '回复');
+       if (btn) btn.click();
+       return !!btn;
+      })()`,
+      returnByValue: true
+     }, 6000).catch(() => null);
+     clickedReply = true;
+     await new Promise(r => setTimeout(r, inReply?.result?.value ? 500 : 750));
+     break;
+    }
+    if (loc && !loc.found) {
+     if (!loc.expanded && loc.next === loc.prev && loc.next === lastScrollTop) {
+      if (++stuckCount >= 2) break;
+     } else {
+      stuckCount = 0;
+      lastScrollTop = loc.next;
+     }
+    }
+    await new Promise(r => setTimeout(r, 500));
+   }
+   if (!clickedReply) {
+    throw Object.assign(Error('无法找到目标评论或回复按钮（commentId: ' + commentId + '）'), {definitelyUnsent: true});
+   }
+  } else {
+   // 一级评论：点击底部评论输入触发区
+   await cdp.send('Runtime.evaluate', {
+    expression: `(() => {
+     const box = document.querySelector('#content-textarea, .content-edit, .input-box, .engage-bar-container .inner');
+     if (box) box.click();
+    })()`
+   }).catch(() => {});
+   await new Promise(r => setTimeout(r, 600));
+  }
+
+  // 聚焦真实输入框并模拟真人键入正文（确保 Vue 编辑器 100% 感知文本变化）
+  const focusRes = await cdp.send('Runtime.evaluate', {
+   expression: `(() => {
+    const el = document.querySelector('#content-textarea')
+     || document.querySelector('[contenteditable="true"].content-input, [contenteditable="true"][id*="comment"], [contenteditable="true"]');
+    if (!el) return false;
+    el.scrollIntoView({ behavior: 'instant', block: 'center' });
+    el.click();
+    el.focus();
+    return true;
+   })()`,
+   returnByValue: true
+  }, 6000);
+  if (!focusRes?.result?.value) {
+   throw Object.assign(Error('无法找到小红书评论输入框'), {definitelyUnsent: true});
+  }
+  await new Promise(r => setTimeout(r, 250));
+  await cdp.send('Input.insertText', {text: String(content)});
+  await new Promise(r => setTimeout(r, 350));
+
+  // 二次校验正文是否已写入编辑器（最小化窗口或聚焦偏移时兜底触发 InputEvent）
+  await cdp.send('Runtime.evaluate', {
+   expression: `(() => {
+    const txt = ${JSON.stringify(String(content))};
+    const el = document.querySelector('#content-textarea')
+     || document.querySelector('[contenteditable="true"].content-input, [contenteditable="true"][id*="comment"], [contenteditable="true"]');
+    if (!el) return false;
+    if ((el.innerText || '').trim().length < 2) {
+     el.focus();
+     el.textContent = txt;
+     el.dispatchEvent(new InputEvent('input', { bubbles: true, data: txt, inputType: 'insertText' }));
+    }
+    return true;
+   })()`,
+   returnByValue: true
+  }, 6000).catch(() => {});
+  await new Promise(r => setTimeout(r, 350));
+
+  // 精准定位真正可见的「发送」按钮（过滤 width/height<=10 的隐藏元素，绝不对左上角 (0,0) 点空气）
+ }
+
+ async function readXhsReceipt(post) {
+  const {response, raw, error, requestSent} = await post.wait(10000);
+  const status = response?.status;
+  if (!requestSent && !status) {
+   throw Object.assign(Error('小红书未观察到评论提交请求，已安全中止（可自动重试）'), {definitelyUnsent: true});
+  }
+  if (error || !status || status >= 500) {
+   throw Object.assign(Error(`小红书提交响应异常：${error || 'HTTP ' + (status || 0)}（可能已写入平台，需回读核验）`), {uncertain: true});
+  }
+  if (status !== 200) {
+   const definitelyUnsent = status >= 400 && status < 500 && status !== 408 && status !== 429;
+   throw Object.assign(Error(`小红书${definitelyUnsent ? '明确拒绝发布' : '提交响应异常'}：HTTP ${status}`), {definitelyUnsent, uncertain: !definitelyUnsent});
+  }
+  let body;
+  try { body = JSON.parse(raw); } catch {}
+  if (body?.success === false || (typeof body?.code === 'number' && body.code !== 0)) {
+   throw Object.assign(Error('小红书明确拒绝发布：' + (body.msg || body.message || body.code)), {definitelyUnsent: true});
+  }
+  const cid = String(body?.data?.comment?.id || body?.data?.id || '');
+  if (!cid && body?.success !== true && body?.code !== 0) {
+   throw Object.assign(Error('小红书提交响应缺少有效回执（需回读核验）'), {uncertain: true});
+  }
+  return {ok: true, cid, raw: body};
  }
 
  async function replyComment({feedId, xsecToken = '', commentId = '', content, account = null} = {}) {
   if (!feedId || !content) throw Object.assign(Error('缺少小红书笔记 ID 或回复正文'), {definitelyUnsent: true});
-  return withPage(async cdp => {
-   let postResp = null;
-   let postHttpStatus = 0;
-   let postRequestId = '';
-   const postReqIds = new Set();
-
-   const offWillSend = cdp.on('Network.requestWillBeSent', params => {
-    const u = params?.request?.url || '';
-    if (u.includes('/api/sns/web/v1/comment/post') && String(params?.request?.method || '').toUpperCase() === 'POST') {
-     postReqIds.add(params.requestId);
-    }
-   });
-   const offRecv = cdp.on('Network.responseReceived', params => {
-    const u = params?.response?.url || '';
-    if (u.includes('/api/sns/web/v1/comment/post') && (postReqIds.has(params.requestId) || !postReqIds.size)) {
-     if (postReqIds.size && !postReqIds.has(params.requestId)) return;
-     postHttpStatus = params.response.status;
-     postRequestId = params.requestId;
-    }
-   });
-   const offFinished = cdp.on('Network.loadingFinished', async params => {
-    if (postRequestId && params.requestId === postRequestId) {
-     try {
-      const bodyRes = await cdp.send('Network.getResponseBody', {requestId: postRequestId}, 8000);
-      const raw = bodyRes?.base64Encoded ? Buffer.from(bodyRes.body, 'base64').toString('utf8') : bodyRes?.body;
-      postResp = JSON.parse(raw || '{}');
-     } catch {
-      postResp = {_parseError: true};
-     }
-    }
-   });
-
-   try {
-    // 后台读帖/热帖蹲守/回复核验严禁抢占前台焦点，避免持续弹窗打扰运营
-    const targetUrl = `https://www.xiaohongshu.com/explore/${encodeURIComponent(feedId)}${xsecToken ? `?xsec_token=${encodeURIComponent(xsecToken)}&xsec_source=pc_feed` : ''}`;
-    await cdp.send('Page.navigate', {url: targetUrl});
-    await new Promise(r => setTimeout(r, 3500));
-
-    // 检查是否触发小红书安全验证或笔记不可访问
-    const pageCheck = await cdp.send('Runtime.evaluate', {
-     expression: `(() => {
-      const txt = (document.body?.innerText || '').slice(0, 600);
-      const captcha = /安全验证|滑块验证|请完成验证|验证码/.test(txt);
-      const gone = /当前笔记暂时无法浏览|笔记不存在|已被删除/.test(txt);
-      const hasNote = !!document.querySelector('#detail-title, .note-content, .comments-container, #content-textarea, .engage-bar-container');
-      return { captcha, gone, hasNote, url: location.href };
-     })()`,
-     returnByValue: true
-    }, 8000);
-    const pc = pageCheck?.result?.value || {};
-    if (pc.captcha) {
-     throw Object.assign(Error('小红书触发安全验证：请在已打开的小红书 Edge 窗口中手动完成滑块验证后重试'), {definitelyUnsent: true});
-    }
-    if (pc.gone) {
-     throw Object.assign(Error('目标小红书笔记已删除或不可访问'), {definitelyUnsent: true});
-    }
-    if (!pc.hasNote) {
-     throw Object.assign(Error('小红书笔记详情页未完整加载（可能 xsec_token 已失效，请先重新采集刷新）'), {definitelyUnsent: true});
-    }
-
-    // 若为二级回复：在评论区定位目标评论并点击「回复」按钮（最多滚动 18 屏，触底提前结束）
-    if (commentId) {
-     let clickedReply = false;
-     let stuckCount = 0;
-     let lastScrollTop = -1;
-     for (let attempt = 0; attempt < 18 && !clickedReply; attempt++) {
-      const locate = await cdp.send('Runtime.evaluate', {
-       expression: `(() => {
-        const cid = ${JSON.stringify(String(commentId))};
-        const item = document.querySelector('#comment-' + cid)
-         || document.querySelector('[id*="' + cid + '"]')
-         || document.querySelector('[data-comment-id="' + cid + '"]');
-        if (!item) {
-         const scroller = document.querySelector('.note-scroller, .comments-container, .interaction-container') || document.scrollingElement;
-         const prev = scroller ? scroller.scrollTop : 0;
-         if (scroller) scroller.scrollTop += 750;
-         const next = scroller ? scroller.scrollTop : 0;
-         return { found: false, prev, next };
-        }
-        item.scrollIntoView({ behavior: 'instant', block: 'center' });
-        const replyBtn = item.querySelector('.reply.icon-container, .reply, [class*="reply-btn"]')
-         || Array.from(item.querySelectorAll('span, div, button')).find(el => (el.innerText || '').trim() === '回复');
-        if (!replyBtn) return { found: true, btn: null };
-        const r = replyBtn.getBoundingClientRect();
-        return { found: true, btn: { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) } };
-       })()`,
-       returnByValue: true
-      }, 8000);
-      const loc = locate?.result?.value;
-      if (loc?.btn && Number.isFinite(loc.btn.x)) {
-       await cdp.send('Input.dispatchMouseEvent', {type: 'mouseMoved', x: loc.btn.x, y: loc.btn.y});
-       await cdp.send('Input.dispatchMouseEvent', {type: 'mousePressed', x: loc.btn.x, y: loc.btn.y, button: 'left', clickCount: 1});
-       await cdp.send('Input.dispatchMouseEvent', {type: 'mouseReleased', x: loc.btn.x, y: loc.btn.y, button: 'left', clickCount: 1});
-       await new Promise(r => setTimeout(r, 550));
-       // 校验输入框是否真正进入「回复」态；未进入则补发一次 DOM click() 防止物理坐标在最小化窗口下失效
-       const inReply = await cdp.send('Runtime.evaluate', {
-        expression: `(() => {
-         const cid = ${JSON.stringify(String(commentId))};
-         const ph = document.querySelector('#content-textarea, [contenteditable="true"].content-input')?.getAttribute('placeholder')
-          || document.querySelector('.input-box, .comment-wrapper, .bottom')?.innerText || '';
-         if (/回复/.test(ph)) return true;
-         const item = document.querySelector('#comment-' + cid) || document.querySelector('[id*="' + cid + '"]');
-         const btn = item?.querySelector('.reply.icon-container, .reply, [class*="reply-btn"]')
-          || Array.from(item?.querySelectorAll('span, div, button') || []).find(el => (el.innerText || '').trim() === '回复');
-         if (btn) btn.click();
-         return !!btn;
-        })()`,
-        returnByValue: true
-       }, 6000).catch(() => null);
-       clickedReply = true;
-       await new Promise(r => setTimeout(r, inReply?.result?.value ? 500 : 750));
-       break;
-      }
-      if (loc && !loc.found) {
-       if (loc.next === loc.prev && loc.next === lastScrollTop) {
-        if (++stuckCount >= 2) break;
-       } else {
-        stuckCount = 0;
-        lastScrollTop = loc.next;
-       }
-      }
-      await new Promise(r => setTimeout(r, 500));
-     }
-     if (!clickedReply) {
-      throw Object.assign(Error('无法找到目标评论或回复按钮（commentId: ' + commentId + '）'), {definitelyUnsent: true});
-     }
-    } else {
-     // 一级评论：点击底部评论输入触发区
-     await cdp.send('Runtime.evaluate', {
-      expression: `(() => {
-       const box = document.querySelector('#content-textarea, .content-edit, .input-box, .engage-bar-container .inner');
-       if (box) box.click();
-      })()`
-     }).catch(() => {});
-     await new Promise(r => setTimeout(r, 600));
-    }
-
-    // 聚焦真实输入框并模拟真人键入正文（确保 Vue 编辑器 100% 感知文本变化）
-    const focusRes = await cdp.send('Runtime.evaluate', {
-     expression: `(() => {
-      const el = document.querySelector('#content-textarea')
-       || document.querySelector('[contenteditable="true"].content-input, [contenteditable="true"][id*="comment"], [contenteditable="true"]');
-      if (!el) return false;
-      el.scrollIntoView({ behavior: 'instant', block: 'center' });
-      el.click();
-      el.focus();
-      return true;
-     })()`,
-     returnByValue: true
-    }, 6000);
-    if (!focusRes?.result?.value) {
-     throw Object.assign(Error('无法找到小红书评论输入框'), {definitelyUnsent: true});
-    }
-    await new Promise(r => setTimeout(r, 250));
-    await cdp.send('Input.insertText', {text: String(content)});
-    await new Promise(r => setTimeout(r, 350));
-
-    // 二次校验正文是否已写入编辑器（最小化窗口或聚焦偏移时兜底触发 InputEvent）
-    await cdp.send('Runtime.evaluate', {
-     expression: `(() => {
-      const txt = ${JSON.stringify(String(content))};
-      const el = document.querySelector('#content-textarea')
-       || document.querySelector('[contenteditable="true"].content-input, [contenteditable="true"][id*="comment"], [contenteditable="true"]');
-      if (!el) return false;
-      if ((el.innerText || '').trim().length < 2) {
-       el.focus();
-       el.textContent = txt;
-       el.dispatchEvent(new InputEvent('input', { bubbles: true, data: txt, inputType: 'insertText' }));
-      }
-      return true;
-     })()`,
-     returnByValue: true
-    }, 6000).catch(() => {});
-    await new Promise(r => setTimeout(r, 350));
-
-    // 精准定位真正可见的「发送」按钮（过滤 width/height<=10 的隐藏元素，绝不对左上角 (0,0) 点空气）
+  let submitAttempted = false;
+  try {
+   return await withPage(async cdp => {
+    await prepareReplyPage(cdp,feedId,xsecToken,commentId,content);
     const sendBtnRes = await cdp.send('Runtime.evaluate', {
      expression: `(() => {
       const visible = el => {
@@ -1049,121 +903,41 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
      throw Object.assign(Error('无法找到可见的小红书评论发送按钮'), {definitelyUnsent: true});
     }
     await cdp.send('Input.dispatchMouseEvent', {type: 'mouseMoved', x: sb.x, y: sb.y});
-    await cdp.send('Input.dispatchMouseEvent', {type: 'mousePressed', x: sb.x, y: sb.y, button: 'left', clickCount: 1});
-    await cdp.send('Input.dispatchMouseEvent', {type: 'mouseReleased', x: sb.x, y: sb.y, button: 'left', clickCount: 1});
-
-    // 若 1.5s 后尚未捕获到评论 POST 请求（常见于窗口最小化导致物理坐标点击失效），自动补发 DOM click()
-    await new Promise(r => setTimeout(r, 1500));
-    if (postReqIds.size === 0 && !postResp) {
-     await cdp.send('Runtime.evaluate', {
-      expression: `(() => {
-       const visible = el => { if (!el || el.disabled) return false; const r = el.getBoundingClientRect(); return r.width > 10 && r.height > 10; };
-       const btn = Array.from(document.querySelectorAll('button, [role="button"], .submit, .submit-btn')).find(b => visible(b) && (b.innerText || '').trim() === '发送')
-        || Array.from(document.querySelectorAll('button.submit, .submit-btn')).find(visible);
-       if (btn) { btn.click(); return true; }
-       return false;
-      })()`,
-      returnByValue: true
-     }, 6000).catch(() => {});
-     await new Promise(r => setTimeout(r, 1500));
-    }
-
-    // 兜底 2：若再等 1.2s 仍未捕获到 POST 请求，聚焦输入框补发 Enter 快捷键提交
-    if (postReqIds.size === 0 && !postResp) {
-     await cdp.send('Runtime.evaluate', {
-      expression: `(() => {
-       const el = document.querySelector('#content-textarea') || document.querySelector('[contenteditable="true"].content-input, [contenteditable="true"]');
-       if (el) el.focus();
-      })()`
-     }, 4000).catch(() => {});
-     await cdp.send('Input.dispatchKeyEvent', {type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13}).catch(() => {});
-     await cdp.send('Input.dispatchKeyEvent', {type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13}).catch(() => {});
-     await new Promise(r => setTimeout(r, 1200));
-    }
-
-    // 等待官方 /api/sns/web/v1/comment/post 响应
-    const waitPostUntil = Date.now() + 10000;
-    while (Date.now() < waitPostUntil && !postResp) {
-     await new Promise(r => setTimeout(r, 350));
-    }
-
-    if (!postHttpStatus) {
-     if (postReqIds.size === 0) {
-      // 抓取现场黑匣子快照，方便一眼定位原因（输入框是否为空 / 发送按钮是否禁用 / 是否弹登录或滑块）
-      const diagRes = await cdp.send('Runtime.evaluate', {
+    const post = observeCommentPost(cdp, '/api/sns/web/v1/comment/post');
+    try {
+     submitAttempted = true;
+     await cdp.send('Input.dispatchMouseEvent', {type: 'mousePressed', x: sb.x, y: sb.y, button: 'left', clickCount: 1});
+     await cdp.send('Input.dispatchMouseEvent', {type: 'mouseReleased', x: sb.x, y: sb.y, button: 'left', clickCount: 1});
+     await new Promise(r => setTimeout(r, 600));
+     if (!post.requestSent) {
+      await cdp.send('Runtime.evaluate', {
        expression: `(() => {
-        const el = document.querySelector('#content-textarea') || document.querySelector('[contenteditable="true"].content-input, [contenteditable="true"]');
-        const txtLen = (el?.innerText || '').trim().length;
-        const btns = Array.from(document.querySelectorAll('button, .submit, .submit-btn')).filter(b => (b.innerText || '').trim() === '发送');
-        const btnInfo = btns.map(b => ({disabled: !!b.disabled, cls: String(b.className || '').slice(0, 40), w: Math.round(b.getBoundingClientRect().width)})).slice(0, 2);
-        const bodyTxt = (document.body?.innerText || '').slice(0, 400);
-        const hasLogin = /登录查看更多|扫码登录|手机号登录/.test(bodyTxt);
-        const hasCaptcha = /安全验证|滑块验证|验证码/.test(bodyTxt);
-        return { txtLen, btnInfo, hasLogin, hasCaptcha };
+        const visible = el => { if (!el || el.disabled) return false; const r = el.getBoundingClientRect(); return r.width > 10 && r.height > 10; };
+        const allBtns = Array.from(document.querySelectorAll('button, [role="button"], .submit, .submit-btn'));
+        const btn = allBtns.find(b => visible(b) && (b.innerText || '').trim() === '发送')
+         || Array.from(document.querySelectorAll('button.submit, .submit-btn')).find(visible);
+        if (btn) btn.click();
        })()`,
        returnByValue: true
-      }, 4000).catch(() => null);
-      const dg = diagRes?.result?.value || {};
-      const hint = dg.hasCaptcha ? '页面弹出滑块验证' : dg.hasLogin ? '小红书登录已过期，请重新扫码' : `输入框字数=${dg.txtLen ?? '?'}，发送按钮=${JSON.stringify(dg.btnInfo || [])}`;
-      throw Object.assign(Error(`小红书发送按钮未触发提交请求（${hint}）`), {definitelyUnsent: true});
+      }, 4000).catch(() => {});
      }
-     throw Object.assign(Error('小红书未收到评论提交响应（可能已写入平台，需回读核验）'), {uncertain: true});
-    }
-    if (postHttpStatus >= 500 || postResp?._parseError) {
-     throw Object.assign(Error(`小红书提交响应异常：HTTP ${postHttpStatus}（可能已写入平台，需回读核验）`), {uncertain: true});
-    }
-    if (postHttpStatus !== 200) {
-     throw Object.assign(Error(`小红书明确拒绝发布：HTTP ${postHttpStatus}`), {definitelyUnsent: postHttpStatus >= 400 && postHttpStatus < 500 && postHttpStatus !== 408 && postHttpStatus !== 429});
-    }
-    if (postResp && (postResp.success === false || (typeof postResp.code === 'number' && postResp.code !== 0))) {
-     throw Object.assign(Error('小红书明确拒绝发布：' + (postResp.msg || postResp.message || postResp.code)), {definitelyUnsent: true});
-    }
-    const cid = String(postResp?.data?.comment?.id || postResp?.data?.id || '');
-    return {ok: true, cid, raw: postResp};
-   } finally {
-    offWillSend();
-    offRecv();
-    offFinished();
-   }
-  }, {visible: true, account});
- }
 
- async function setWindowVisibility({visible = true, account = null} = {}) {
-  return withPage(async cdp => {
-   const winRes = await cdp.send('Browser.getWindowForTarget').catch(() => null);
-   const windowId = winRes?.windowId;
-   if (Number.isInteger(windowId)) {
-    await cdp.send('Browser.setWindowBounds', {windowId, bounds: {windowState: 'normal'}}).catch(() => {});
-    const bounds = visible
-     ? {left: 80, top: 40, width: 1360, height: 860, windowState: 'normal'}
-     : {left: -3200, top: -3200, width: 1440, height: 900, windowState: 'normal'};
-    await cdp.send('Browser.setWindowBounds', {windowId, bounds}).catch(() => {});
-   }
-   if (visible) await cdp.send('Page.bringToFront').catch(() => {});
-   return {ok: true, visible, windowId: windowId ?? null};
-  }, {visible: true, minimized: !visible, account});
- }
-
- function close() {
-  try { browserProc?.kill(); } catch {}
-  browserProc = null;
-  debugPort = 0;
- }
-
-  async function closeAll() {
-   for (const slot of ['default', 'slot-1', 'slot-2', 'slot-3']) {
-    const sp = resolveSandboxSpec(root, 'xhs', {slot});
-    const p = slot === 'default' ? (readSavedPort(sp.portFile) || Number(process.env.LEAD_XHS_DEBUG_PORT || 9223)) : (readSavedPort(sp.portFile) || sp.basePort);
-    await closeBrowserPort(p);
-   }
-   close();
+     return await readXhsReceipt(post);
+    } finally {
+     post.close();
+    }
+   }, {visible: true, account});
+  } catch (err) {
+   if (!submitAttempted && err && typeof err === 'object') err.definitelyUnsent = true;
+   throw err;
   }
+ }
 
   return {
   state: () => ({
    xhsEdge: {
     browserFound: !!findXhsBrowser(),
-    running: !!debugPort,
+    running: !!currentPort(),
     lastCheck: checkState()
    }
   }),

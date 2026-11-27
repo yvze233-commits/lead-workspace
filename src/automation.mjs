@@ -46,7 +46,8 @@ export function installAutomation({all,get,put,now,executor}){
    const repliesDue=cfg.enabled?executions.filter(x=>x.status==='已核验成功'&&!x.nextVisibilityAuditAt&&(!x.monitorStoppedAt||force)&&
     Date.parse(x.lastActivityAt||x.createdAt)>Date.parse(now())-cfg.lookbackDays*86400000&&due(x.nextMonitorAt,force))
     .sort((a,b)=>(a.feedId||'').localeCompare(b.feedId||'')||(a.lastMonitorAt||'').localeCompare(b.lastMonitorAt||'')):[];
-   const audits=executions.filter(x=>x.status==='已核验成功'&&x.nextVisibilityAuditAt&&due(x.nextVisibilityAuditAt,force));
+   const hasDueSends=executions.some(x=>x.status==='待发送'&&due(x.nextSendAt,false));
+   const audits=(!force&&hasDueSends)||cfg.visibilityAuditEnabled===false?[]:executions.filter(x=>x.status==='已核验成功'&&x.nextVisibilityAuditAt&&due(x.nextVisibilityAuditAt,force));
    const auditIds=new Set(audits.map(x=>x.id));
    const repliesOnly=repliesDue.filter(x=>!auditIds.has(x.id));
    const verifyQueue=[...pending,...audits];
@@ -76,5 +77,5 @@ export function installAutomation({all,get,put,now,executor}){
    if(checked)put('automation-run',{id:'automation-last',at:now(),checked,replies,errors});return {checked,replies,errors};
   }finally{running=false;}
  }
- return {tick,state:()=>({automation:{...config(),running,lastRun:get('automation-last'),exceptions:all('execution').filter(x=>x.monitorError).map(x=>({id:x.id,accountId:x.accountId,error:x.monitorError,nextAttemptAt:unsettled(x)?x.nextVerificationAt:x.nextMonitorAt}))}}),configure(b){const intervalMinutes=Number(b.intervalMinutes),maxPerRun=Number(b.maxPerRun),lookbackDays=Number(b.lookbackDays);if(!Number.isInteger(intervalMinutes)||intervalMinutes<2||intervalMinutes>1440||!Number.isInteger(maxPerRun)||maxPerRun<1||maxPerRun>20||!Number.isInteger(lookbackDays)||lookbackDays<1||lookbackDays>30)throw Error('巡检间隔2–1440分钟，每轮1–20条，回看1–30天');return put('config',{id:'automation-config',enabled:!!b.enabled,intervalMinutes,maxPerRun,lookbackDays});}};
+ return {tick,state:()=>({automation:{...config(),running,lastRun:get('automation-last'),exceptions:all('execution').filter(x=>x.monitorError).map(x=>({id:x.id,accountId:x.accountId,error:x.monitorError,nextAttemptAt:unsettled(x)?x.nextVerificationAt:x.nextMonitorAt}))}}),configure(b){const prev=config(),intervalMinutes=Number(b.intervalMinutes),maxPerRun=Number(b.maxPerRun),lookbackDays=Number(b.lookbackDays);if(!Number.isInteger(intervalMinutes)||intervalMinutes<2||intervalMinutes>1440||!Number.isInteger(maxPerRun)||maxPerRun<1||maxPerRun>20||!Number.isInteger(lookbackDays)||lookbackDays<1||lookbackDays>30)throw Error('巡检间隔2–1440分钟，每轮1–20条，回看1–30天');const visibilityAuditEnabled=b.visibilityAuditEnabled!==undefined?b.visibilityAuditEnabled!==false:prev.visibilityAuditEnabled!==false;const visibilityAuditDelayMs=b.visibilityAuditDelayMs!==undefined?Math.max(10000,Number(b.visibilityAuditDelayMs)||120000):prev.visibilityAuditDelayMs;return put('config',{id:'automation-config',enabled:!!b.enabled,intervalMinutes,maxPerRun,lookbackDays,visibilityAuditEnabled,...(visibilityAuditDelayMs!==undefined?{visibilityAuditDelayMs}:{})});}};
 }

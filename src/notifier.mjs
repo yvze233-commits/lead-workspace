@@ -43,7 +43,11 @@ function triggerWindowsDesktopAlert(msg) {
  execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', script], {windowsHide: true, timeout: 5000}, () => {});
 }
 
-export function installNotifier({all, get, put, now, fetcher = fetch, log = () => {}}) {
+const MAX_ATTEMPTS = 5;
+const RETRY_DELAYS_MS = [30000, 60000, 180000, 600000];
+const retryDelay = attempts => RETRY_DELAYS_MS[Math.min(Math.max(0, attempts - 1), RETRY_DELAYS_MS.length - 1)] || 600000;
+
+export function installNotifier({all, get, put, now, fetcher = fetch, desktopAlert = triggerWindowsDesktopAlert, log = () => {}}) {
  const config = () => {
   const c = get('notification-config') || {};
   const sharedWebhook = get('team-sync-roster')?.sharedConfig?.webhookUrl || '';
@@ -109,6 +113,13 @@ export function installNotifier({all, get, put, now, fetcher = fetch, log = () =
    for (const e of replies) {
     const receiptId = 'notification-sent:' + e.id;
     if (get(receiptId)) continue;
+    const retryId = 'notification-retry:' + e.id;
+    const previous = get(retryId);
+    const attempts = Number(previous?.attempts) || 0;
+    if (attempts >= MAX_ATTEMPTS || previous?.status === '失败') continue;
+    const nextAttempt = previous?.nextAttemptAt ? Date.parse(previous.nextAttemptAt) : Date.parse(previous?.at) + retryDelay(attempts);
+    if (nextAttempt > Date.parse(now())) continue;
+    if (!c.effectiveWebhookUrl && !c.desktopNotify) continue;
     const msg = buildMessage(e);
     let webhookOk = false, webhookError = '';
     if (c.effectiveWebhookUrl) {
@@ -120,9 +131,9 @@ export function installNotifier({all, get, put, now, fetcher = fetch, log = () =
       log('warn', 'notify', '客户追问 Webhook 推送失败：' + err.message, {eventId: e.id});
      }
     }
-    if (c.desktopNotify) triggerWindowsDesktopAlert(msg);
-    const prevRetry = get('notification-retry:' + e.id);
-    const prevAttempts = (prevRetry?.attempts || 0) + 1;
+    // Existing retry records have already gone through the desktop notification path.
+    const alreadyAlerted = previous?.desktopAlerted ?? attempts > 0;
+    if (c.desktopNotify && !alreadyAlerted) desktopAlert(msg);
     // 配置了 Webhook 时，只有真正送达成功才写成功回执并计入 sent；未配 Webhook 且开了桌面提醒则直接记已提醒
     const delivered = c.effectiveWebhookUrl ? webhookOk : !!c.desktopNotify;
     if (delivered) {
@@ -130,7 +141,10 @@ export function installNotifier({all, get, put, now, fetcher = fetch, log = () =
      sent++;
      if (webhookOk) log('info', 'notify', `已推送客户「${msg.customerName}」的新追问提醒`, {eventId: e.id});
     } else if (c.effectiveWebhookUrl) {
-     put('notification-retry', {id: 'notification-retry:' + e.id, eventId: e.id, status: prevAttempts >= 3 ? '失败' : '待重试', attempts: prevAttempts, error: webhookError, at: now()});
+     const at = now(), total = attempts + 1;
+     put('notification-retry', {id: retryId, eventId: e.id, status: total >= MAX_ATTEMPTS ? '失败' : '待重试', attempts: total,
+      error: webhookError, at, desktopAlerted: alreadyAlerted || c.desktopNotify,
+      nextAttemptAt: total >= MAX_ATTEMPTS ? null : new Date(Date.parse(at) + retryDelay(total)).toISOString()});
     }
    }
    return {sent};
@@ -140,18 +154,29 @@ export function installNotifier({all, get, put, now, fetcher = fetch, log = () =
  }
 
  function configure(b) {
+  const prev = config();
   const webhookUrl = String(b.webhookUrl || '').trim();
   if (webhookUrl) {
    const u = new URL(webhookUrl);
    if (!['https:', 'http:'].includes(u.protocol)) throw Error('Webhook 地址必须以 https:// 或 http:// 开头');
   }
-  return put('config', {
+  const saved = put('config', {
    id: 'notification-config',
    enabled: b.enabled !== false,
    webhookUrl,
    desktopNotify: b.desktopNotify !== false,
    updatedAt: now()
   });
+  // 更换 Webhook 地址后重置近 24 小时内的失败项，便于修改错地址后自动补推
+  if (webhookUrl && webhookUrl !== prev.webhookUrl) {
+   const cutoff = Date.parse(now()) - 24 * 3600000;
+   for (const rec of all('notification-retry')) {
+    if (['失败', '待重试'].includes(rec.status) && Date.parse(rec.at || 0) >= cutoff) {
+     put('notification-retry', {...rec, status: '待重试', attempts: 0, error: '', nextAttemptAt: now()});
+    }
+   }
+  }
+  return saved;
  }
 
  async function sendTest(b = {}) {
@@ -169,7 +194,7 @@ export function installNotifier({all, get, put, now, fetcher = fetch, log = () =
    url: 'https://www.xiaohongshu.com/explore',
    at: now()
   };
-  if (config().desktopNotify) triggerWindowsDesktopAlert(sample);
+  if (config().desktopNotify) desktopAlert(sample);
   if (!url) throw Error('请先填写企业微信 / 飞书 / 钉钉机器人 Webhook 地址');
   await sendWebhook(url, sample);
   log('info', 'notify', '已发送客户追问 Webhook 测试通知');
