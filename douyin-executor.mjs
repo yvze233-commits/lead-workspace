@@ -91,12 +91,12 @@ class CDPClient {
  }
 }
 
-// 解析标准 JSON 或抖音流式分块（HTTP chunked stream）响应
 // 识别抖音「验证码中间页」/滑块/图片验证页（仅用于检测并暂停、提示人工处理，不做任何自动滑过）
 export function isDouyinVerifyPage(text) {
  return /验证码中间页|请完成下列验证|拖动滑块|完成拼图|Verify to continue|captcha/i.test(String(text || ''));
 }
 
+// 解析标准 JSON 或抖音流式分块（HTTP chunked stream）响应
 export function parseDouyinJsonChunks(rawText) {
  const text = String(rawText || '').trim();
  if (!text) return [];
