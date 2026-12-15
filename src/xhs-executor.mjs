@@ -618,14 +618,28 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
  async function readCommentPage(cdp, url) {
   const res = await cdp.send('Runtime.evaluate', {
    expression: `(async () => {
-    const response = await fetch(${JSON.stringify(url.href)}, {credentials: 'include',signal:AbortSignal.timeout(8000)});
-    if (!response.ok) throw Error('HTTP ' + response.status);
-    return await response.text();
+    try {
+     const response = await fetch(${JSON.stringify(url.href)}, {credentials: 'include',signal:AbortSignal.timeout(8000)});
+     if (!response.ok) return JSON.stringify({__err: 'HTTP ' + response.status});
+     return await response.text();
+    } catch (e) {
+     return JSON.stringify({__err: e?.message || String(e)});
+    }
    })()`,
    awaitPromise: true,
    returnByValue: true
   }, 10000);
-  const payload = JSON.parse(res?.result?.value || '{}');
+  if (res?.exceptionDetails) {
+   throw Error(res.exceptionDetails.exception?.description || res.exceptionDetails.text || '页面脚本执行失败');
+  }
+  const raw = res?.result?.value;
+  let payload = {};
+  if (typeof raw === 'string') {
+   try { payload = JSON.parse(raw || '{}'); } catch { throw Error('评论接口返回非 JSON 文本'); }
+  } else if (raw && typeof raw === 'object') {
+   payload = raw;
+  }
+  if (payload.__err) throw Error(payload.__err);
   if (payload.success === false || (payload.code && Number(payload.code) !== 0) || !Array.isArray(payload.data?.comments)) {
    throw Error('未能读取目标小红书评论列表');
   }
@@ -809,6 +823,8 @@ export function installXhsExecutor({root, all, get, put, now, fetcher = fetch, d
    await new Promise(r => setTimeout(r, 600));
   }
 
+  // 唤醒后台页面焦点（窗口仍在屏幕外不弹桌面），防止 contenteditable 失焦导致点击发送无响应
+  await cdp.send('Page.bringToFront').catch(() => {});
   // 聚焦真实输入框并模拟真人键入正文（确保 Vue 编辑器 100% 感知文本变化）
   const focusRes = await cdp.send('Runtime.evaluate', {
    expression: `(() => {

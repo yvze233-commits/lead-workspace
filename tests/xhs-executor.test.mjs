@@ -98,7 +98,7 @@ test('executor 接入小红书持久化 Edge 引擎：发评拿官方 cid 并回
  assert.equal(released, 0);
 
  // 再测一条明确拒绝（definitelyUnsent）应安全释放占用并标记 发送前失败
- d.put('lead', {...lead, id: 'lead-2', userId: 'buyer-2', commentId: 'c2'});
+ d.put('lead', {...lead, id: 'lead-2', userId: 'buyer-2', feedId: 'note-2', commentId: 'c2'});
  d.put('task', {id: 'task-2', leadId: 'lead-2', userId: 'buyer-2', accountId: 'acc-xhs', status: '待处理'});
  xhsExec.replyComment = async () => { throw Object.assign(Error('小红书明确拒绝发布：内容受限'), {definitelyUnsent: true}); };
  const prep2 = await exec.route('/api/executor/prepare', {taskId: 'task-2', kind: 'reply', content: '零基础入门可以先看老师发音纠音和课后答疑安排。'});

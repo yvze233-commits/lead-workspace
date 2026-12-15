@@ -82,19 +82,28 @@ export function isLowValueComment(text, meta) {
  return waterWords.test(stripped) || freebieBegging.test(stripped);
 }
 
+const learningPainSignal = /(?:想学|零基础|不知道从何入手|不知道怎么学|怎么学|学日语|学韩语|备考|考N[1-5]|考TOPIK|高考日语|改日语|想考|自律不起来|坚持不下来|听不懂|卡在|纠结)/i;
+
 export function hasCourseIntent(lead) {
  const analysis = lead?.analysis;
  const ownWords = compact(lead?.content);
  if (disqualifyReason(ownWords, lead)) return false;
- if (analysis?.value !== '可跟进' || !['高', '中'].includes(analysis.intent)) return false;
- if (['老师机构', '其他', '未知'].includes(analysis.identity)) return false;
- if (!['寻找机构', '比较课程', '费用试听'].includes(analysis.demandType)) return false;
+ if (!['高', '中'].includes(analysis?.intent)) return false;
+ if (['老师机构', '其他', '未知'].includes(analysis?.identity)) return false;
+ const isCoreBuyer = analysis?.value === '可跟进' && ['寻找机构', '比较课程', '费用试听'].includes(analysis?.demandType);
+ const isWarmLearner = ['可跟进', '潜在'].includes(analysis?.value)
+  && ['潜在学员', '家长'].includes(analysis?.identity)
+  && ['寻找机构', '比较课程', '费用试听', '学习方法'].includes(analysis?.demandType)
+  && learningPainSignal.test(ownWords)
+  && ownWords.length >= 6;
+ if (!isCoreBuyer && !isWarmLearner) return false;
  // 若原文直接命中选课信号词直接通过；若为高/中意向且原文非水词、长度>=4且AI给出了原文锚定证据，也允许通过（避免口语选课追问被死正则漏杀）
  if (courseIntentSignals.some(signal => signal.test(ownWords))) return true;
  const evidence = compact(analysis.evidence || '');
  const stripped = plainComment(ownWords);
  const ctx = String(lead?.context || '');
  if (/^(?:蹲|蹲一个|蹲蹲)$/u.test(stripped) && /避雷|排雷|踩坑|吐槽|哪家|机构|网课|日语|韩语/i.test(ctx) && !!evidence && ownWords.includes(evidence)) return true;
+ if (isWarmLearner && !waterWords.test(stripped)) return true;
  return ['高', '中'].includes(analysis.intent) && ownWords.length >= 4 && !!evidence && ownWords.includes(evidence) && !waterWords.test(stripped);
 }
 

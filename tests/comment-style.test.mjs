@@ -44,6 +44,18 @@ test('多场景精准识别：覆盖避雷吃瓜、反广、已有基础考级�
   '挑课一定看正式合同敢不敢写明海归硕博师资标准（不达标直接三倍赔），课后单独建3v1小群逐句语音纠音才不怕踩坑。',
   {automatic: true, leadContent: '哪家机构师资靠谱'}
  ));
+ // 6. senior-voice-16：严禁“人在东京回看”等生硬套话，同时放行自然亲和+轻引好老师话术
+ assert.throws(
+  () => assertCommentStyle(
+   '人在东京回看，选日语课一定要看老师会不会现场纠音。',
+   {automatic: true, leadContent: '日语网课求推荐'}
+  ),
+  /生硬套话开头/
+ );
+ assert.doesNotThrow(() => assertCommentStyle(
+  '刚入门那阵我也差点啃教材啃到劝退，还好后来碰到一个特别耐心的留日老师，每天发语音一句句帮我抠声调和长音，跟着顺了两周突然就开窍啦~',
+  {automatic: true, leadContent: '零基础想学日语求建议'}
+ ));
 });
 
 test('确定性硬防线：精准拦截线上翻车话术并放行高质量自然回复', () => {
@@ -107,5 +119,17 @@ test('确定性硬防线：精准拦截线上翻车话术并放行高质量自�
  assert.doesNotThrow(() => assertCommentStyle(
   '挑课一定看正式合同敢不敢写明海归硕博师资标准（不达标直接三倍赔），课后单独建3v1小群逐句语音纠音才不怕踩坑。',
   {automatic: true, leadContent: '哪家机构师资靠谱'}
+ ));
+ // 6. senior-voice-16：严禁“人在东京回看”等生硬套话，同时放行自然亲和+轻引好老师话术
+ assert.throws(
+  () => assertCommentStyle(
+   '人在东京回看，选日语课一定要看老师会不会现场纠音。',
+   {automatic: true, leadContent: '日语网课求推荐'}
+  ),
+  /生硬套话开头/
+ );
+ assert.doesNotThrow(() => assertCommentStyle(
+  '刚入门那阵我也差点啃教材啃到劝退，还好后来碰到一个特别耐心的留日老师，每天发语音一句句帮我抠声调和长音，跟着顺了两周突然就开窍啦~',
+  {automatic: true, leadContent: '零基础想学日语求建议'}
  ));
 });

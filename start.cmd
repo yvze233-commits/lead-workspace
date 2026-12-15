@@ -1,6 +1,8 @@
 @echo off
+chcp 65001 >nul
 setlocal
 cd /d "%~dp0"
+set "LEAD_ALLOW_INSECURE_HTTP=1"
 attrib -R "%~dp0*" /S /D >nul 2>&1
 set "WORKSPACE_NODE=%~dp0runtime\node\node.exe"
 if not exist "%WORKSPACE_NODE%" set "WORKSPACE_NODE=node"

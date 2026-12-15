@@ -1,4 +1,11 @@
-﻿param([switch]$IncludeLegacyMcp)
+﻿param(
+ [switch]$IncludeLegacyMcp,
+ [switch]$ClientOnly,
+ [string]$AutoPairHubIp = '',
+ [int]$AutoPairHubPort = 8780,
+ [string]$AutoPairCode = '',
+ [string]$AutoPairFingerprint = ''
+)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $outBase = Join-Path $root 'release'
@@ -63,6 +70,16 @@ function Build-Edition {
  }
  $roleJson = if ($Role -eq 'master') { '{"role":"master"}' } else { '{"role":"client"}' }
  Set-Content -LiteralPath (Join-Path $deployDest 'role.json') -Value $roleJson -Encoding UTF8
+ if ($Role -eq 'client' -and $AutoPairHubIp -and $AutoPairCode) {
+  $autoPairObj = [ordered]@{
+   hubIp = $AutoPairHubIp
+   hubPort = $AutoPairHubPort
+   code = $AutoPairCode
+   hubFingerprint = $AutoPairFingerprint
+  }
+  $autoPairJson = ConvertTo-Json -InputObject $autoPairObj -Depth 3
+  Set-Content -LiteralPath (Join-Path $deployDest 'auto-pair.json') -Value $autoPairJson -Encoding UTF8
+ }
 
  # 内置 Node.js 便携运行时
  $nodeDest = Join-Path $pkgDir 'runtime\node'
@@ -139,5 +156,7 @@ function Build-Edition {
  Write-Host "打包完成：$zipPath ($sizeMB MB)" -ForegroundColor Green
 }
 
-Build-Edition -Role 'master' -DirName 'lead-workspace-主控版' -ZipName 'lead-workspace-主控版.zip'
+if (-not $ClientOnly) {
+ Build-Edition -Role 'master' -DirName 'lead-workspace-主控版' -ZipName 'lead-workspace-主控版.zip'
+}
 Build-Edition -Role 'client' -DirName 'lead-workspace-运营分机版' -ZipName 'lead-workspace-运营分机版.zip'

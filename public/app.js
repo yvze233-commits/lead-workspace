@@ -1028,7 +1028,52 @@ function accountWorkspace(){
   </tr>`;
  });
 
- return title('多账号沙箱 · 日韩家宽 IP 与专属人设矩阵','支持单机挂载 2–3 个小红书/抖音账号，按槽位物理隔离 Cookie 与浏览器指纹，独立绑定日本/韩国家宽代理、东京/首尔时区及专属人设（学员/留学前辈/专业老师）。')+'<div class="admin-layout"><div>'+productTable(['账号 / 平台','沙箱槽位 / 语种','人设定位','日韩家宽代理 / 出口属地','状态','操作'],accRows)+sandboxForm+'<details class="advanced-fold"><summary>备用：快速手动登记账号 ID</summary><form id="account-form"><div class="form-grid"><label>运营人<input name="operator" required placeholder="如：雨泽"></label><label>平台用户 ID<input name="platformId" required placeholder="小红书 / 抖音 ID"></label><label>显示名称<input name="name" placeholder="如：雨泽的日语日常"></label></div><div class="form-actions"><button class="primary">登记账号</button></div></form></details>'+wlSection+'</div><div style="display:grid;gap:14px"><aside class="panel admin-aside spot" style="margin:0"><div class="panel-head"><h2>小红书主槽位扫码</h2>'+badge(loginState)+'</div><div class="form-actions"><button data-exec-action="qrcode" class="primary">获取小红书二维码</button><button data-exec-action="status">检查登录</button></div><div id="login-qr" role="status"></div>'+(check?.error?'<div class="record-error">'+esc(check.error)+'</div>':'')+'<small class="field-hint">最近检查：'+(check?.at?time(check.at):'未记录')+'</small></aside><aside class="panel admin-aside spot" style="margin:0"><div class="panel-head"><div><h2>抖音主槽位扫码</h2><p>主槽位或各独立沙箱槽位点击「打开沙箱扫码」均可直接网页内扫码</p></div>'+badge(dyState)+'</div><div class="form-actions"><button data-douyin-action="open" class="primary">获取抖音登录二维码</button><button data-douyin-action="status">检查登录</button></div><div id="douyin-status" role="status"></div>'+(dy?.error?'<div class="record-error">'+esc(dy.error)+'</div>':'')+'<small class="field-hint">账号：'+esc(dy?.username||'未登录')+' · 最近检查：'+(dy?.at?time(dy.at):'未记录')+'</small></aside><aside class="panel admin-aside spot" style="margin:0"><div class="panel-head"><div><h2>扫码网络体检与修复</h2><p>专治开过 Clash/代理后 DNS 污染、二维码加载 500 或空白</p></div>'+badge(netState)+'</div><div class="form-actions"><button type="button" data-network-action="repair" class="primary">一键修复代理与 DNS</button><button type="button" data-network-action="diagnose">重新体检</button></div><div id="network-status">'+netHtml+'</div></aside></div></div>';
+ const pm=state.proxyManager||{subscriptions:[],regions:[],slots:{xhs:{},douyin:{}}};
+ const pmRegionOpts=(sel)=>'<option value="">-- 请选择落地位置 --</option>'+(pm.regions||[]).map(r=>`<option value="${esc(r.id)}" ${sel===r.id?'selected':''}>${esc(r.label)}（共 ${r.total} 节点${r.tested?` · 小红书干净 ${r.xhsClean} / 抖音干净 ${r.douyinClean}`:''}）</option>`).join('');
+ const pmSlotSummary=(label,slot,plat)=>{
+  const eg=slot?.egress?`${slot.egress.ip}（${slot.egress.country||''} ${slot.egress.city||''} · ${slot.egress.isp||''}）`:'尚未测出';
+  const statusTag=slot?.meltdown?badge('已熔断防泄露'):(slot?.activeNode?badge('已锁定干净节点'):badge('未分配'));
+  return `<div style="padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--surface-2,transparent)">
+   <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+    <strong>${esc(label)}（中转端口 :${esc(slot?.port||'')}）</strong>${statusTag}
+   </div>
+   <div style="margin-top:6px;font-size:13px;color:var(--muted)">
+    落地位置：<b>${esc(slot?.regionLabel||'未选择')}</b> ｜ 锁定节点：<code>${esc(slot?.activeNode||'REJECT 阻断中')}</code> ｜ 干净备选：<b>${esc(slot?.cleanCount??0)}</b><br>
+    实测出口：${esc(eg)}
+   </div>
+   ${slot?.meltdownReason?`<div class="record-error" style="margin-top:6px">${esc(slot.meltdownReason)}</div>`:''}
+   <div class="form-actions" style="margin-top:8px">
+    <select data-proxy-select="${plat}" style="min-width:240px">${pmRegionOpts(slot?.region||'')}</select>
+    <button type="button" class="primary" data-proxy-assign="${plat}">切换位置并体检</button>
+    <button type="button" data-proxy-rotate="${plat}">换同地区干净 IP</button>
+   </div>
+  </div>`;
+ };
+ const pmSection=`<section class="panel" style="margin-bottom:16px">
+  <div class="panel-head">
+   <div>
+    <h2>沙盒代理与防拉黑选区中心</h2>
+    <p>只需粘贴机场订阅并选择落地位置；系统自动做无 Cookie 双平台防拉黑体检（识别证书劫持、小红书 461、抖音滑块），兜底强制 REJECT 熔断绝不泄露真实 IP。</p>
+   </div>
+   ${badge(pm.totalNodes?`已解析 ${pm.totalNodes} 节点`:'未配置订阅')}
+  </div>
+  <div style="display:grid;gap:12px">
+   <label>机场订阅地址（支持多行主/备订阅，自动过滤流量/到期信息节点）
+    <textarea id="proxy-subs-input" rows="2" placeholder="https://你的机场订阅地址（每行一条）">${esc((pm.subscriptions||[]).join('\n'))}</textarea>
+   </label>
+   <div class="form-actions">
+    <button type="button" class="primary" data-proxy-sync-subs>解析并同步订阅</button>
+    <button type="button" data-proxy-clear-bl>清空拉黑冷却（小红书 ${pm.blacklistCounts?.xhs||0} / 抖音 ${pm.blacklistCounts?.douyin||0}）</button>
+   </div>
+   <div style="display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(320px,1fr))">
+    ${pmSlotSummary('小红书沙盒代理',pm.slots?.xhs,'xhs')}
+    ${pmSlotSummary('抖音沙盒代理',pm.slots?.douyin,'douyin')}
+   </div>
+   ${(pm.regions||[]).length?`<details class="advanced-fold"><summary>查看各地区节点防拉黑体检明细（${pm.regions.length} 个地区）</summary><div style="margin-top:8px;display:grid;gap:6px">${pm.regions.map(r=>`<div style="font-size:13px;padding:6px 8px;border:1px solid var(--line);border-radius:8px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap"><span><b>${esc(r.label)}</b> · 共 ${r.total} 节点 · ${r.tested?`小红书干净 <b>${r.xhsClean}</b> / 抖音干净 <b>${r.douyinClean}</b>（证书劫持 ${r.certHijack} · 平台拉黑 ${r.xhsBlocked+r.douyinBlocked}）`:'尚未体检'}</span><button type="button" data-proxy-probe-region="${esc(r.id)}">体检此地区</button></div>`).join('')}</div></details>`:''}
+  </div>
+ </section>`;
+
+ return title('多账号沙箱 · 日韩家宽 IP 与专属人设矩阵','支持单机挂载 2–3 个小红书/抖音账号，按槽位物理隔离 Cookie 与浏览器指纹，独立绑定日本/韩国家宽代理、东京/首尔时区及专属人设（学员/留学前辈/专业老师）。')+pmSection+'<div class="admin-layout"><div>'+productTable(['账号 / 平台','沙箱槽位 / 语种','人设定位','日韩家宽代理 / 出口属地','状态','操作'],accRows)+sandboxForm+'<details class="advanced-fold"><summary>备用：快速手动登记账号 ID</summary><form id="account-form"><div class="form-grid"><label>运营人<input name="operator" required placeholder="如：雨泽"></label><label>平台用户 ID<input name="platformId" required placeholder="小红书 / 抖音 ID"></label><label>显示名称<input name="name" placeholder="如：雨泽的日语日常"></label></div><div class="form-actions"><button class="primary">登记账号</button></div></form></details>'+wlSection+'</div><div style="display:grid;gap:14px"><aside class="panel admin-aside spot" style="margin:0"><div class="panel-head"><h2>小红书主槽位扫码</h2>'+badge(loginState)+'</div><div class="form-actions"><button data-exec-action="qrcode" class="primary">获取小红书二维码</button><button data-exec-action="status">检查登录</button></div><div id="login-qr" role="status"></div>'+(check?.error?'<div class="record-error">'+esc(check.error)+'</div>':'')+'<small class="field-hint">最近检查：'+(check?.at?time(check.at):'未记录')+'</small></aside><aside class="panel admin-aside spot" style="margin:0"><div class="panel-head"><div><h2>抖音主槽位扫码</h2><p>主槽位或各独立沙箱槽位点击「打开沙箱扫码」均可直接网页内扫码</p></div>'+badge(dyState)+'</div><div class="form-actions"><button data-douyin-action="open" class="primary">获取抖音登录二维码</button><button data-douyin-action="status">检查登录</button></div><div id="douyin-status" role="status"></div>'+(dy?.error?'<div class="record-error">'+esc(dy.error)+'</div>':'')+'<small class="field-hint">账号：'+esc(dy?.username||'未登录')+' · 最近检查：'+(dy?.at?time(dy.at):'未记录')+'</small></aside><aside class="panel admin-aside spot" style="margin:0"><div class="panel-head"><div><h2>扫码网络体检与修复</h2><p>专治开过 Clash/代理后 DNS 污染、二维码加载 500 或空白</p></div>'+badge(netState)+'</div><div class="form-actions"><button type="button" data-network-action="repair" class="primary">一键修复代理与 DNS</button><button type="button" data-network-action="diagnose">重新体检</button></div><div id="network-status">'+netHtml+'</div></aside></div></div>';
 }
 
 function runtimeWorkspace(){
@@ -1689,6 +1734,58 @@ document.addEventListener('click',async e=>{
     }else{
      toast('代理出口检测失败：'+(res.error||'连接超时'));
     }
+   }finally{b.disabled=false;b.textContent=orig;}
+   return;
+  }
+  if(b.dataset.proxySyncSubs!==undefined){
+   const raw=$('#proxy-subs-input')?.value||'';
+   b.disabled=true;const orig=b.textContent;b.textContent='解析订阅中…';
+   try{
+    const res=await api('proxy/subscriptions',{subscriptions:raw});
+    await refresh();
+    toast(`已解析订阅，共识别 ${res.state?.totalNodes||0} 个有效节点`);
+   }finally{b.disabled=false;b.textContent=orig;}
+   return;
+  }
+  if(b.dataset.proxyAssign){
+   const plat=b.dataset.proxyAssign;
+   const regionId=document.querySelector(`[data-proxy-select="${plat}"]`)?.value||'';
+   if(!regionId){toast('请先选择一个落地位置');return;}
+   b.disabled=true;const orig=b.textContent;b.textContent='防拉黑体检并切换中…';
+   try{
+    const res=await api('proxy/assign',{platform:plat,regionId,autoProbe:true});
+    await refresh();
+    const slot=res.state?.slots?.[plat];
+    toast(slot?.meltdown?`警告：${slot.meltdownReason}`:`已切换到 ${slot?.regionLabel||regionId}，锁定干净节点「${slot?.activeNode||'无'}」`);
+   }finally{b.disabled=false;b.textContent=orig;}
+   return;
+  }
+  if(b.dataset.proxyRotate){
+   const plat=b.dataset.proxyRotate;
+   b.disabled=true;const orig=b.textContent;b.textContent='切换干净 IP 中…';
+   try{
+    const res=await api('proxy/rotate',{platform:plat,blacklistCurrent:false});
+    await refresh();
+    toast(res.meltdown?res.meltdownReason:`已切换至同地区干净节点「${res.activeNode}」`);
+   }finally{b.disabled=false;b.textContent=orig;}
+   return;
+  }
+  if(b.dataset.proxyProbeRegion){
+   const regionId=b.dataset.proxyProbeRegion;
+   b.disabled=true;const orig=b.textContent;b.textContent='体检中…';
+   try{
+    const res=await api('proxy/probe',{regionId});
+    await refresh();
+    toast(`已完成该地区 ${res.tested||0} 个节点的双平台防拉黑体检`);
+   }finally{b.disabled=false;b.textContent=orig;}
+   return;
+  }
+  if(b.dataset.proxyClearBl!==undefined){
+   b.disabled=true;const orig=b.textContent;b.textContent='清空中…';
+   try{
+    await api('proxy/blacklist/clear',{platform:'all'});
+    await refresh();
+    toast('已清空小红书与抖音的 24h 节点拉黑冷却记录');
    }finally{b.disabled=false;b.textContent=orig;}
    return;
   }

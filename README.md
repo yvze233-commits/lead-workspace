@@ -1,69 +1,219 @@
-# 线索站 · 2.0.6 Windows x64 完整试用版
+# 线索站 · Lead Workspace
 
-适用于 Windows x64。运行 `start.cmd` 或 `npm start`，启动后访问 http://127.0.0.1:8770 。小红书默认使用本机持久化 Edge，设置 `LEAD_XHS_ENGINE=mcp` 后启动器会在启动工作台前等待 MCP 就绪。启动器自动重启异常退出的受管服务，重复启动会提示已运行。运行 `stop.cmd` 停止本目录的启动器及其子进程，运行 `scripts\check.cmd` 查看准备情况。
+> **面向小红书 & 抖音的本地优先、零第三方依赖、全自动 AI 线索挖掘与多账号协同运营工作台（Node.js 24+ / 原生 SQLite / CDP 持久化沙盒 / 主控-分机局域网协同）**
 
-便携包自带 Node.js，内部完整包还包含旧版 MCP 执行器与 Chromium。启动时校验包内运行时清单。源码包需要 Node.js 24+。启用 MCP 时，执行器按包内文件、`LEAD_XIAOHONGSHU_MCP_PATH` 指定的绝对路径、PATH 的顺序查找，缺少时自动下载官方 `v2.7.4` Windows x64 执行器并校验 SHA-256。未附带 Chromium 时由执行器在首次运行时下载。后续启动复用本项目的运行时、Cookie 和连接配置。
+![Node.js](https://img.shields.io/badge/Node.js-24%2B-339933?logo=node.js&logoColor=white)
+![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero-blue)
+![SQLite](https://img.shields.io/badge/Storage-node%3Asqlite-003B57?logo=sqlite&logoColor=white)
+![Tests](https://img.shields.io/badge/Tests-202%20Passed-brightgreen)
+![License](https://img.shields.io/badge/License-MIT-yellow)
 
-## 新电脑交付（管理员完成）
+---
 
-1. 解压到新目录，**不要复制其他电脑的 data 目录**；每台电脑独立生成设备身份。
-2. 接入本项目总控台时，在分机「总部同步」填写管理员确认的主控机地址和 6 位配对码；签名指纹可选，填写时会校验。仍使用总控台旧版共享凭证的分机需重新配对。独立的托管接收端仍可通过 `deployment/client.json` 配置其专用设备凭证。
-3. 内部完整包包含 `deployment/services.json`，启动时自动导入 AI 和 TikHub 配置。已有完整接口配置时会继续使用本机配置。
-4. 源码包如需初始化接口，管理员可复制 `deployment/admin.example.json` 到私有目录填写配置，启动后运行 `scripts\admin-setup.cmd "管理员配置文件绝对路径"`。已有数据时使用 `scripts\admin-maintain.cmd` 更新接口。首次扫码登录后，项目自动登记账号并启用自动发布。
-5. 在「评论与回复 → 查看待发评论 → 连接、登录与异常任务修复」扫码并检查登录，实际平台 ID 必须与登记账号一致。启用 MCP 时，内置执行服务默认使用 http://127.0.0.1:18060 。
-6. 在「接口状态」检查连接，先做一次小样本采集，再测试评论流程。
+## 📖 项目简介
 
-内部完整包预置服务凭据，仅通过授权渠道分发。运营电脑首次扫码登录后自动绑定运营账号。
+**Lead Workspace（线索站）** 是一套专为小红书、抖音评论区精准获客与多账号矩阵协同打造的**桌面级本地优先运营工作台**。
 
-## 运营流程
+项目全程基于 **Node.js 24 原生能力（内置 `node:sqlite`、`fetch`、原生 `WebSocket` CDP 协议）** 构建，**零外部 npm 运行时依赖**，单机双击即可启动，同时原生支持**局域网主控台 + 多台运营分机**协同作业、Ed25519 签名配对、一键 LAN OTA 热更新与双平台独立家宽沙盒代理防风控。
 
-- 数据总览：汇总卡片可打开对应明细，日期和账号筛选采用相同口径。
-- 找客户：描述目标、生成方案、启动一次任务或每日查找；系统从帖子评论区识别有明确意向的留言者，随后生成回复并发布到对应留言下。
-- 客户：查看本人原话、需求判断、历史互动与跟进事项。
-- 评论与回复：查看账号、正文和真实反馈。自动任务发布后回读核验，结果未知时继续核验。手动准备的评论由运营确认发送。
-- 接口状态：只读显示模型和最近调用结果。超过 30 分钟的记录不作为实时在线证明。
+### 它解决什么问题？
 
-评论提交后立即调用执行服务读取平台评论。提交报错且可能已送达时，同样立即回读。第一次无法匹配时，相隔约 15 秒、30 秒再各回读一次。正文、作者、时间和目标留言须一致。三次仍无法匹配时记为未确认，保留原发送记录和任务额度。
+| 传统人工 / 粗放脚本痛点 | Lead Workspace 的工程解法 |
+|---|---|
+| 评论区大量水评、同行引流，人工肉眼筛客效率低 | **本地预筛 + AI 语义判客 + 原文锚定复核**，精准识别真实选课/学习意向，自动过滤水评与同行 |
+| 多账号共用 IP / 浏览器环境，频繁弹滑块、掉线、封号 | **物理级多账号浏览器沙盒 + 双平台独立 Mihomo 代理池（Fail-Closed `REJECT` 兜底）**，支持独享家宽持久化与无 Cookie 探针防拉黑 |
+| AI 生成评论模板味重、容易违规封号或在同帖重复刷屏 | **拟真自然口语话术引擎 + 确定性合规硬防线 + AI 二次自审 + 全局底层单帖限额（默认 1 条）** |
+| 发评后不确定是否真的发成功、漏掉客户回复 | **真实 POST 官方 `cid` 回执核验 + 延迟可见性复核 + 每 10 分钟自动回复巡检归因** |
+| 多人/多机运营容易撞车回复同一客户，升级维护麻烦 | **局域网主控 Hub（8780）+ 6 位配对码 + 全团队防撞车名册 + 远程扫码/下发任务 + 一键 LAN OTA 热更新** |
 
-自动回复要求留言本人明确表达选课需求。找班、求推荐、求指路、问哪家、对比课程，以及询问价格、试听或报名的表达属于意向信号，还需结合原话判断。单纯问五十音、学习方法或求资料属于学习交流。
+---
 
-回复正文在生成、准备和发送时都会校验。评论用正在学日语的普通学员口吻，口语、简短（90 字内），只陈述「自动分配与发布」里为该账号填写的真实经历：可以换说法、挑一两点讲，但学校、毕业、考试结果、学习时长、价格等事实必须在经历里出现过，否则拦截。不主动推荐老师、课程或机构，不使用“推给你”等销售表达，不提供联系方式，不引导私聊，不以问句结尾。对方问“最后找到了吗”时只聊自己的找课和学习体验，留白等对方追问；对方问“怎么开始”时才允许给一句入门建议，再接亲历。价格问题只说明帖子是否提供具体价格，不猜费用、班型、课时或效果。同一账号近期评论过于相似时要求换说法重写；示范话术见 `comment-style.mjs`。
+## 🏗 系统架构
 
-## 自动化与上报
+```mermaid
+flowchart LR
+  subgraph Master["管理员主控机 (8770 / 8780)"]
+    UI["Web 工作台 & 总控看板"]
+    HUB["Hub 总控服务 (Ed25519 签名配对 / 增量同步 / OTA 热更新)"]
+    PM["沙盒代理选区中心 (Mihomo 独立控制面 · Fail-Closed REJECT)"]
+  end
 
-默认分类预算每日 200 次、并发 2，到北京时间次日零点恢复。重新分析保留旧判断，界面另显示待重新分析数。自动草稿默认每日 30 次，不等于自动发送。关机期间不执行任务。服务恢复后会自动续跑可恢复的采集故障，发送阶段的记录只回读核验，不会重复提交。
+  subgraph Worker["运营分机 (单机或多机局域网接入)"]
+    COL["采集器 (本机持久化 Edge / TikHub)"]
+    AIQ["AI 判客 & 话术引擎 (全局串行优先级队列 · 防 429)"]
+    WF["全自动工作流 (选客 / 生成 / 合规自审 / 单帖防重)"]
+    EXEC["双平台 CDP 执行器 (小红书 Edge / 抖音 Edge)"]
+    AUTO["回复巡检 & 延迟可见性复核"]
+    DB[("SQLite 本地库 (data/leads.db)")]
+  end
 
-业务数据上报到已配对的总控台或部署配置指定的接收端。首次发送快照，后续发送增量，接收端缺少基线时恢复发送快照。上报排除 API 密钥、执行器凭证和原始平台响应。
+  UI <--> HUB
+  HUB <-->|"局域网增量上报 / 远程指令 / OTA"| WF
+  PM -->|"小红书独享家宽 :19443 / 抖音家宽 :19445"| EXEC
+  COL --> AIQ --> WF --> EXEC --> AUTO
+  COL <--> DB
+  WF <--> DB
+  EXEC <--> DB
+```
 
-如需开启局域网工作台，启动前设置 `LEAD_LAN=1` 和 `LEAD_ADMIN_TOKEN`。浏览器登录用户名为 `admin`，密码为该凭证，API 客户端可使用 Bearer 请求头。总控台 8780 的远程看板和日志使用独立的 `HUB_ADMIN_TOKEN`。局域网 HTTP 上报仍依赖网络本身的访问控制，跨公网的接收地址必须使用 HTTPS。
+---
 
-项目代理中转默认绑定 `127.0.0.1`。共享时设置 `HUB_PROXY_RELAY_HOST` 和 `HUB_PROXY_RELAY_TOKEN`，代理用户名为 `relay`。外部 Mihomo 配置由管理员单独管理，启动器仅在 `LEAD_MANAGE_MIHOMO=1` 时自动启动它。Trojan 默认允许自签证书；如需验证证书，可在上游地址显式设置 `verifyTls=true` 或 `allowInsecure=false`。
+## ✨ 核心功能详解
 
-如需扩展抖音视频相关性判定的内置关键词，启动前设置 `LEAD_DOUYIN_KO_KEYWORDS`（韩语）或 `LEAD_DOUYIN_JA_KEYWORDS`（日语），多个关键词用英文逗号分隔。留空时只使用内置词表。
+### 1. 双平台原生 CDP 持久化浏览器执行器
+- **小红书（[src/xhs-executor.mjs](src/xhs-executor.mjs)）**：基于原生 Edge CDP 持久化登录态，支持关键词搜索（提取实时新鲜 `xsec_token`）、笔记详情与完整楼中楼评论树读取、自动 `Page.bringToFront` 聚焦发布、真实网络层 POST 回执提取官方 `cid` 与 IP 属地。
+- **抖音（[src/douyin-executor.mjs](src/douyin-executor.mjs)）**：支持视频检索、评论读取、网页版懒加载占位框自动 `mousedown + click` 唤醒、请求拦截精准挂载目标 `reply_id` 与官方回执确认，自动规避多标签页堆积。
+- **物理级多账号沙盒（[src/account-sandbox.mjs](src/account-sandbox.mjs)）**：按槽位（`slot-1` ~ `slot-n`）独立隔离用户数据目录、调试端口、窗口分辨率，自动注入匹配地区的时区与 WebRTC 防泄露参数。
 
-## 备份、升级与测试
+### 2. 双平台独立沙盒代理与防拉黑选区中心
+- **独立代理引擎（[src/proxy-manager.mjs](src/proxy-manager.mjs)）**：由工作台托管独立的 Mihomo 进程与控制端口（`19490`），与用户日常代理软件（如 FlClash `7890`）彻底隔离、零冲突。
+- **严格 Fail-Closed 防泄露**：所有平台槽位与代理组兜底策略强制为 `REJECT`，严禁回退 `DIRECT` / `COMPATIBLE` 导致真实本地 IP 暴露；代理不可达时自动熔断并阻止启动浏览器。
+- **无 Cookie 独立探针体检**：通过内部探测端口实测各节点对小红书（证书劫持 / 461 拦截）与抖音（滑块风控）的可用性，自动剔除失效或被拉黑节点，支持**独享静态家宽（HTTP/SOCKS5）持久化绑定**，刷新订阅永不覆盖。
 
-启动器每天在线备份到 `data/backups`。备份含凭据，仅管理员保管。设置了 `DATA_DIR` 时，工作台数据库、备份和升级记录均使用该目录。
+### 3. 全自动获客闭环与防 429 调度
+- **零成本本地预筛 + AI 语义判客（[src/contact-policy.mjs](src/contact-policy.mjs)、[src/customer-intent.mjs](src/customer-intent.mjs)）**：先在本地过滤纯表情、打卡水词、同行/机构自荐与纯免费资料党，再由 AI 结合原帖语境与本人原话锚定意向分档，避免把博主需求误判给评论者。
+- **AI 全局串行互斥 + 优先级插队（[src/server.mjs](src/server.mjs)）**：单机 AI 请求采用优先级串行调度，`comment`（话术生成）与 `audit`（合规审核）自动优先插队于 `classify`（批量判客）之前，并内置 429 冷却保护，彻底避免高并发自相踩踏触发中转站限流。
+- **拟真高转化话术与硬防线（[src/comment-style.mjs](src/comment-style.mjs)）**：支持多档账号人设（在读学员 / 海外前辈 / 专业顾问），结合对方原评语境自动识别场景（避雷吃瓜、反广降调、零基础入门、考级冲刺、在职备考等），内置确定性合规校验（防硬广、防联系方式、防固定报价、防近期话术雷同）。
 
-- 手动备份可运行 `scripts\backup.cmd`，工作台可继续运行。
-- 恢复前运行 `stop.cmd`，再运行 `scripts\restore.cmd "备份路径"`。恢复会自动保存原库为 `before-restore-*.db`，并暂停总部同步，直到管理员核对恢复点。
-- 升级前运行 `stop.cmd`，再运行 `scripts\upgrade.cmd "新版 ZIP 路径"`。将配套的 `.sha256` 文件放在 ZIP 旁。脚本自动校验发布包并备份数据库，保留业务数据和本机接入配置，旧程序文件存于 `data/upgrades`。
+### 4. 底层硬防线：单帖限额 + 全团队防撞车 + 精准核验
+- **全局底层单帖限额（[src/executor.mjs](src/executor.mjs)）**：在 `/api/executor/prepare` 与 `/api/executor/send` 双重入口强制校验同一账号在同一条视频/笔记下的评论上限（默认 `1` 条），无论是全自动工作流还是人工手动操作均无法对同一帖子重复刷评。
+- **团队级防撞车协调（[src/coordination.mjs](src/coordination.mjs)、[src/whitelist.mjs](src/whitelist.mjs)）**：主控台汇总全团队已触达用户与白名单，多台分机绝不重复触达同一客户。
+- **真实回执核验与楼中楼复核**：发送后凭真实 POST 响应中的官方 `cid` 确认状态，区分「真删除/真消失」与「小红书二级楼中楼折叠未展开」，同时每 10 分钟自动巡检新回复并归因到客户跟进档案。
 
-运行 `npm test` 执行 `tests` 目录下的全部 `.mjs` 测试。若 PowerShell 的执行策略禁止运行 `npm.ps1`，使用 `npm.cmd test`。自动测试使用独立临时数据库和模拟服务，不发表真实评论。浏览器完整包验收见 `docs/TEST-REPORT-2.0.3.md`，业务验收见 `docs/TEST-REPORT-2.0.2.md`。
+### 5. 局域网主控-分机协同与一键 OTA 热更新
+- **主控总控台（[src/hub.mjs](src/hub.mjs)、[src/hub-bridge.mjs](src/hub-bridge.mjs)）**：主控机同时运行本地工作台（`8770`）与团队 Hub（`8780`），集中查看所有在线分机的登录态、代理状态、发评战报与 24 小时诊断日志。
+- **远程操控分机**：管理员可在主控端一键给局域网任意分机远程建号、测代理、拉起小红书/抖音登录二维码（扫码即可完成登录）、下发采集与自动发布任务。
+- **Ed25519 签名配对与免配置分机包（[scripts/pack-release.ps1](scripts/pack-release.ps1)）**：支持生成内置便携 Node.js 运行时与一次性 `auto-pair.json` 的分机便携包，新同事解压双击 `start.cmd` 即可自动生成独立设备 ID 完成签名配对上线。
+- **局域网增量热更新（[src/lan-updater.mjs](src/lan-updater.mjs)）**：主控端一键发布代码指纹（SHA-256），全团队在线分机自动增量拉取并在空闲时 1 秒热重启生效。
 
-## 当前边界
+---
 
-- 仅使用执行器当前登录账号，不能自动切换多账号；未登录或账号不匹配会阻止发送。
-- 反馈仅覆盖本系统执行记录与读取范围，最多 100 条父评论及执行器展开的回复。未找到不代表删除，未读到回复不代表无人回复。
-- 私信没有自动发送/收件箱能力；咨询、预约和成交需业务事件记录。
-- 总部接收与协调防重，不支持多电脑客户阶段/备注双向同步。
-- 工作台默认绑定回环。现有页面使用完整状态接口，按需读取可调用 `GET /api/state/records?kind=lead&limit=100`，把返回的 `next` 用作下一页的 `after`。
+## 🚀 快速开始
 
-## 2.0.4 维护入口
+### 环境要求
+- **操作系统**：Windows 10 / 11 (x64)（已安装 Microsoft Edge 浏览器）
+- **运行时**：**Node.js 24+**（便携打包版已自带 Node.js，无需额外安装）
 
-先让 wind7 部署新版接收回执协议，再分发客户端，见 `docs/TEST-REPORT-2.0.4.md`。
+### 1. 克隆并启动
+```bash
+git clone https://github.com/yvze233-commits/lead-workspace.git
+cd lead-workspace
 
-- 使用 MCP 时，先运行 `stop.cmd`，再运行 `scripts\start-visible.cmd` 启动可视模式。使用默认 Edge 引擎时，可双击 `启动小红书浏览器.cmd` 打开扫码窗口。
-- 运行 `scripts\admin-maintain.cmd "配置文件路径"` 更新 AI/TikHub，保留其他配置和业务数据。
-- 运行 `scripts\diagnostics.cmd` 导出脱敏诊断，运行 `scripts\修复网络.cmd` 处理代理残留和 DNS 问题。
-- 自动日备份保留 14 份，人工备份不自动清理。执行日志每满 5 MB 轮转，保留 3 份。
+# Windows 一键启动（启动守护进程、工作台 http://127.0.0.1:8770 与总控 8780）
+start.cmd
+
+# 或直接使用 Node 启动
+npm start
+```
+
+启动后在浏览器访问：
+- **本机工作台**：`http://127.0.0.1:8770`
+- **团队总控看板**：`http://127.0.0.1:8780`（主控角色下自动启用）
+
+停止所有受管进程：
+```bash
+stop.cmd
+```
+
+### 2. 配置 AI 与可选数据源
+1. 打开工作台「**设置 / 接口状态**」，填入兼容 OpenAI 协议的 `baseUrl`、`apiKey` 与 `model`（支持 DeepSeek、GPT、中转聚合等任意 OpenAI Compatible 接口），以及业务简介。
+2. 如需通过 CLI 批量初始化，可复制 `deployment/admin.example.json` 到私有目录填写后执行：
+   ```bash
+   scripts\admin-setup.cmd "D:\private\admin-config.json"
+   ```
+
+### 3. 配置账号沙盒与代理
+1. 进入「**多账号沙箱**」页面：
+   - （可选）在顶部「**沙盒代理与双平台防拉黑选区中心**」添加订阅或绑定小红书 / 抖音独享静态家宽（如 `host:port:user:pass`），一键体检确保节点干净可用。
+   - 新增小红书或抖音账号槽位，设置人设、语种与对应代理端口，点击「**扫码登录**」完成持久化登录（重启不掉线）。
+2. 进入「**找客户**」页面：
+   - 填写目标描述或关键词（支持限定「一天内 / 一周内」）、设定目标评论数，点击启动即可进入**全自动采集 → 判客 → 生成 → 审核 → 发评 → 核验**闭环。
+   - 如需长期无人值守，可在「**定时计划**」中配置每日自动采集任务。
+
+---
+
+## 👥 局域网团队部署（主控 + 多分机）
+
+1. **管理员主控机**：运行 `start.cmd`，在「**团队与日志**」页获取主控局域网 IP、端口（默认 `8780`）、6 位配对码与签名指纹。
+2. **一键打包免配置分机便携包**：
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File scripts\pack-release.ps1 `
+     -ClientOnly `
+     -AutoPairHubIp 192.168.1.100 `
+     -AutoPairHubPort 8780 `
+     -AutoPairCode 123456 `
+     -AutoPairFingerprint <64位主控签名指纹>
+   ```
+   将生成的 `release\lead-workspace-运营分机版.zip` 发给同局域网同事，对方**解压后直接双击 `start.cmd`**，系统将自动完成独立设备 ID 注册与签名配对（配对完成后自动删除一次性 `auto-pair.json`）。
+3. **局域网热更新**：主控机更新代码后，在界面点击「推送热更新」或调用 `POST /api/hub/push-update`，所有在线分机将自动校验 SHA-256 并平滑重启对齐。
+
+---
+
+## ⚙️ 常用环境变量
+
+| 变量名 | 默认值 | 说明 |
+|---|---|---|
+| `PORT` | `8770` | 本机工作台 HTTP 端口 |
+| `HUB_PORT` | `8780` | 团队主控 Hub 端口 |
+| `DATA_DIR` | `./data` | 数据库、日志、备份存储目录 |
+| `LEAD_LAN` | `0` | 设为 `1` 允许局域网访问本机工作台（需配合 `LEAD_ADMIN_TOKEN`） |
+| `LEAD_ADMIN_TOKEN` | 空 | 开启局域网访问时的管理员认证凭证 |
+| `HUB_ADMIN_TOKEN` | 空 | 8780 总控远程看板与日志认证凭证 |
+| `LEAD_ALLOW_INSECURE_HTTP` | `0` | 设为 `1` 允许非标准私网段（如企业 `192.167.x.x` 内网）通过 HTTP 接入主控 |
+| `LEAD_MANAGE_MIHOMO` | `0` | 设为 `1` 由守护进程自动托管独立 Mihomo 沙盒代理 |
+| `LEAD_XHS_ENGINE` | `edge` | 小红书执行引擎，默认本机持久化 Edge，设为 `mcp` 可切回旧版 MCP 兼容模式 |
+
+---
+
+## 📂 项目目录结构
+
+```text
+lead-workspace/
+├── start.cmd / stop.cmd          # Windows 一键启动与安全停止入口
+├── public/                       # 前端单页工作台与团队总控看板 (原生 HTML/CSS/JS)
+├── src/
+│   ├── supervisor.mjs            # 守护进程：自动拉起/监控/热重启工作台、Hub 与代理
+│   ├── server.mjs                # 核心 HTTP API、AI 串行优先级队列、任务编排与安全鉴权
+│   ├── xhs-executor.mjs          # 小红书原生 Edge CDP 采集、发评与楼中楼解析引擎
+│   ├── douyin-executor.mjs       # 抖音原生 Edge CDP 采集、占位框唤醒与回执核验引擎
+│   ├── executor.mjs              # 统一执行状态机、单帖硬拦截、防撞车与可见性复核
+│   ├── campaigns.mjs             # 获客任务调度、容量核算与自动补采引擎
+│   ├── workflow.mjs              # 全自动草稿生成、审核、路由与发布节流流水线
+│   ├── automation.mjs            # 评论区回复定时巡检与客户归因引擎
+│   ├── proxy-manager.mjs         # 双平台独立 Mihomo 沙盒代理池、无 Cookie 探针与独享家宽管理
+│   ├── account-sandbox.mjs       # 多账号物理隔离沙盒与浏览器指纹/代理桥接
+│   ├── comment-style.mjs         # 多人设自然口语话术生成提示词与确定性合规防线
+│   ├── contact-policy.mjs        # 本地低价值预筛、意向信号识别与优先级打分
+│   ├── hub.mjs / hub-bridge.mjs  # 局域网团队总控服务端与分机增量同步/远程指令通道
+│   ├── lan-pairing.mjs           # Ed25519 签名配对与设备凭证签发
+│   └── lan-updater.mjs           # SHA-256 增量清单比对与局域网 OTA 热更新
+├── scripts/                      # 打包发布、数据备份/恢复、网络诊断修复工具
+├── tests/                        # 202 项全量自动化单元测试与端到端回归测试套件
+└── docs/                         # 架构设计、协议规范与版本验收报告
+```
+
+---
+
+## 🧪 自动化测试与运维脚本
+
+本项目内置 **202 项自动化单元测试与端到端回归测试**（覆盖双平台 CDP 执行契约、单帖防刷屏、小红书楼中楼折叠复核、Fail-Closed 代理防泄露、AI 审核幂等、局域网签名配对、增量同步与断电恢复），全部使用独立临时 SQLite 与模拟服务，不发送真实平台请求：
+
+```bash
+# 运行全量测试套件
+npm test
+# 或直接使用 Node 运行
+node --test tests\*.test.mjs tests\tests.mjs
+```
+
+常用维护脚本：
+- `scripts\backup.cmd` / `scripts\restore.cmd`：热备份与安全回滚（默认自动保留最近 14 天日备份）
+- `scripts\diagnostics.cmd`：一键导出脱敏系统诊断报告
+- `scripts\修复网络.cmd`：一键清理代理残留与 DNS 异常
+
+---
+
+## ⚠️ 免责声明与合规说明
+
+1. 本项目以 **MIT License** 开源，仅供学习交流、自动化工程架构研究与合规的私有团队运营效率工具开发使用。
+2. 请严格遵守小红书、抖音等目标平台的用户协议、社区规范及相关法律法规，**严禁用于垃圾刷屏、恶意营销、虚假评论、绕过验证码/安全风控或侵犯他人隐私等违规用途**。
+3. 仓库内不包含任何真实账号 Cookie、API 密钥、代理订阅或用户数据；二次部署时请妥善保管本地 `data/`、`deployment/` 与 `runtime/` 目录，切勿上传至公开仓库。

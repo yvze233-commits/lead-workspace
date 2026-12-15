@@ -645,6 +645,7 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
 
  async function prepareReplyPage(cdp,awemeId,replyId) {
   const videoUrl = `https://www.douyin.com/video/${encodeURIComponent(String(awemeId))}`;
+  await cdp.send('Page.bringToFront').catch(() => {});
   // 建立干净的页面上下文，清除上一次的回复态和旧版本遗留的 XHR Hook。
   const navigation = await cdp.send('Page.navigate', {url: videoUrl}, 35000);
   if (!navigation?.loaderId && !navigation?.errorText) await cdp.send('Page.reload', {}, 35000);
@@ -700,6 +701,23 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
        }
        return null;
       };
+      const wakeGenericPlaceholder = () => {
+       const c = document.querySelector('.comment-input-inner-container') || Array.from(document.querySelectorAll('div, span, p')).find(n => {
+        if (isExcluded(n) || n.children.length > 2) return false;
+        const t = (n.innerText || '').trim();
+        if (!/^(留下你的精彩评论吧|善语结善缘|说点什么|有爱评论)/.test(t) || t.length > 24) return false;
+        const r = n.getBoundingClientRect();
+        return r.width > 40 && r.height > 10 && r.height < 80;
+       });
+       if (c && !isExcluded(c) && c.getBoundingClientRect().width > 40) {
+        c.scrollIntoView({block: 'center'});
+        const r = c.getBoundingClientRect();
+        c.dispatchEvent(new MouseEvent('mousedown', {bubbles: true, clientX: r.left + 80, clientY: r.top + 20}));
+        c.click();
+        return true;
+       }
+       return false;
+      };
       let box = null;
       let fallbackHook = false;
       const cid = ${JSON.stringify(String(replyId))};
@@ -710,6 +728,10 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
        if (!item) {
         if (${allowFallback}) {
          box = findGenericBox();
+         if (!box && wakeGenericPlaceholder()) {
+          box = findGenericBox();
+          if (!box) return {found: false, diag: '已点击唤醒抖音评论占位框'};
+         }
          if (box) fallbackHook = true;
         }
         if (!box) {
@@ -755,6 +777,7 @@ export function installDouyinExecutor({root, all, get, put, now, fetcher = fetch
        }
       } else {
        box = findGenericBox();
+       if (!box && wakeGenericPlaceholder()) box = findGenericBox();
       }
       if (!box && document.activeElement && !isExcluded(document.activeElement)) {
        const ae = document.activeElement;

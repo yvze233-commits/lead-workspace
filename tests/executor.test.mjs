@@ -251,7 +251,7 @@ test('抖音 checkLogin 退回 dy:session/cookie 兜底标识时不误报账号�
  assert.equal(r1.status,'已核验成功');
  assert.equal(r1.platformId,'2986720447695383');
 
- put('lead',{id:'l2',platform:'douyin',userId:'u2',name:'测试客户2',feedId:'7323204960601132329',commentId:'7358131991630349107',sourceType:'comment',content:'同问网课',noteAuthorId:'author1',analysis:{value:'可跟进',intent:'高',demandType:'寻找机构'}});
+ put('lead',{id:'l2',platform:'douyin',userId:'u2',name:'测试客户2',feedId:'7323204960601132330',commentId:'7358131991630349107',sourceType:'comment',content:'同问网课',noteAuthorId:'author1',analysis:{value:'可跟进',intent:'高',demandType:'寻找机构'}});
  put('task',{id:'t2',leadId:'l2',userId:'u2',accountId:'acc-dy',status:'待处理'});
  loginPid='9999999999999999';
  const x2=await service.route('/api/executor/prepare',{taskId:'t2',kind:'reply',content:'可以先听两节试听课对比一下节奏。'});
@@ -377,3 +377,44 @@ for(const platform of ['douyin','xhs']){
   assert.match(result.verificationError,/暂未找到唯一匹配/);
  });
 }
+
+test('executor 底层全局硬拦截：同账号在同一篇帖子/视频下默认最多评论 1 条',async()=>{
+ const rows=new Map(),get=id=>structuredClone(rows.get(id)?.body),all=k=>[...rows.values()].filter(x=>x.kind===k).map(x=>structuredClone(x.body)),put=(kind,body)=>{rows.set(body.id,{kind,body:structuredClone(body)});return body;};
+ put('account',{id:'acc-dy',platform:'douyin',name:'林柚在东京',platformId:'2986720447695383',enabled:true});
+ put('lead',{id:'l1',platform:'douyin',userId:'u1',name:'客户A',feedId:'feed-same',commentId:'c1',sourceType:'comment',content:'求推荐日语课',noteAuthorId:'author1',analysis:{value:'可跟进',intent:'高',demandType:'寻找机构'}});
+ put('lead',{id:'l2',platform:'douyin',userId:'u2',name:'客户B',feedId:'feed-same',commentId:'c2',sourceType:'comment',content:'同求日语老师',noteAuthorId:'author1',analysis:{value:'可跟进',intent:'高',demandType:'寻找机构'}});
+ put('task',{id:'t1',leadId:'l1',userId:'u1',accountId:'acc-dy',status:'待处理'});
+ put('task',{id:'t2',leadId:'l2',userId:'u2',accountId:'acc-dy',status:'待处理'});
+ const service=installExecutor({
+  all,get,put,now:()=>'2026-11-30T03:30:00Z',
+  douyinExec:{
+   checkLogin:async()=>({loggedIn:true,platformId:'2986720447695383',username:'林柚在东京'}),
+   readThread:async()=>[],
+   replyComment:async()=>({ok:true,cid:'cid-1'})
+  }
+ });
+ const x1=await service.route('/api/executor/prepare',{taskId:'t1',kind:'reply',content:'试听时可以直接看老师怎么拆真题和纠发音，思路清楚特别省事~'});
+ await service.route('/api/executor/send',{id:x1.id,confirmedAccountId:'acc-dy'});
+ await assert.rejects(
+  ()=>service.route('/api/executor/prepare',{taskId:'t2',kind:'reply',content:'零基础前期把五十音和声调打牢，后面跟课会轻松很多~'}),
+  /防刷屏拦截：该账号已在同一篇帖子\/视频下评论过/
+ );
+});
+
+test('小红书已有官方 cid 的二级楼中楼回复在延迟复核折叠时保留已核验成功，不误降级为结果未知',async()=>{
+ const rows=new Map(),get=id=>structuredClone(rows.get(id)?.body),all=k=>[...rows.values()].filter(x=>x.kind===k).map(x=>structuredClone(x.body)),put=(kind,body)=>{rows.set(body.id,{kind,body:structuredClone(body)});return body;};
+ put('account',{id:'acc-xhs',platform:'xhs',name:'林柚',platformId:'uid-xhs',enabled:true});
+ put('lead',{id:'l1',platform:'xhs',userId:'u1',name:'桃子酱',feedId:'note-1',xsecToken:'tok-1',commentId:'c1',sourceType:'comment',content:'求分享',noteAuthorId:'author1',analysis:{value:'可跟进',intent:'高',demandType:'学习方法'}});
+ put('execution',{id:'x1',platform:'xhs',taskId:'t1',leadId:'l1',accountId:'acc-xhs',feedId:'note-1',xsecToken:'tok-1',commentId:'c1',kind:'reply',content:'测试回复内容',status:'已核验成功',verifiedCommentId:'cid-official-1',autoVerifyAttempts:3,startedAt:'2026-11-30T03:00:00Z',finishedAt:'2026-11-30T03:00:10Z'});
+ const service=installExecutor({
+  all,get,put,now:()=>'2026-11-30T03:30:00Z',
+  xhsExec:{
+   checkLogin:async()=>({loggedIn:true,platformId:'uid-xhs'}),
+   readThread:async()=>[{id:'other-1',content:'其他一级评论',createTime:Date.parse('2026-11-30T02:00:00Z'),userInfo:{userId:'u9'}}]
+  }
+ });
+ const verified=await service.route('/api/executor/verify',{id:'x1'});
+ assert.equal(verified.status,'已核验成功');
+ assert.equal(verified.visibilityStatus,'楼中楼折叠未展开');
+ assert.equal(verified.verificationError,'');
+});

@@ -10,6 +10,8 @@ hub-data/
 *.log
 *.sha256
 cookies.json
+.vscode/
+deployment/auto-pair.json
 deployment/client.json
 deployment/role.json
 deployment/hub-data/
