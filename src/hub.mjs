@@ -431,11 +431,13 @@ export const hub=http.createServer(async(req,res)=>{
     res.writeHead(decision.allowed?200:409,{'Content-Type':'application/json'});
     return res.end(JSON.stringify(decision));
    }
-   if(!body.id||!Number.isSafeInteger(body.revision)||body.revision<1||(body.mode!=='delta'&&(!body.data||!['events','accounts','executions','collections','calls','customers'].every(k=>Array.isArray(body.data[k])))))throw Error('上报格式无效');
+   const mode=body.mode===undefined?'snapshot':body.mode;
+   if(typeof body.id!=='string'||body.id.length<1||body.id.length>200||!Number.isSafeInteger(body.revision)||body.revision<1||!['snapshot','delta'].includes(mode)||(mode==='snapshot'&&(!body.data||!['events','accounts','executions','collections','calls','customers'].every(k=>Array.isArray(body.data[k])))))throw Error('上报格式无效');
+   body.mode=mode;
    const receipt=immediateTransaction(db,()=>{
     const old=db.prepare('SELECT revision,body FROM devices WHERE id=?').get(body.deviceId);
     const prior=safeJsonParse(old?.body,null);
-    if(body.protocol===2&&old&&(body.revision<old.revision||(prior&&body.revision===old.revision&&prior.id!==body.id))){
+    if(body.protocol===2&&old&&(body.revision<old.revision||(prior&&body.revision===old.revision&&prior.id!==body.id)||(prior&&body.revision===old.revision&&prior.id===body.id&&prior.hash&&body.hash&&prior.hash!==body.hash))){
      return {code:body.revision<old.revision?'revision_regression':'revision_conflict',revision:old.revision,error:'restore reconciliation required'};
     }
     const apply=!old||body.revision>old.revision||(!prior&&body.revision===old.revision);
@@ -496,6 +498,10 @@ export const hub=http.createServer(async(req,res)=>{
   if(req.method==='GET'&&url.pathname==='/'){res.setHeader('Content-Type','text/html; charset=utf-8');return res.end(readFileSync(path.join(root,'public','hub.html')));}
   res.writeHead(404);res.end();
  }catch(e){res.writeHead(400,{'Content-Type':'application/json'});res.end(JSON.stringify({error:e.message}));}
+});
+hub.on('error',error=>{
+ console.error(error.code==='EADDRINUSE'?'总控台端口已被占用，请先停止旧主控服务。':'总控台启动失败：'+error.message);
+ process.exit(error.code==='EADDRINUSE'?98:1);
 });
 // 默认只监听本机；在管理员电脑上直接接收局域网/内网穿透上报时设置 HUB_HOST=0.0.0.0 并配置 HUB_ADMIN_TOKEN
 if(process.env.NODE_ENV!=='test'){

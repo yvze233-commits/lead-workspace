@@ -180,9 +180,15 @@ async function ensureHubProcess() {
   env: {...process.env, HUB_HOST: hubHost, HUB_PORT: String(hubPort)}
  });
  hubChild.once('error',error=>console.error('总控台启动失败：'+error.message));
- hubChild.once('close', () => {
+ hubChild.once('close', code => {
   hubChild = null;
-  if (!stopping) scheduleRestart('总控台',ensureHubProcess,hubBackoff(startedAt));
+  if (stopping) return;
+  if (code === 98) {
+   console.error('总控台端口持续被外部进程占用，请先停止旧主控服务。');
+   stop(1);
+   return;
+  }
+  scheduleRestart('总控台',ensureHubProcess,hubBackoff(startedAt));
  });
 }
 

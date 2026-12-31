@@ -1,6 +1,6 @@
 import {sanitizeReport} from './report-redaction.mjs';
 import {existsSync,readFileSync} from 'node:fs';
-import {diffData} from './sync-protocol.mjs';
+import {diffData,sections} from './sync-protocol.mjs';
 import {createHash,randomUUID} from 'node:crypto';
 import {mergeTeamRoster} from './whitelist.mjs';
 import {validatedReportingUrl} from './reporting-url.mjs';
@@ -23,10 +23,13 @@ export function reportingData({all}){
  const target=id=>{const l=leadsById.get(id);return l?{userId:l.userId,name:l.name,feedId:l.feedId||'',commentId:l.commentId||'',url:l.url,keyword:l.keyword,collectionId:l.collectionId}:null;};
  return sanitizeReport({leads:leads.map(l=>({id:l.id,userId:l.userId,name:l.name,sourceId:l.sourceId,content:l.content,context:l.context,url:l.url,createdAt:l.createdAt,sourcePublishedAt:l.sourcePublishedAt,firstSeenAt:l.firstSeenAt,analyzedAt:l.analyzedAt,status:l.status,analysis:l.analysis,keyword:l.keyword,collectionId:l.collectionId,collectionIds:l.collectionIds,analysisHistory:historyByLead.get(l.id)||[],feedId:l.feedId,commentId:l.commentId,sourceType:l.sourceType,comment:l.comment,draft:l.draft,summary:l.summary})),tasks:all('task'),followups:all('followup'),notes:all('customer-note'),accounts:accounts.map(a=>account(a.id)),events:all('event').map(e=>({...e,account:account(e.accountId),target:target(e.leadId)})),executions:all('execution').map(x=>({id:x.id,accountId:x.accountId,taskId:x.taskId,leadId:x.leadId,kind:x.kind,content:x.content,status:x.status==='发送中'&&(x.sendPhase==='preflight'||x.sendPhase==='coordinating')?'待发送':x.status,sendPhase:x.sendPhase,verificationClosedAt:x.verificationClosedAt,verificationReason:x.verificationReason,aiReview:x.aiReview,createdAt:x.createdAt,finishedAt:x.finishedAt,verifiedAt:x.verifiedAt,verifiedCommentId:x.verifiedCommentId,lastReadAt:x.lastReadAt,lastCommentVisible:x.lastCommentVisible,lastReadCount:x.lastReadCount,monitorError:x.monitorError,error:x.error,account:account(x.accountId),target:{...target(x.leadId),feedId:x.feedId,commentId:x.commentId}})),collections:all('collection').map(j=>({id:j.id,campaign:campaignByCollection.get(j.id),keyword:j.keyword,status:j.status,requests:j.requests,notes:j.notes,added:j.added,duplicates:j.duplicates,skipped:j.skipped,createdAt:j.createdAt,finishedAt:j.finishedAt,analyzed:totals.get(j.id)?.analyzed||0,valuable:totals.get(j.id)?.valuable||0})),customers:all('customer').map(c=>({userId:c.userId,stage:c.stage,ownerAccountId:c.ownerAccountId,tags:c.tags,lostReason:c.lostReason,nextFollowAt:c.nextFollowAt,updatedAt:c.updatedAt})),calls:all('calls').map(c=>({id:c.id,scene:c.scene,success:c.success,ms:c.ms,at:c.at,model:c.model}))});
 }
-export function installReporting({all,get,put,now,fetcher=fetch,managedDeployment=false}){
+export function installReporting({all,get,put,now,fetcher=fetch,managedDeployment=false,managedFile=new URL('../deployment/client.json',import.meta.url)}){
  const defaults={id:'reporting-config',deviceId:randomUUID(),deviceName:'运营电脑',url:'',token:'',enabled:false};
  if(!get(defaults.id))put('config',defaults);
- const managedUrl=new URL('../deployment/client.json',import.meta.url);const managed=managedDeployment&&existsSync(managedUrl)?JSON.parse(readFileSync(managedUrl,'utf8').replace(/^\uFEFF/,'')):null;
+ let managed=null;
+ if(managedDeployment&&existsSync(managedFile)){
+  try{const parsed=JSON.parse(readFileSync(managedFile,'utf8').replace(/^\uFEFF/,''));if(parsed&&typeof parsed==='object'&&!Array.isArray(parsed))managed=parsed;}catch{}
+ }
  if(managed?.url&&managed.token&&!get(defaults.id).pairedAt){
   const c=get(defaults.id);
   if(c.url!==managed.url||c.token!==managed.token||managed.deviceId&&managed.deviceId!==c.deviceId){
@@ -39,12 +42,15 @@ export function installReporting({all,get,put,now,fetcher=fetch,managedDeploymen
  }
  let busy=false;
  const config=()=>get(defaults.id);
+ const safeRevision=value=>Number.isSafeInteger(value)&&value>=0?value:0;
+ const validSnapshot=value=>value&&typeof value==='object'&&!Array.isArray(value)&&sections.every(section=>Array.isArray(value[section]));
  function capture(force=false){
   const c=config();if(!c.enabled||get('reporting-outbox')?.recoveryBlocked)return;
   const data=reportingData({all}),hash=createHash('sha256').update(JSON.stringify(data)).digest('hex');
   if(!force&&get('reporting-last')?.hash===hash)return;
-  const baseline=force?null:get('reporting-baseline');
-  const item={protocol:2,id:randomUUID(),deviceId:c.deviceId,deviceName:c.deviceName,revision:(get('reporting-last')?.revision||0)+1,at:now(),hash,...(baseline?.revision?{mode:'delta',baseRevision:baseline.revision,patch:diffData(baseline.data,data)}:{mode:'snapshot',data})};
+  const baselineRow=force?null:get('reporting-baseline');
+  const baseline=baselineRow&&safeRevision(baselineRow.revision)>0&&validSnapshot(baselineRow.data)?baselineRow:null;
+  const item={protocol:2,id:randomUUID(),deviceId:c.deviceId,deviceName:c.deviceName,revision:safeRevision(get('reporting-last')?.revision)+1,at:now(),hash,...(baseline?{mode:'delta',baseRevision:baseline.revision,patch:diffData(baseline.data,data)}:{mode:'snapshot',data})};
   // Latest full snapshot supersedes older pending snapshots; database stores all business history.
   put('report-outbox',{id:'reporting-outbox',envelope:item,snapshot:data,status:'待上报',failures:get('reporting-outbox')?.failures||0});
   put('report-state',{id:'reporting-last',hash,revision:item.revision});
@@ -72,7 +78,7 @@ export function installReporting({all,get,put,now,fetcher=fetch,managedDeploymen
   const changedTarget=u.href!==c.url||token!==c.token;
   put('config',{...c,...(changedTarget?{hubId:'',hubPublicKey:undefined,logUrl:''}:{}),url:u.href,token,allowInsecureHttp,deviceName:String(b.deviceName||c.deviceName).slice(0,100),enabled:b.enabled===true,coordinationEnabled:b.coordinationEnabled===true});
   put('reporting-baseline',{id:'reporting-baseline',revision:0,data:{}});
-  put('report-state',{id:'reporting-last',hash:'',revision:changedTarget?0:(get('reporting-last')?.revision||0)});
+  put('report-state',{id:'reporting-last',hash:'',revision:changedTarget?0:safeRevision(get('reporting-last')?.revision)});
   if(changedTarget&&get('reporting-outbox'))put('report-outbox',{...get('reporting-outbox'),status:'待上报',recoveryBlocked:false,error:'',failures:0,nextAttemptAt:null});
   return {ok:true};
  }};
