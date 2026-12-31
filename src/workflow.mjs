@@ -176,10 +176,13 @@ export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,publish
   }finally{running=false;}
  }
  function configure(b){
-  const limit=Number(b.dailyDraftLimit),accountId=String(b.accountId||''),current=config();
+  const current=config();
+  const limit=Number(b.dailyDraftLimit===undefined||b.dailyDraftLimit===''?current.dailyDraftLimit:b.dailyDraftLimit);
+  const accountId=b.accountId===undefined?current.accountId:String(b.accountId||'');
   if(!Number.isInteger(limit)||limit<0||limit>200)throw Error('每日自动草稿上限为0–200，0表示不限');
-  if(b.enabled&&!get(accountId)?.platformId)throw Error('请选择默认跟进账号');
-  const submitted=String(b.commentExperience??'').trim();
+  const enabled=b.enabled===undefined?current.enabled:b.enabled===true;
+  if(enabled&&!get(accountId)?.platformId)throw Error('请选择默认跟进账号');
+  const submitted=String(b.commentExperience===undefined?current.commentExperience??'':(b.commentExperience??'')).trim();
   const experience=accountId===current.accountId?(b.commentExperience===undefined?current.commentExperience||'':submitted)
    :submitted===current.commentExperience?'':submitted;
   if(experience.length>experienceMaxLength)throw Error(`可公开的亲历最多${experienceMaxLength}字`);
@@ -193,7 +196,7 @@ export function installWorkflow({all,get,put,now,isBlocked,draft,prepare,publish
   const activeStartHour=b.activeStartHour===undefined||b.activeStartHour===''?current.activeStartHour:Number(b.activeStartHour);
   const activeEndHour=b.activeEndHour===undefined||b.activeEndHour===''?current.activeEndHour:Number(b.activeEndHour);
   if(!Number.isInteger(activeStartHour)||activeStartHour<0||activeStartHour>23||!Number.isInteger(activeEndHour)||activeEndHour<0||activeEndHour>23)throw Error('活跃时段小时需为 0–23 的整数');
-  return put('config',{id:'workflow-config',enabled:b.enabled===true,accountId,dailyDraftLimit:limit,commentExperience:experience,minIntervalSeconds,maxIntervalSeconds,maxCommentsPerFeed,activeHoursEnabled,activeStartHour,activeEndHour});
+  return put('config',{id:'workflow-config',enabled,accountId,dailyDraftLimit:limit,commentExperience:experience,minIntervalSeconds,maxIntervalSeconds,maxCommentsPerFeed,activeHoursEnabled,activeStartHour,activeEndHour});
  }
  function isNonRetryableError(err){
   return /已停用|旧账号已移除|已取消该条|无法找到目标评论或回复按钮|已停止触达|没有明确的选课意向/.test(String(err||''));

@@ -609,6 +609,15 @@ function bindLogin(login,operator){
  if(!config?.accountId)workflow.configure({enabled:config?.enabled??true,accountId:account.id,dailyDraftLimit:config?.dailyDraftLimit??30});
  return account;
 }
+function normalizePlatformAccountId(value){
+ const id=String(value??'').trim();
+ must(id&&id.length<=200,'平台账号ID无效');
+ return id;
+}
+function assertUniquePlatformAccountId(platformId,selfId=''){
+ const duplicate=all('account').find(a=>a.id!==selfId&&String(a.platformId||'').trim()===platformId);
+ must(!duplicate,'该平台账号 ID 已登记');
+}
 let loginCheck,watchLoginUntil=0;
 function checkLogin(){
  if(!loginCheck)loginCheck=executor.route('/api/executor/status',{}).finally(()=>{loginCheck=null;});
@@ -794,33 +803,42 @@ if(method==='GET'&&url==='/api/state')return withStateRows(()=>{const {_deployme
  if(method==='POST'&&url==='/api/leads'){
   const rows=Array.isArray(b)?b:[b];
   must(rows.length<=500,'每批最多 500 条');
-  for(const x of rows)must(x?.userId&&x.content&&x.sourceId,'每条线索需要用户ID、来源ID和原文');
+   for(const x of rows){
+    must(x&&typeof x==='object'&&!Array.isArray(x),'每条线索必须是对象');
+    const userId=String(x.userId??'').trim(),sourceId=String(x.sourceId??'').trim();
+    must((typeof x.userId==='string'||(typeof x.userId==='number'&&Number.isFinite(x.userId)))&&userId&&userId.length<=200&&typeof x.content==='string'&&x.content.trim()&&x.content.length<=10000&&(typeof x.sourceId==='string'||(typeof x.sourceId==='number'&&Number.isFinite(x.sourceId)))&&sourceId&&sourceId.length<=300,'每条线索需要有效的用户ID、来源ID和原文');
+   }
   return immediateTransaction(db,()=>{
    const sourceIds=new Set(all('lead').map(l=>l.sourceId));
    let added=0;
    for(const x of rows){
-    const sourceId=String(x.sourceId);
+     const sourceId=String(x.sourceId).trim();
     if(sourceIds.has(sourceId))continue;
     sourceIds.add(sourceId);
-    put('lead',{id:randomUUID(),userId:String(x.userId),name:String(x.name||x.userId),sourceId,content:String(x.content),context:String(x.context||''),url:String(x.url||''),createdAt:now(),status:'待处理',analysis:null});
+     put('lead',{id:randomUUID(),userId:String(x.userId).trim(),name:String(x.name||x.userId).trim().slice(0,200),sourceId,content:x.content.trim(),context:String(x.context||'').slice(0,10000),url:String(x.url||'').slice(0,2000),createdAt:now(),status:'待处理',analysis:null});
     added++;
    }
    return {added};
   });
  }
- if(method==='POST'&&url==='/api/accounts'){must(b.operator&&b.platformId,'请填写运营和平台账号ID');must(!all('account').some(x=>x.platformId===b.platformId),'该账号已登记');return put('account',normalizeAccountProfile({id:randomUUID(),operator:b.operator,platform:b.platform==='douyin'?'douyin':'xiaohongshu',platformId:b.platformId,name:b.name||b.platformId,slot:b.slot||'default',language:b.language||'all',persona:b.persona||'student',personaBio:b.personaBio||'',proxyUrl:b.proxyUrl||'',region:b.region||'auto',strictProxy:b.strictProxy,status:'已登记 · 登录待验证'}))}
+ if(method==='POST'&&url==='/api/accounts'){
+  must(typeof b.operator==='string'&&b.operator.trim(),'请填写运营人');
+  const platformId=normalizePlatformAccountId(b.platformId);assertUniquePlatformAccountId(platformId);
+  return put('account',normalizeAccountProfile({id:randomUUID(),operator:b.operator.trim().slice(0,100),platform:b.platform==='douyin'?'douyin':'xiaohongshu',platformId,name:String(b.name||platformId).trim().slice(0,200),slot:b.slot||'default',language:b.language||'all',persona:b.persona||'student',personaBio:b.personaBio||'',proxyUrl:b.proxyUrl||'',region:b.region||'auto',strictProxy:b.strictProxy,status:'已登记 · 登录待验证'}));
+ }
  if(method==='POST'&&url==='/api/accounts/save'){
   const old=b.id?get(b.id):null;
   const rawProxy=String(b.proxyUrl!==undefined?b.proxyUrl:(old?.proxyUrl||'')).trim();
   if(rawProxy)parseProxyUrl(rawProxy);
   const plat=(b.platform||old?.platform)==='douyin'?'douyin':'xiaohongshu';
-  const pid=String(b.platformId!==undefined?b.platformId:(old?.platformId||'')).trim()||`${plat==='douyin'?'dy':'xhs'}:pending-${randomUUID().slice(0,8)}`;
+   const pid=normalizePlatformAccountId(String(b.platformId!==undefined?b.platformId:(old?.platformId||'')).trim()||`${plat==='douyin'?'dy':'xhs'}:pending-${randomUUID().slice(0,8)}`);
+   assertUniquePlatformAccountId(pid,old?.id||'');
   const row=normalizeAccountProfile({
    ...(old||{}),
    id:old?.id||randomUUID(),
    platform:plat,
-   operator:String(b.operator||old?.operator||'本机运营').trim(),
-   name:String(b.name||old?.name||'待扫码账号').trim(),
+   operator:String(b.operator||old?.operator||'本机运营').trim().slice(0,100),
+   name:String(b.name||old?.name||'待扫码账号').trim().slice(0,200),
    platformId:pid,
    slot:b.slot||old?.slot||'default',
    language:b.language||old?.language||'all',
@@ -838,6 +856,8 @@ if(method==='GET'&&url==='/api/state')return withStateRows(()=>{const {_deployme
  if(method==='POST'&&url==='/api/accounts/delete'){
   must(b.id,'缺少账号ID');
   db.prepare("DELETE FROM records WHERE kind='account' AND id=?").run(String(b.id));
+  const workflowConfig=get('workflow-config');
+  if(workflowConfig?.accountId===String(b.id))put('config',{...workflowConfig,enabled:false,accountId:'',commentExperience:'',updatedAt:now()});
   return {ok:true};
  }
  if(method==='GET'&&url==='/api/proxy/state')return proxyManager.state();
@@ -931,10 +951,10 @@ if(method==='GET'&&url==='/api/state')return withStateRows(()=>{const {_deployme
 }
 const staticFiles={
  '/':'index.html','/app.js':'app.js','/style.css':'style.css','/campaign-view.js':'campaign-view.js','/insights.js':'insights.js','/motion.js':'motion.js',
- '/logo.webp':'logo.webp','/miku-hero.webp':'miku-hero.webp','/miku-silhouette.webp':'miku-silhouette.webp',
+ '/logo.webp':'logo.webp','/miku-hero.webp':'miku-hero.webp','/miku-silhouette.webp':'miku-silhouette.webp','/lead-flow.svg':'lead-flow.svg',
  '/logo.jpg':'logo.webp','/miku-hero.png':'miku-hero.webp','/miku-silhouette.png':'miku-silhouette.webp'
 };
-const staticTypes={'.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8','.webp':'image/webp'};
+const staticTypes={'.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8','.webp':'image/webp','.svg':'image/svg+xml'};
 const staticCache=new Map();
 function staticAsset(file){
  const filename=path.join(root,'public',file);

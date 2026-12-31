@@ -66,7 +66,7 @@ test('全栈前后端 HTTP 数据交互与真实 Hub 联调验收', async () => 
   await waitReady(`${appBase}/api/health`);
 
   // 1. 静态前端资源全部 HTTP 200
-  for (const asset of ['/?v=1', '/app.js?v=1', '/style.css', '/motion.js', '/campaign-view.js', '/insights.js']) {
+  for (const asset of ['/?v=1', '/app.js?v=1', '/style.css', '/motion.js', '/campaign-view.js', '/insights.js', '/lead-flow.svg']) {
    const r = await fetch(appBase + asset);
    assert.equal(r.status, 200, `静态资源 ${asset} 应返回 200`);
   }

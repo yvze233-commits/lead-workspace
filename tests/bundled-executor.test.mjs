@@ -1,5 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {installExecutor} from '../src/executor.mjs';
 import {executorPaths,startBundledExecutor} from '../src/bundled-executor.mjs';
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync} from 'node:fs';
@@ -24,6 +25,17 @@ test('完整包运行时缺失时报告错误，不静默跳过执行器',async(
  try{
   writeFileSync(path.join(root,'runtime-manifest.json'),'[]');
   await assert.rejects(startBundledExecutor(root),/运行时清单为空/);
+ }finally{rmSync(root,{recursive:true,force:true});}
+});
+
+test('完整包缺少内部执行器时明确失败，源码包仍可走下载或外部执行器',async()=>{
+ const root=mkdtempSync(path.join(tmpdir(),'bundle-missing-executor-'));
+ try{
+  const nodeFile=path.join(root,'runtime','node','node.exe');
+  mkdirSync(path.dirname(nodeFile),{recursive:true});
+  const bytes=Buffer.from('fixture-node');writeFileSync(nodeFile,bytes);
+  writeFileSync(path.join(root,'runtime-manifest.json'),JSON.stringify([{path:'runtime/node/node.exe',bytes:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex')} ]));
+  await assert.rejects(startBundledExecutor(root),/完整发行包缺少小红书执行器/);
  }finally{rmSync(root,{recursive:true,force:true});}
 });
 

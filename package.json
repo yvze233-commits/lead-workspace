@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "start": "node src/supervisor.mjs",
-    "test": "node --test \"tests/*.mjs\"",
+    "test": "node --test --test-concurrency=1 \"tests/*.mjs\"",
     "hub": "node src/hub.mjs"
   },
   "engines": {

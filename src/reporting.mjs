@@ -11,10 +11,13 @@ export function reportingData({all}){
  for(const row of history){if(!historyByLead.has(row.leadId))historyByLead.set(row.leadId,[]);historyByLead.get(row.leadId).push(row);}
  for(const row of campaigns)if(!campaignByCollection.has(row.collectionId))campaignByCollection.set(row.collectionId,row);
  for(const lead of leads){
-  if(!totals.has(lead.collectionId))totals.set(lead.collectionId,{analyzed:0,valuable:0});
-  const count=totals.get(lead.collectionId);
-  if(lead.analysis)count.analyzed++;
-  if(['可跟进','潜在'].includes(lead.analysis?.value))count.valuable++;
+  const collectionIds=[...new Set([lead.collectionId,...(Array.isArray(lead.collectionIds)?lead.collectionIds:[])].filter(Boolean))];
+  for(const collectionId of collectionIds){
+   if(!totals.has(collectionId))totals.set(collectionId,{analyzed:0,valuable:0});
+   const count=totals.get(collectionId);
+   if(lead.analysis)count.analyzed++;
+   if(['可跟进','潜在'].includes(lead.analysis?.value))count.valuable++;
+  }
  }
  const account=id=>{const a=accountsById.get(id);return a?{id:a.id,operator:a.operator,name:a.name,platformId:a.platformId}:null;};
  const target=id=>{const l=leadsById.get(id);return l?{userId:l.userId,name:l.name,feedId:l.feedId||'',commentId:l.commentId||'',url:l.url,keyword:l.keyword,collectionId:l.collectionId}:null;};

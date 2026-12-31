@@ -3,7 +3,7 @@ import {accountRouting} from './account-routing.mjs';
 import {payload} from './collector.mjs';
 import {validatePlan} from './collection-plan.mjs';
 import {hasCourseIntent,isCommentReplyTarget} from './contact-policy.mjs';
-export const campaignIds = lead => [...new Set([lead?.collectionId,...(lead?.collectionIds||[])].filter(Boolean))];
+export const campaignIds = lead => [...new Set([lead?.collectionId,...(Array.isArray(lead?.collectionIds)?lead.collectionIds:[])].filter(Boolean))];
 const confirmed = x => x.status==='已核验成功'&&x.lastCommentVisible!==false&&x.independentVisible!==false;
 const terminalWorkflow = new Set(['发送前失败','已取消','失败','已跳过','已触达','等待核验','等待资料','等待人工任务','总部占用']);
 export const occupiedStatuses=['待发送','发送中','结果未知','执行器报告成功','已核验成功'];

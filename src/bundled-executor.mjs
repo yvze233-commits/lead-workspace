@@ -75,10 +75,19 @@ async function pickFreePort() {
 
 export async function startBundledExecutor(root, {port = Number(process.env.LEAD_EXECUTOR_PORT || 18060), autoDownload = false, allowFallbackPort = false, signal} = {}) {
  const paths = executorPaths(root);
- // Keep the complete package's integrity checks, including missing executables.
- const bundled = verifyRuntime(root) &&
+ // A source checkout has no runtime-manifest.json and may download/use an external MCP.
+ // Once a manifest exists, treat the directory as a complete package and fail closed on
+ // any missing or damaged runtime instead of silently falling back to a different service.
+ const packaged = existsSync(path.join(root, 'runtime-manifest.json'));
+ const bundled = packaged && verifyRuntime(root) &&
   existsSync(path.join(paths.cache, 'xiaohongshu-mcp', 'browser', '148.0.7778.215', 'browser', 'chrome.exe'));
  let executable = existsSync(paths.exe) ? paths.exe : null;
+ const configured = process.env.LEAD_XIAOHONGSHU_MCP_PATH?.trim();
+ if (!executable && configured) {
+  if (!path.isAbsolute(configured) || !existsSync(configured))throw Error('LEAD_XIAOHONGSHU_MCP_PATH 必须指向现有执行器的绝对路径');
+  executable = configured;
+ }
+ if (packaged && !executable)throw Error('完整发行包缺少小红书执行器，请重新解压完整包');
  if (!executable && autoDownload && process.platform === 'win32')executable = findInstalledExecutor();
  if (!executable && !autoDownload)return null;
  if (process.platform !== 'win32' || process.arch !== 'x64')throw Error('小红书执行器仅支持 Windows x64');

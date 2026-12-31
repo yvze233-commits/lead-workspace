@@ -132,7 +132,8 @@ function canRenderBackground(){
 const name=id=>(state.accounts||[]).find(a=>a.id===id)?.name||'未分配';
 const today=x=>new Date(x).toLocaleDateString('en-CA',{timeZone:'Asia/Shanghai'})===new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Shanghai'});
 const time=x=>x?new Date(x).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}):'—';
-const empty=t=>`<div class="empty-state"><b>${t}</b></div>`;
+const visualEmpty=(message,hint='')=>`<div class="empty-state empty-state-visual"><img src="/lead-flow.svg" alt="" loading="lazy"><div><b>${esc(message)}</b>${hint?`<small>${esc(hint)}</small>`:''}</div></div>`;
+const empty=t=>visualEmpty(t,'有新信号后，这里会自动出现可处理的记录');
 
 function statusTone(s){
  const v=String(s||'');
@@ -425,11 +426,11 @@ function analysisSettingsPanel(){
 function rulesPanel(){
  return `<section class="panel spot"><div class="panel-head"><h2>当前执行规则</h2><span class="muted">全链路安全与风控契约</span></div><div class="rules-grid"><div class="rule-card"><b>01 · 筛选对象与预筛</b><p>仅回复评论区非作者留言；0 评论笔记、纯表情、打卡水词、求免费资料及二手转课在入库时本地直接过滤，0 消耗 AI 额度。</p></div><div class="rule-card"><b>02 · 意向与新鲜度优先</b><p>要求潜在学员/家长身份、中高意向、寻找机构/比较课程/费用试听且命中选课信号词；按意向强度与评论发布新鲜度优先派单。</p></div><div class="rule-card"><b>03 · 关键词职责分离</b><p>搜索关键词负责定位选课/避雷笔记；意向词负责筛选真实买家留言；禁用词负责拦截我方推销话术。</p></div><div class="rule-card"><b>04 · 回复人设（90字内）</b><p>已找到靠谱老师的过来人学员口吻，自然顺着对方痛点留白引发追问；账号背景素材可留空避免重复词，仅在问“怎么开始”时给一句入门建议。</p></div><div class="rule-card"><b>05 · 正文拦截红线</b><p>拦截“推给你/推荐给你/需要的话”、微信号、私聊、二维码、主页引流及未确认的学校/考级/时长/价格；同账号近期近似重复自动拦截。</p></div><div class="rule-card"><b>06 · 自动发布与回读核验</b><p>发送前核对浏览器登录 ID 与任务账号一致；提交后立即读取评论核验（未匹配时 15s、30s 重试，三次未确认记为未确认成功，绝不重发）。</p></div></div></section>`;
 }
-function productTable(headers,rows){return '<div class="product-table"><table><thead><tr>'+headers.map(x=>'<th>'+esc(x)+'</th>').join('')+'</tr></thead><tbody>'+rows.join('')+'</tbody></table>'+(rows.length?'':'<div class="empty-state">暂无符合条件的数据</div>')+'</div>';}
+function productTable(headers,rows){return '<div class="product-table"><table><thead><tr>'+headers.map(x=>'<th>'+esc(x)+'</th>').join('')+'</tr></thead><tbody>'+rows.join('')+'</tbody></table>'+(rows.length?'':visualEmpty('暂无符合条件的数据','调整筛选条件，或先发起一个找客任务'))+'</div>';}
 function sourceLink(l){const url=safeHttpUrl(originalNoteUrl(l));if(/^https:\/\/(www\.)?douyin\.com\//.test(url))return '<a class="source-link" href="'+esc(url)+'" target="_blank" rel="noopener noreferrer">抖音视频 ↗</a>';return /^https:\/\/(www\.)?xiaohongshu\.com\//.test(url)?'<a class="source-link" href="'+esc(url)+'" target="_blank" rel="noopener noreferrer">原帖 ↗</a>':'<small class="muted">原帖链接缺失</small>';}
 function platTag(item){const isDy=item?.platform==='douyin'||/^https?:\/\/(www\.)?douyin\.com\//.test(item?.url||'');return `<span class="plat-tag ${isDy?'is-dy':'is-xhs'}">${isDy?'抖音':'小红书'}</span>`;}
 function dataRecordList(kind,rows){
- if(!rows.length)return '<div class="empty-state">没有符合条件的记录</div>';
+ if(!rows.length)return visualEmpty('没有符合条件的记录','换一个关键词，或先从主控台发起找客任务');
  const person=n=>'<span class="person-mark" aria-hidden="true">'+esc(Array.from(n||'?')[0])+'</span><b>'+esc(n||'未记录用户')+'</b>';
  const chip=s=>'<span class="state-chip '+(['已核验成功','已完成','评论成功','已登录','已配置','可跟进','账号回读与独立接口均匹配','本轮客户均已跟进','目标已完成','已触达','已回复'].includes(s)?'state-success':(['待发送','结果未知','执行器报告成功','进行中','待处理','待核验','潜在','系统自动确认中','等待自动发布','AI 自动审核中','AI 已通过 · 待发送','采集已停止','已暂停'].includes(s)?'state-warning':(['失败','错误','未配置','已拒绝','发送前失败','未确认成功','无效','采集失败'].includes(s)?'state-danger':'state-neutral')))+'">'+esc(s||'未记录')+'</span>';
  if(kind==='deliveries')return '<div class="delivery-list">'+rows.map(x=>{const l=(state.leads||[]).find(l=>l.id===x.leadId)||{};return '<article class="delivery-record"><div class="record-heading"><div class="person-line">'+person(l.name)+' '+platTag(x.platform?x:l)+'</div>'+chip(executionResult(x))+'</div><div class="delivery-copy"><div><small>客户原话</small><p class="text-preview">'+esc(l.content||'原评论缺失')+'</p></div><div><small>我方回复</small><p class="text-preview">'+esc(x.content||'正文未记录')+'</p></div></div><div class="record-footer"><div class="record-meta"><span>'+esc(name(x.accountId))+'</span><time>'+time(x.createdAt)+'</time></div><div class="record-actions">'+sourceLink(l)+'<button data-publication-detail="'+esc(x.id)+'">核验详情 →</button></div></div>'+(['结果未知','执行器报告成功'].includes(x.status)?'<div class="verification-note">'+(x.verificationClosedAt?'已自动读取平台评论，仍未匹配到本次回复。为避免重复触达，未再次发送。':'正在自动读取平台评论确认结果，无需手动核验。')+'</div>':'')+'</article>';}).join('')+'</div>';

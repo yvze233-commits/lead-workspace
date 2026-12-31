@@ -7,7 +7,7 @@ export function installSchedules({all,get,put,now,collector}){
   if(!b?.plan||typeof b.plan!=='object'||Array.isArray(b.plan))throw Error('缺少有效的采集计划');
   const intervalMinutes=Number(b.intervalMinutes);if(!Number.isInteger(intervalMinutes)||intervalMinutes<30||intervalMinutes>10080)throw Error('采集间隔须为30–10080分钟');
   const targetCount=Number(b.plan.targetCount??5);if(!Number.isInteger(targetCount)||targetCount<1||targetCount>30)throw Error('每轮评论目标须为1–30');const plan={...validatePlan(b.plan),...(b.provider&&!b.plan.provider&&['auto','tikhub','executor','douyin'].includes(b.provider)?{provider:b.provider}:{}),targetCount,incremental:b.plan.incremental===true,refreshHours:Number(b.plan.refreshHours||6)},old=b.id?get(b.id):null;if(!Number.isInteger(plan.refreshHours)||plan.refreshHours<1||plan.refreshHours>168)throw Error('重复笔记复查间隔1–168小时');if(b.id&&!all('collection-schedule').some(x=>x.id===b.id))throw Error('计划不存在');
-  return put('collection-schedule',{...old,id:old?.id||randomUUID(),plan,intervalMinutes,enabled:b.enabled===true,nextRunAt:old?.nextRunAt||now(),updatedAt:now()});
+  return put('collection-schedule',{...old,id:old?.id||randomUUID(),plan,intervalMinutes,enabled:b.enabled===undefined?old?.enabled===true:b.enabled===true,nextRunAt:old?.nextRunAt||now(),updatedAt:now()});
  },async tick(){
   const due=all('collection-schedule').filter(s=>s.enabled&&(s.pendingDispatch?.token||!Number.isFinite(Date.parse(s.nextRunAt))||Date.parse(s.nextRunAt)<=Date.parse(now()))).sort((a,b)=>String(a.nextRunAt||'').localeCompare(String(b.nextRunAt||'')));
   await Promise.all(['xhs','douyin'].map(async plat=>{

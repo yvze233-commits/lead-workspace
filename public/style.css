@@ -2646,6 +2646,72 @@ input:focus, textarea:focus, select:focus {
 }
 
 /* ==========================================================================
+   Frontend pass · Signal flow states and calmer workspace chrome
+   ========================================================================== */
+.empty-state-visual {
+ display: grid;
+ grid-template-columns: minmax(132px, 176px) minmax(0, 1fr);
+ align-items: center;
+ gap: 18px;
+ min-height: 148px;
+ padding: 14px 18px;
+ text-align: left;
+ overflow: hidden;
+ background: linear-gradient(135deg, color-mix(in srgb, var(--bg-soft) 92%, var(--brand-soft)), var(--bg-soft));
+ border-color: color-mix(in srgb, var(--line-strong) 76%, var(--brand-border));
+}
+.empty-state-visual img {
+ display: block;
+ width: 100%;
+ max-width: 176px;
+ aspect-ratio: 760 / 300;
+ object-fit: cover;
+ border-radius: 14px;
+ box-shadow: 0 10px 28px -16px rgba(15, 23, 42, .55);
+}
+.empty-state-visual > div { display: grid; gap: 5px; min-width: 0; }
+.empty-state-visual b { font-size: 14px; color: var(--ink); }
+.empty-state-visual small { color: var(--muted); line-height: 1.55; }
+.product-table > .empty-state-visual { margin: 10px; border-style: solid; }
+.conversation-list > .empty-state-visual,
+.inbox-tasks > .empty-state-visual { margin-top: 12px; }
+
+/* Give image-led empty states enough room on narrow screens without hiding the message. */
+@media (max-width: 560px) {
+ .empty-state-visual { grid-template-columns: 1fr; gap: 10px; padding: 14px; }
+ .empty-state-visual img { max-width: none; width: 100%; height: auto; }
+}
+
+/* The desktop dock is the global navigation. Keep it legible when the viewport is compact. */
+@media (min-width: 860px) and (max-width: 1120px) {
+ #sidebar { gap: 5px !important; padding-inline: 8px !important; }
+ #nav .nav-item { padding-inline: 9px !important; gap: 5px !important; }
+ #nav .nav-label { font-size: 12px !important; }
+ .workspace-create { padding-inline: 10px !important; }
+ main { padding-inline: 18px !important; }
+}
+
+/* Add a quiet visual frame to high-density secondary pages so text tables do not float on the matrix. */
+.product-toolbar,
+.data-kpi-ribbon,
+.collection-register,
+.inbox-layout,
+.settings-main,
+.campaign-workbench,
+.admin-layout {
+ position: relative;
+ z-index: 1;
+}
+.product-toolbar {
+ border-color: color-mix(in srgb, var(--line) 72%, var(--brand-border));
+ box-shadow: 0 8px 28px -24px rgba(15, 23, 42, .45);
+}
+button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible, summary:focus-visible {
+ outline: 3px solid color-mix(in srgb, var(--brand) 62%, transparent);
+ outline-offset: 2px;
+}
+
+/* ==========================================================================
    V3 彻底大改：顶部悬浮 Dock 架构 + 深空极光 AI 指挥舱 + Apple Bento 3D 卡片
    ========================================================================== */
 

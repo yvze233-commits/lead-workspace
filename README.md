@@ -5,7 +5,7 @@
 ![Node.js](https://img.shields.io/badge/Node.js-24%2B-339933?logo=node.js&logoColor=white)
 ![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero-blue)
 ![SQLite](https://img.shields.io/badge/Storage-node%3Asqlite-003B57?logo=sqlite&logoColor=white)
-![Tests](https://img.shields.io/badge/Tests-202%20Passed-brightgreen)
+![Tests](https://img.shields.io/badge/Tests-206%20Passed-brightgreen)
 ![License](https://img.shields.io/badge/License-MIT-yellow)
 
 ---
@@ -188,7 +188,7 @@ lead-workspace/
 │   ├── lan-pairing.mjs           # Ed25519 签名配对与设备凭证签发
 │   └── lan-updater.mjs           # SHA-256 增量清单比对与局域网 OTA 热更新
 ├── scripts/                      # 打包发布、数据备份/恢复、网络诊断修复工具
-├── tests/                        # 202 项全量自动化单元测试与端到端回归测试套件
+├── tests/                        # 206 项全量自动化单元测试与端到端回归测试套件
 └── docs/                         # 架构设计、协议规范与版本验收报告
 ```
 
@@ -196,7 +196,7 @@ lead-workspace/
 
 ## 🧪 自动化测试与运维脚本
 
-本项目内置 **202 项自动化单元测试与端到端回归测试**（覆盖双平台 CDP 执行契约、单帖防刷屏、小红书楼中楼折叠复核、Fail-Closed 代理防泄露、AI 审核幂等、局域网签名配对、增量同步与断电恢复），全部使用独立临时 SQLite 与模拟服务，不发送真实平台请求：
+本项目内置 **206 项自动化单元测试与端到端回归测试**（覆盖双平台 CDP 执行契约、单帖防刷屏、小红书楼中楼折叠复核、Fail-Closed 代理防泄露、AI 审核幂等、局域网签名配对、增量同步与断电恢复），全部使用独立临时 SQLite 与模拟服务，不发送真实平台请求：
 
 ```bash
 # 运行全量测试套件

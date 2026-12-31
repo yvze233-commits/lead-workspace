@@ -440,8 +440,9 @@ export const hub=http.createServer(async(req,res)=>{
     }
     const apply=!old||body.revision>old.revision||(!prior&&body.revision===old.revision);
     if(body.mode==='delta'&&apply){
-     if(!prior?.data||old.revision!==body.baseRevision)return {error:'base revision mismatch'};
-     body.data=applyDelta(prior.data,body.patch);delete body.patch;
+     if(!old||!prior?.data||!Number.isSafeInteger(body.baseRevision)||old.revision!==body.baseRevision)return {error:'base revision mismatch'};
+     try{body.data=applyDelta(prior.data,body.patch);delete body.patch;}
+     catch{return {error:'增量格式无效'};}
     }
     if(apply){
     db.prepare('INSERT OR REPLACE INTO devices VALUES(?,?,?,?)').run(body.deviceId,body.revision,JSON.stringify(body),new Date().toISOString());

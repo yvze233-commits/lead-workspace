@@ -12,7 +12,7 @@ test('新电脑空库、静态资源、管理员初始化、密钥隐藏和安�
  await new Promise(r=>server.listen(0,'127.0.0.1',r));
  const port=server.address().port,base='http://127.0.0.1:'+port;
  try{
-  for(const asset of ['/','/app.js','/style.css','/campaign-view.js','/insights.js','/motion.js','/logo.webp','/miku-hero.webp','/miku-silhouette.webp']){
+  for(const asset of ['/','/app.js','/style.css','/campaign-view.js','/insights.js','/motion.js','/logo.webp','/miku-hero.webp','/miku-silhouette.webp','/lead-flow.svg']){
    const r=await fetch(base+asset),image=asset.endsWith('.webp'),etag=r.headers.get('etag');
    assert.equal(r.status,200,asset);
    assert.equal(r.headers.get('cache-control'),image?'private, max-age=3600':'private, no-cache');
