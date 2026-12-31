@@ -51,13 +51,16 @@ export function installNotifier({all, get, put, now, fetcher = fetch, desktopAle
  const config = () => {
   const c = get('notification-config') || {};
   const sharedWebhook = get('team-sync-roster')?.sharedConfig?.webhookUrl || '';
+  // A fresh workspace must not surprise the user with desktop popups. The
+  // setting becomes enabled when it is explicitly saved, or when an older
+  // configuration already contains a webhook.
   return {
    id: 'notification-config',
    enabled: c.enabled ?? true,
    webhookUrl: c.webhookUrl || '',
    effectiveWebhookUrl: c.webhookUrl || sharedWebhook || '',
    usingSharedWebhook: !c.webhookUrl && !!sharedWebhook,
-   desktopNotify: c.desktopNotify ?? true
+   desktopNotify: c.desktopNotify ?? Boolean(c.webhookUrl || sharedWebhook)
   };
  };
 

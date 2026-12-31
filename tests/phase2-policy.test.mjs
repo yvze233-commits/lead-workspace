@@ -131,7 +131,7 @@ test('P0-17 两个 SQLite 连接共享 WAL，服务连接使用五秒 busy_timeo
 
 test('P0-20 / OD-18 Webhook 退避 30/60/180/600 秒，五次后停止且每条只弹窗一次；更换地址重置近期失败项',async()=>{
  let time=Date.parse('2026-11-26T08:00:00Z'),pushed=0,alerts=0;
- const rows=new Map([['notification-config',{enabled:true,webhookUrl:'https://webhook.example/send'}]]);
+ const rows=new Map([['notification-config',{enabled:true,webhookUrl:'https://webhook.example/send',desktopNotify:true}]]);
  const event={id:'event',action:'收到回复',note:'需要试听'};
  const options={all:kind=>kind==='event'?[event]:kind==='notification-retry'?[...rows.values()].filter(v=>v?.id?.startsWith('notification-retry:')):[] ,get:id=>rows.get(id),put:(_kind,value)=>rows.set(value.id,value),now:()=>new Date(time).toISOString(),
   desktopAlert:()=>alerts++,fetcher:async()=>{pushed++;return new Response(null,{status:503});}};
@@ -150,4 +150,21 @@ test('P0-20 / OD-18 Webhook 退避 30/60/180/600 秒，五次后停止且每条�
  notifier.configure({enabled:true,webhookUrl:'https://webhook.example/fixed'});
  assert.equal(rows.get('notification-retry:event').status,'待重试');
  assert.equal(rows.get('notification-retry:event').attempts,0);
+});
+
+test('没有通知配置时不在工作台启动阶段弹出桌面提醒',async()=>{
+ let alerts=0;
+ const rows=new Map();
+ const event={id:'startup-reply',action:'收到回复',note:'求试听'};
+ const notifier=installNotifier({
+  all:kind=>kind==='event'?[event]:[],
+  get:id=>rows.get(id),
+  put:(_kind,value)=>rows.set(value.id,value),
+  now:()=> '2026-11-26T08:00:00.000Z',
+  desktopAlert:()=>alerts++
+ });
+ const result=await notifier.tick();
+ assert.equal(result.sent,0);
+ assert.equal(alerts,0);
+ assert.equal(rows.size,0);
 });

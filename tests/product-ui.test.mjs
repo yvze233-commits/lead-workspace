@@ -101,6 +101,14 @@ test('前端保留 JSON 错误详情，非 JSON 响应给出可读提示',async(
  context.response=Response.json({error:'保存失败'},{status:400});
  await assert.rejects(vm.runInContext("api('state')",context),/保存失败/);
 });
+test('立即上报失败后按钮恢复可用，不会把同步入口永久锁死',()=>{
+ const start=script.indexOf("if(b.hasAttribute('data-report-now'))");
+ const end=script.indexOf("if(b.dataset.customerNext)",start);
+ assert.ok(start>=0&&end>start);
+ const branch=script.slice(start,end);
+ assert.match(branch,/catch\(err\)\{toast\('上报失败：'\+err\.message\);\}/);
+ assert.match(branch,/finally\{b\.disabled=false;b\.textContent=orig;\}/);
+});
 
 test('写后刷新不复用旧轮询，迟到响应不能覆盖新状态',async()=>{
  const requests=[],rendered=[];
@@ -137,4 +145,17 @@ test('不同数据采用独立列表布局，长原文可从详情继续读取',
  const content='很长的原文'.repeat(100),lead={id:'l',name:'测试用户',content,sourceType:'comment',createdAt:'today'};
  const source=render('sources',{leads:[lead]});assert.ok(source.includes('source-table'));assert.ok(source.includes('text-preview'));assert.ok(source.includes('data-detail="l"'));assert.ok(source.includes(content));
  const delivery=render('deliveries',{leads:[lead],executions:[{id:'x',leadId:'l',content:'我方回复',status:'已核验成功'}]});assert.ok(delivery.includes('delivery-copy'));assert.ok(delivery.includes('客户原话'));assert.ok(delivery.includes('我方回复'));assert.ok(delivery.includes('data-publication-detail="x"'));
+});
+
+test('客户档案缺少历史数组时仍可打开抽屉并进入编辑',()=>{
+ const detail={innerHTML:'',dataset:{},open:false,classList:{contains(){return false;}},querySelector(){return null;},showModal(){this.open=true;},addEventListener(){}};
+ const els=new Map([['#detail',detail],['#toast',{style:{},classList:{remove(){},add(){}},offsetWidth:0}]]);
+ const source=script.replace(/^import .*;\r?\n/gm,'').replace("refresh().catch(e=>toast(e.message));",'');
+ const context={console,URL,Intl,Date,crypto,FormData,HTMLDialogElement:undefined,afterRender(){},transition(fn){fn();},toggleLiteMode(){return false;},setInterval(){},setTimeout(){},clearTimeout(){},sessionStorage:{getItem:()=>null,setItem(){}},demandType:()=> '咨询',document:{hidden:false,addEventListener(){},querySelector:selector=>els.get(selector)||null,querySelectorAll:()=>[]}};
+ vm.createContext(context);vm.runInContext(source,context);
+ vm.runInContext("state={customers:[{userId:'u',name:'缺字段客户',stage:'待判断',signals:[{id:'l',content:'求推荐'}]}],executions:[],followups:[],analysisJobs:[],analysisHistory:[],workflow:{jobs:[]},leads:[],accounts:[]};customerDetail('u');",context);
+ assert.ok(detail.open);
+ assert.ok(detail.innerHTML.includes('缺字段客户'));
+ assert.ok(detail.innerHTML.includes('暂无互动记录'));
+ assert.ok(detail.innerHTML.includes('原始留言（1 条）'));
 });

@@ -432,7 +432,7 @@ export const hub=http.createServer(async(req,res)=>{
     return res.end(JSON.stringify(decision));
    }
    const mode=body.mode===undefined?'snapshot':body.mode;
-   if(typeof body.id!=='string'||body.id.length<1||body.id.length>200||!Number.isSafeInteger(body.revision)||body.revision<1||!['snapshot','delta'].includes(mode)||(mode==='snapshot'&&(!body.data||!['events','accounts','executions','collections','calls','customers'].every(k=>Array.isArray(body.data[k])))))throw Error('上报格式无效');
+   if(typeof body.id!=='string'||body.id.length<1||body.id.length>200||!Number.isSafeInteger(body.revision)||body.revision<1||!['snapshot','delta'].includes(mode)||(body.protocol===2&&(!/^[a-f0-9]{64}$/i.test(String(body.hash||''))))||(mode==='snapshot'&&(!body.data||!['events','accounts','executions','collections','calls','customers'].every(k=>Array.isArray(body.data[k])))))throw Error('上报格式无效');
    body.mode=mode;
    const receipt=immediateTransaction(db,()=>{
     const old=db.prepare('SELECT revision,body FROM devices WHERE id=?').get(body.deviceId);

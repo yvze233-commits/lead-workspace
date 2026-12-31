@@ -132,6 +132,7 @@ function canRenderBackground(){
 const name=id=>(state.accounts||[]).find(a=>a.id===id)?.name||'未分配';
 const today=x=>new Date(x).toLocaleDateString('en-CA',{timeZone:'Asia/Shanghai'})===new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Shanghai'});
 const time=x=>x?new Date(x).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}):'—';
+const objectArray=value=>Array.isArray(value)?value.filter(x=>x&&typeof x==='object'):[];
 const visualEmpty=(message,hint='')=>`<div class="empty-state empty-state-visual"><img src="/lead-flow.svg" alt="" loading="lazy"><div><b>${esc(message)}</b>${hint?`<small>${esc(hint)}</small>`:''}</div></div>`;
 const empty=t=>visualEmpty(t,'有新信号后，这里会自动出现可处理的记录');
 
@@ -183,7 +184,8 @@ function setupNotice(){
 const title=(t,p)=>`<div class="title"><div class="sheet-header-left"><h1>${t}</h1>${sheetTabsFor(page)}</div><div class="sheet-header-right">${setupNotice()}</div><p class="sr-only">${p}</p></div>`;
 
 function eventsTable(events){
- return events.length?`<table><thead><tr><th>时间</th><th>账号</th><th>动作</th><th>备注 / 来源</th></tr></thead><tbody>${events.slice().reverse().map(e=>`<tr><td class="cell-mono">${time(e.at)}</td><td>${esc(name(e.accountId))}</td><td>${badge(e.action)}</td><td>${esc(e.note)} <small>${esc(e.source)}</small></td></tr>`).join('')}</tbody></table>`:empty('暂无操作事件');
+ const rows=objectArray(events);
+ return rows.length?`<table><thead><tr><th>时间</th><th>账号</th><th>动作</th><th>备注 / 来源</th></tr></thead><tbody>${rows.slice().reverse().map(e=>`<tr><td class="cell-mono">${time(e.at)}</td><td>${esc(name(e.accountId))}</td><td>${badge(e.action)}</td><td>${esc(e.note)} <small>${esc(e.source)}</small></td></tr>`).join('')}</tbody></table>`:empty('暂无操作事件');
 }
 
 let campaignScope='',executionScope='',goalText='',dashboardScope='',dashboardExecutionId='';
@@ -300,12 +302,12 @@ function renderNavigation(){
 }
 
 function customerSignal(c){
- const order=[...(c.signals||[])].sort((a,b)=>(b.sourcePublishedAt||b.createdAt||'').localeCompare(a.sourcePublishedAt||a.createdAt||''));
+ const order=objectArray(c?.signals).sort((a,b)=>(b.sourcePublishedAt||b.createdAt||'').localeCompare(a.sourcePublishedAt||a.createdAt||''));
  return order.find(l=>l.analysis)||order[0];
 }
 
 function customerAnalysisStatus(c){
- const jobs=(state.analysisJobs||[]).filter(j=>(c.signals||[]).some(l=>l.id===j.leadId));
+ const signals=objectArray(c?.signals),jobs=objectArray(state.analysisJobs).filter(j=>signals.some(l=>l.id===j.leadId));
  const job=jobs.find(j=>j.status==='分析中')||jobs.find(j=>j.status==='排队中')||jobs.find(j=>j.status!=='已完成');
  return job?job.status+(job.error?' · '+job.error:''):'';
 }
@@ -364,23 +366,26 @@ function detail(id){
 
 function customerDetail(userId){
  const c=(state.customers||[]).find(c=>c.userId===userId);if(!c)return;
- const latest=customerSignal(c),a=latest?.analysis,executions=(state.executions||[]).filter(x=>c.signals.some(l=>l.id===x.leadId)),pending=(state.followups||[]).filter(t=>t.userId===userId&&t.status==='待处理');
- const timeline=[...c.events.map(e=>({at:e.at,title:e.action==='收到回复'?c.name+' · 收到回复':e.action,text:e.note,source:e.source,account:e.accountId})),...c.notes.map(n=>({at:n.at,title:'跟进备注',text:n.text,source:'运营记录'}))].sort((a,b)=>b.at.localeCompare(a.at));
+ const signals=objectArray(c.signals),events=objectArray(c.events),notes=objectArray(c.notes),tasks=objectArray(c.tasks);
+ const latest=customerSignal({...c,signals}),a=latest?.analysis,executions=objectArray(state.executions).filter(x=>signals.some(l=>l.id===x.leadId)),pending=objectArray(state.followups).filter(t=>t.userId===userId&&t.status==='待处理');
+ const timeline=[...events.map(e=>({at:e.at,title:e.action==='收到回复'?c.name+' · 收到回复':e.action,text:e.note,source:e.source,account:e.accountId})),...notes.map(n=>({at:n.at,title:'跟进备注',text:n.text,source:'运营记录'}))].sort((a,b)=>String(b.at||'').localeCompare(String(a.at||'')));
  $('#detail').dataset.customerId=userId;
- $('#detail').innerHTML=`<div class="drawer-head"><div><h2>${esc(c.name)}</h2><small>ID：${esc(c.userId)} · 负责人：${esc(name(c.ownerAccountId||c.tasks.at(-1)?.accountId))}</small></div><button class="close" data-close>关闭</button></div><div class="detail-badges">${badge(c.stage)} <span class="state-chip state-neutral">${esc(customerAnalysisLabel(a))}</span></div><section class="panel"><div class="panel-head"><h3>意向与需求（${esc(demandType(c))}）</h3><button class="primary" data-analyze-customers data-user="${esc(userId)}" data-force="${!!a}">${a?'重新分析':'AI 分析'}</button></div>${customerAnalysisStatus(c)?'<p role="status" class="muted">'+esc(customerAnalysisStatus(c))+'</p>':''}<p><b>需求：</b>${esc(a?.need||latest?.content||'等待分析')}</p><p><b>依据：</b>${esc(a?.reason||'暂未分析')}</p>${a?.evidence?`<blockquote>${esc(a.evidence)}</blockquote>`:''}<small>分析：${latest?.analyzedAt?time(latest.analyzedAt):'尚未分析'} · 发布：${latest?.sourcePublishedAt?time(latest.sourcePublishedAt):'未知'}</small>${analysisHistory(c)}</section><section class="panel"><h3>跟进操作</h3>${(state.workflow?.jobs||[]).filter(j=>j.userId===userId&&j.error).map(j=>`<p class="record-error">自动处理：${esc(j.status)} · ${esc(j.error)}</p>`).join('')}${pending.map(t=>`<form class="feedback-done row" data-id="${esc(t.id)}"><input name="note" placeholder="补充处理结果"><button class="primary">完成待办：${esc(t.reason)}</button></form>`).join('')}<div class="form-actions"><button data-customer-next="${esc(userId)}" data-days="1">明天提醒</button><button data-customer-next="${esc(userId)}" data-days="3">3 天后提醒</button><button data-customer-edit="${esc(userId)}">编辑阶段 / 备注</button>${executions.some(x=>x.status==='待发送')?'<button data-page="executor" data-close>查看待发评论 →</button>':''}</div><small class="field-hint">${c.nextFollowAt?'下次提醒：'+time(c.nextFollowAt):'未设置提醒'}</small></section><section class="panel"><h3>互动记录（${timeline.length}）</h3>${timeline.map(e=>`<div class="timeline-item"><div class="row"><b>${esc(e.title)}</b>${e.account?`<span class="muted">${esc(name(e.account))}</span>`:''}<small>${time(e.at)}</small></div><pre>${esc(e.text||'无正文')}</pre><small>${esc(e.source||'')}</small></div>`).join('')||'<p class="muted">暂无互动记录</p>'}</section><details><summary>原始留言（${c.signals.length} 条）</summary>${c.signals.map(l=>`<div class="timeline-item"><p class="muted">${esc(l.context||'')}</p><pre>${esc(l.content)}</pre><div class="row">${safeHttpUrl(originalNoteUrl(l))?`<a href="${esc(safeHttpUrl(originalNoteUrl(l)))}" target="_blank" rel="noopener">打开原帖 ↗</a>`:''}<small>发布：${l.sourcePublishedAt?time(l.sourcePublishedAt):'未知'}</small></div></div>`).join('')}</details>`;
+ const workflowJobs=objectArray(state.workflow?.jobs);
+ $('#detail').innerHTML=`<div class="drawer-head"><div><h2>${esc(c.name)}</h2><small>ID：${esc(c.userId)} · 负责人：${esc(name(c.ownerAccountId||tasks.at(-1)?.accountId))}</small></div><button class="close" data-close>关闭</button></div><div class="detail-badges">${badge(c.stage)} <span class="state-chip state-neutral">${esc(customerAnalysisLabel(a))}</span></div><section class="panel"><div class="panel-head"><h3>意向与需求（${esc(demandType(c))}）</h3><button class="primary" data-analyze-customers data-user="${esc(userId)}" data-force="${!!a}">${a?'重新分析':'AI 分析'}</button></div>${customerAnalysisStatus({...c,signals})?'<p role="status" class="muted">'+esc(customerAnalysisStatus({...c,signals}))+'</p>':''}<p><b>需求：</b>${esc(a?.need||latest?.content||'等待分析')}</p><p><b>依据：</b>${esc(a?.reason||'暂未分析')}</p>${a?.evidence?`<blockquote>${esc(a.evidence)}</blockquote>`:''}<small>分析：${latest?.analyzedAt?time(latest.analyzedAt):'尚未分析'} · 发布：${latest?.sourcePublishedAt?time(latest.sourcePublishedAt):'未知'}</small>${analysisHistory({...c,signals})}</section><section class="panel"><h3>跟进操作</h3>${workflowJobs.filter(j=>j.userId===userId&&j.error).map(j=>`<p class="record-error">自动处理：${esc(j.status)} · ${esc(j.error)}</p>`).join('')}${pending.map(t=>`<form class="feedback-done row" data-id="${esc(t.id)}"><input name="note" placeholder="补充处理结果"><button class="primary">完成待办：${esc(t.reason)}</button></form>`).join('')}<div class="form-actions"><button data-customer-next="${esc(userId)}" data-days="1">明天提醒</button><button data-customer-next="${esc(userId)}" data-days="3">3 天后提醒</button><button data-customer-edit="${esc(userId)}">编辑阶段 / 备注</button>${executions.some(x=>x.status==='待发送')?'<button data-page="executor" data-close>查看待发评论 →</button>':''}</div><small class="field-hint">${c.nextFollowAt?'下次提醒：'+time(c.nextFollowAt):'未设置提醒'}</small></section><section class="panel"><h3>互动记录（${timeline.length}）</h3>${timeline.map(e=>`<div class="timeline-item"><div class="row"><b>${esc(e.title)}</b>${e.account?`<span class="muted">${esc(name(e.account))}</span>`:''}<small>${time(e.at)}</small></div><pre>${esc(e.text||'无正文')}</pre><small>${esc(e.source||'')}</small></div>`).join('')||'<p class="muted">暂无互动记录</p>'}</section><details><summary>原始留言（${signals.length} 条）</summary>${signals.map(l=>`<div class="timeline-item"><p class="muted">${esc(l.context||'')}</p><pre>${esc(l.content)}</pre><div class="row">${safeHttpUrl(originalNoteUrl(l))?`<a href="${esc(safeHttpUrl(originalNoteUrl(l)))}" target="_blank" rel="noopener">打开原帖 ↗</a>`:''}<small>发布：${l.sourcePublishedAt?time(l.sourcePublishedAt):'未知'}</small></div></div>`).join('')}</details>`;
  if(!$('#detail').open)$('#detail').showModal();
  watchCustomerAnalysis();
 }
 
 function editCustomerDetails(userId){
  const c=(state.customers||[]).find(c=>c.userId===userId),d=$('#detail');if(!c)return;
- d.innerHTML=`<div class="drawer-head"><div><h2>${esc(c.name)} · 编辑档案</h2><small>${esc(c.userId)}</small></div><button class="close" data-close>关闭</button></div><section class="panel"><form id="customer-form" data-user="${esc(userId)}"><div class="form-grid"><label>客户阶段<select name="stage">${['待判断','可跟进','已触达','已回复','有效咨询','预约试听','已成交','已流失','已拒绝'].map(x=>`<option ${x===c.stage?'selected':''}>${x}</option>`).join('')}</select></label><label>负责账号<select name="ownerAccountId"><option value="">未指定</option>${(state.accounts||[]).map(a=>`<option value="${esc(a.id)}" ${a.id===c.ownerAccountId?'selected':''}>${esc(a.name)}</option>`).join('')}</select></label></div><label>标签（逗号分隔）<input name="tags" value="${esc(c.tags.join(','))}"></label><label>下次跟进时间<input name="nextFollowAt" type="datetime-local" value="${c.nextFollowAt?new Date(Date.parse(c.nextFollowAt)+8*3600000).toISOString().slice(0,16):''}"></label><label>流失原因<input name="lostReason" value="${esc(c.lostReason||'')}"></label><div class="form-actions"><button class="primary">保存档案</button><button type="button" data-customer="${esc(userId)}">返回</button></div></form></section><section class="panel"><h3>跟进备注</h3><form id="customer-note-form" data-user="${esc(userId)}"><textarea name="text" rows="2" required maxlength="4000" placeholder="输入跟进备注…"></textarea><div class="form-actions"><button>添加备注</button></div></form>${c.notes.slice().reverse().map(n=>`<div class="timeline-item"><p>${esc(n.text)}</p><small>${time(n.at)}</small></div>`).join('')}</section>`;
+ const tags=Array.isArray(c.tags)?c.tags.filter(x=>x!==null&&x!==undefined):[],notes=objectArray(c.notes);
+ d.innerHTML=`<div class="drawer-head"><div><h2>${esc(c.name)} · 编辑档案</h2><small>${esc(c.userId)}</small></div><button class="close" data-close>关闭</button></div><section class="panel"><form id="customer-form" data-user="${esc(userId)}"><div class="form-grid"><label>客户阶段<select name="stage">${['待判断','可跟进','已触达','已回复','有效咨询','预约试听','已成交','已流失','已拒绝'].map(x=>`<option ${x===c.stage?'selected':''}>${x}</option>`).join('')}</select></label><label>负责账号<select name="ownerAccountId"><option value="">未指定</option>${(state.accounts||[]).map(a=>`<option value="${esc(a.id)}" ${a.id===c.ownerAccountId?'selected':''}>${esc(a.name)}</option>`).join('')}</select></label></div><label>标签（逗号分隔）<input name="tags" value="${esc(tags.join(','))}"></label><label>下次跟进时间<input name="nextFollowAt" type="datetime-local" value="${c.nextFollowAt?new Date(Date.parse(c.nextFollowAt)+8*3600000).toISOString().slice(0,16):''}"></label><label>流失原因<input name="lostReason" value="${esc(c.lostReason||'')}"></label><div class="form-actions"><button class="primary">保存档案</button><button type="button" data-customer="${esc(userId)}">返回</button></div></form></section><section class="panel"><h3>跟进备注</h3><form id="customer-note-form" data-user="${esc(userId)}"><textarea name="text" rows="2" required maxlength="4000" placeholder="输入跟进备注…"></textarea><div class="form-actions"><button>添加备注</button></div></form>${notes.slice().reverse().map(n=>`<div class="timeline-item"><p>${esc(n.text)}</p><small>${time(n.at)}</small></div>`).join('')}</section>`;
  if(!d.open)d.showModal();
 }
 
 function analysisHistory(c){
- const rows=(state.analysisHistory||[]).filter(h=>c.signals.some(l=>l.id===h.leadId));
- return rows.length?'<details><summary>历史判断（'+rows.length+' 次）</summary>'+rows.slice().reverse().map(h=>'<p class="muted">'+time(h.analyzedAt||h.replacedAt)+' · '+esc(h.analysis.intent)+' · '+esc(h.analysis.value)+'<br>'+esc(h.analysis.reason)+'</p>').join('')+'</details>':'';
+ const signals=objectArray(c?.signals),rows=objectArray(state.analysisHistory).filter(h=>signals.some(l=>l.id===h.leadId));
+ return rows.length?'<details><summary>历史判断（'+rows.length+' 次）</summary>'+rows.slice().reverse().map(h=>{const a=h.analysis||{};return '<p class="muted">'+time(h.analyzedAt||h.replacedAt)+' · '+esc(a.intent||'未知')+' · '+esc(a.value||'未记录')+'<br>'+esc(a.reason||'暂无判断依据')+'</p>';}).join('')+'</details>':'';
 }
 
 function reportingPage(){
@@ -1679,7 +1684,14 @@ document.addEventListener('click',async e=>{
    await refresh();return;
   }
   if(b.hasAttribute('data-report-now')){
-   b.disabled=true;const r=await api('reporting/send',{});await refresh();toast(r.ok?'上报已完成':r.busy?'正在上报中，请稍候':(r.error||'上报失败'));return;
+   b.disabled=true;const orig=b.textContent;
+   try{
+    const r=await api('reporting/send',{});
+    await refresh();
+    toast(r.ok?'上报已完成':r.busy?'正在上报中，请稍候':(r.error||'上报失败'));
+   }catch(err){toast('上报失败：'+err.message);}
+   finally{b.disabled=false;b.textContent=orig;}
+   return;
   }
   if(b.dataset.customerNext){
    b.disabled=true;await api('customers/remind',{userId:b.dataset.customerNext,days:Number(b.dataset.days)});await refresh();customerDetail(b.dataset.customerNext);return;
